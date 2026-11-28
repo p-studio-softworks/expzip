@@ -170,7 +170,8 @@ internal static class ArchiveLinks
             // 呼び出し側が中止を確かめる
             return null;
         }
-        catch (Exception ex) when (CancellableCopy.IsLibraryFailure(ex) || ex is IOException or InvalidDataException)
+        catch (Exception ex) when (CancellableCopy.IsLibraryFailure(ex)
+                                   || ex is IOException or InvalidDataException or ICSharpCode.SharpZipLib.SharpZipBaseException)
         {
             // パスワードが合わないものは、壊れているとは言わない (#438)
             reason = Strings.Reason(ex is WrongPasswordException ? ex : new DamagedDataException(ex));

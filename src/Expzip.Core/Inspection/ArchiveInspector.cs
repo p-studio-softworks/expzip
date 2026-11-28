@@ -65,6 +65,7 @@ internal static class ArchiveInspector
             ArchivePath = contents.FilePath,
             Findings = context.Findings.Build(),
             Cancelled = cancelled || context.Stopped,
+            PasswordMismatch = context.PasswordMismatch,
             FileCount = contents.FileCount,
             ContentsChecked = counts.Checked,
             MalwareScanned = counts.Scanned,

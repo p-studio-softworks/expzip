@@ -2006,6 +2006,10 @@ NestOrphaned (name: 報告書.pdf, parentName: 外側.zip)
   ja  ⟦外側.zip⟧ のタブが閉じられたため、⟦報告書.pdf⟧ は「名前を付けて保存」でのみ保存できます
   en  The tab for ⟦外側.zip⟧ was closed, so ⟦報告書.pdf⟧ can only be saved as a separate file
 
+NestOtherPassword (name: 報告書.pdf, parentName: 外側.zip)
+  ja  ⟦報告書.pdf⟧ には ⟦外側.zip⟧ のほかの項目と別のパスワードが付いているため、「名前を付けて保存」でのみ保存できます
+  en  ⟦報告書.pdf⟧ has a different password from the other items in ⟦外側.zip⟧, so it can only be saved as a separate file
+
 NestParentClosed (parentName: 外側.zip)
   ja  ⟦外側.zip⟧ のタブが閉じられているため、反映できません。⟦外側.zip⟧ を開き直してから、もう一度保存してください。
   en  The tab for ⟦外側.zip⟧ has been closed, so the changes cannot be put back. Open ⟦外側.zip⟧ again and save once more.
@@ -2114,6 +2118,10 @@ OpenTooltip
   ja  書庫を開く
   en  Open an archive
 
+OpenedOtherPassword (name: 報告書.pdf)
+  ja  ⟦報告書.pdf⟧ を開きました (書庫のほかの項目と別のパスワードが付いているため、書き換えても書庫は更新されません)
+  en  Opened ⟦報告書.pdf⟧ (it has a different password from the other items in the archive, so any changes will not go back into the archive)
+
 OpenedReadOnly (name: 報告書.pdf, format: 7z)
   ja  ⟦報告書.pdf⟧ を開きました (⟦7z⟧ は読み取りのみのため、書き換えても書庫は更新されません)
   en  Opened ⟦報告書.pdf⟧ (⟦7z⟧ is read-only, so any changes will not go back into the archive)
@@ -2144,6 +2152,14 @@ Password
 PasswordCancel
   ja  キャンセル
   en  Cancel
+
+PasswordCheckUnreadable (reason: C:\Users\user\Desktop\資料.zip へのアクセスが拒否されました。)
+  ja  書庫を読めないため、パスワードを確かめられませんでした。
+      | 
+      | ⟦C:\Users\user\Desktop\資料.zip へのアクセスが拒否されました。⟧
+  en  The archive could not be read, so the password could not be checked.
+      | 
+      | ⟦Access to C:\Users\user\Desktop\資料.zip was denied.⟧
 
 PasswordDialogTitle
   ja  パスワード
@@ -4055,8 +4071,8 @@ WithUndoHint (status: 見本)
   en  ⟦見本⟧ (Ctrl+Z to undo)
 
 WrongPasswordItem
-  ja  パスワードが違います。項目ごとに別のパスワードが付いた書庫では、入力したパスワードと同じパスワードの項目だけを展開できます。
-  en  The password is not correct. In an archive whose items have different passwords, only the items with the password you entered can be extracted.
+  ja  パスワードが違います。もう一度操作すると、パスワードを入力し直せます。項目ごとに別のパスワードが付いた書庫では、同じパスワードの項目だけを選んでください。
+  en  The password is not correct. If you try the operation again, you can enter the password again. In an archive whose items have different passwords, select only the items that share a password.
 
 ZipFilter
   ja  ZIP書庫 (*.zip)|*.zip

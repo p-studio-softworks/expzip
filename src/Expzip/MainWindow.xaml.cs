@@ -2697,24 +2697,48 @@ public partial class MainWindow : Window
     }
 
     /// <summary>
-    /// 開いている間だけ覚えておく、書庫ごとのパスワード (#20)。
+    /// 開いている間だけ覚えておく、書庫ごとのパスワード (#20)。最後に合ったもの。
     /// </summary>
     /// <remarks>
     /// 設定ファイルには書かない。持ち出されると書庫を守る意味が無くなるため。
     /// タブを閉じた時点でその書庫の分を捨てる。開き直せば改めて尋ねる。
+    /// 使うたびに、その操作で読む項目の範囲で確かめ直す。項目ごとに別のパスワードが付いた書庫では、
+    /// 覚えたものが選んだ項目に合うとは限らないため (#438)。パスワードが違う項目があったと分かったら忘れる。
     /// </remarks>
     private readonly Dictionary<string, string> _passwords = new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
-    /// いま開いている書庫のパスワードを用意する (#20)。
-    /// 一度入れたものは、そのタブを閉じるまで覚えておく。
+    /// 書庫のほかの項目と別のパスワードで取り出した一時ファイル (#438)。編集を見張らない。
+    /// 書き戻しは書庫全体を 1 つのパスワードで作り直すので、その項目のパスワードが黙って変わるため。
+    /// 開き直して取り出しを省いたときも、これで見分ける。
     /// </summary>
-    /// <returns>合っているパスワード。取り消された場合は <see langword="null"/>。</returns>
-    private string? EnsurePassword(string archivePath)
+    private readonly HashSet<string> _otherPasswordTemps = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// 書庫のパスワードを用意する (#20)。覚えていれば <paramref name="scope"/> の範囲で確かめ直し、合わなければ尋ねる (#438)。
+    /// </summary>
+    /// <param name="archivePath">書庫。</param>
+    /// <param name="scope">この操作で読む項目。書庫全体と書き換えでは <see langword="null"/>。</param>
+    /// <returns>使うパスワード。取り消された場合と、書庫を読めずに確かめられなかった場合は <see langword="null"/>。</returns>
+    private string? EnsurePassword(string archivePath, EntrySelection? scope = null)
     {
+        var reading = ReadingOf(archivePath);
+
         if (_passwords.TryGetValue(archivePath, out var known))
         {
-            return known;
+            var again = ZipEncryption.CheckPassword(archivePath, known, reading, scope);
+            switch (again.Outcome)
+            {
+                case PasswordCheck.Correct or PasswordCheck.Unverified:
+                    return known;
+                case PasswordCheck.Unreadable:
+                    ShowPasswordUnreadable(again.Reason);
+                    return null;
+                default:
+                    // 選んだ項目には合わない。尋ねる。打ったのは今ではないので、「違います」とは言わずに尋ねる
+                    _passwords.Remove(archivePath);
+                    break;
+            }
         }
 
         var name = Path.GetFileName(archivePath);
@@ -2729,17 +2753,54 @@ public partial class MainWindow : Window
 
             // 合っていないパスワードで展開を始めると、中身が壊れたファイルが
             // 書き出される。始める前に確かめる
-            if (ZipEncryption.TestPassword(archivePath, password))
+            var check = ZipEncryption.CheckPassword(archivePath, password, reading, scope);
+            switch (check.Outcome)
             {
-                _passwords[archivePath] = password;
-                return password;
+                case PasswordCheck.Correct:
+                    _passwords[archivePath] = password;
+                    return password;
+                case PasswordCheck.Unverified:
+                    // 確かめられないものは使うが、覚えない。次の操作でまた尋ねる
+                    return password;
+                case PasswordCheck.Unreadable:
+                    ShowPasswordUnreadable(check.Reason);
+                    return null;
             }
         }
     }
 
+    /// <summary>書庫の名前の読み方 (#335)。開いているタブの読み方を使う。開いていなければ既定。</summary>
+    private NameReading ReadingOf(string archivePath)
+        => _tabs.FirstOrDefault(t => string.Equals(t.FilePath, archivePath, StringComparison.OrdinalIgnoreCase))
+               ?.Contents.Names
+           ?? NameReading.Default;
+
+    /// <summary>書庫を読めずにパスワードを確かめられなかったことを知らせる (#438)。</summary>
+    private void ShowPasswordUnreadable(string? reason)
+    {
+        ShowIdleStatus();
+        MessageBox.Show(
+            this,
+            Strings.PasswordCheckUnreadable(reason ?? string.Empty),
+            AppName, MessageBoxButton.OK, MessageBoxImage.Warning);
+    }
+
+    /// <summary>
+    /// パスワードが違う項目があったと分かったら、覚えたパスワードを忘れる (#438)。次の操作で尋ね直す。
+    /// 打ち間違えたパスワードが確かめを偶然通ったときも、これで入力し直せる。
+    /// </summary>
+    private void ForgetPasswordIf(bool mismatch, string archivePath)
+    {
+        if (mismatch)
+        {
+            _passwords.Remove(archivePath);
+        }
+    }
+
     /// <summary>取り出しに使うパスワード。要らない書庫では null。</summary>
+    /// <param name="scope">この操作で読む項目 (#438)。書庫全体と書き換えでは <see langword="null"/>。</param>
     /// <returns>取り消された場合は false。</returns>
-    private bool TryGetPassword(out string? password)
+    private bool TryGetPassword(out string? password, EntrySelection? scope = null)
     {
         if (Contents is null)
         {
@@ -2747,34 +2808,36 @@ public partial class MainWindow : Window
             return true;
         }
 
-        return TryGetPassword(Contents.FilePath, out password);
+        return TryGetPassword(Contents.FilePath, out password, scope);
     }
 
     /// <summary>書庫を指定して、書き込みに使うパスワードを引く。</summary>
     /// <remarks>
     /// 要否は開いているタブから見る。閉じている書庫については分からないため、
     /// パスワードが要るかどうかも確かめずに書き込むことはしない (#30)。
+    /// 覚えているものも、<paramref name="scope"/> の範囲で確かめ直してから使う (#438)。書き換えでは書庫全体で確かめる。
     /// </remarks>
-    private bool TryGetPassword(string archivePath, out string? password)
+    private bool TryGetPassword(string archivePath, out string? password, EntrySelection? scope = null)
     {
         password = null;
 
-        // 一度入れたもの、または「新規作成」で決めたものがあればそれを使う
-        if (_passwords.TryGetValue(archivePath, out var known))
+        var open = _tabs.FirstOrDefault(
+            t => string.Equals(t.FilePath, archivePath, StringComparison.OrdinalIgnoreCase));
+
+        // 「新規作成」で決めたもの。タブが無いか、まだ暗号化された項目が無い書庫では、確かめるものが無い
+        if (_passwords.TryGetValue(archivePath, out var known) && open is not { Contents.RequiresPassword: true })
         {
             password = known;
             return true;
         }
 
-        var open = _tabs.FirstOrDefault(
-            t => string.Equals(t.FilePath, archivePath, StringComparison.OrdinalIgnoreCase));
-
-        if (open is null || !open.Contents.RequiresPassword)
+        // パスワードを扱えるのは ZIP だけ。パスワード付きの RAR などは尋ねず、展開で「対応していません」と知らせる (#365)
+        if (open is null || !open.Contents.RequiresPassword || !ArchiveFormats.IsZipBased(open.Contents.Format))
         {
             return true;
         }
 
-        password = EnsurePassword(archivePath);
+        password = EnsurePassword(archivePath, scope);
         return password is not null;
     }
 
@@ -3453,13 +3516,16 @@ public partial class MainWindow : Window
             return;
         }
 
-        if (!TryGetPassword(out var password))
+        if (!TryGetPassword(out var password, new EntrySelection(entries.Select(static e => e.SourceName).ToList())))
         {
             return;
         }
 
         var targets = entries.Select(static entry => new HashTarget(entry.FullPath, entry.Length)).ToList();
         var wanted = targets.Select(static t => t.Name).ToHashSet(StringComparer.Ordinal);
+
+        // 暗号化された項目を読めなかったか (#438)。ウィンドウを閉じたあとで、覚えたパスワードを忘れる
+        var mismatch = false;
 
         new HashWindow(this, archivePath, targets, (visit, token) =>
             ArchiveContentReader.Visit(archivePath, contents, password, item =>
@@ -3471,8 +3537,75 @@ public partial class MainWindow : Window
 
                 visit(new HashTarget(item.Name, item.Size), item.Locked
                     ? static () => throw new IOException(Strings.MarkEncrypted)
-                    : item.Open);
+                    : () => new MismatchWatch(Open(item), item.Encrypted, () => mismatch = true));
             }, token)).ShowDialog();
+
+        ForgetPasswordIf(mismatch, archivePath);
+
+        // 読み終えたときに CRC を照らし合わせる。違うパスワードが確かめを偶然通ると、壊れた中身のハッシュ値が出るため (#438)
+        Stream Open(ContentItem item)
+        {
+            try
+            {
+                return new CrcCheckedStream(item.Open(), item.ExpectedCrc);
+            }
+            catch when (item.Encrypted)
+            {
+                mismatch = true;
+                throw;
+            }
+        }
+    }
+
+    /// <summary>暗号化された項目の読み取りの失敗を見張る流れ (#438)。失敗したら知らせて、そのまま投げ直す。</summary>
+    private sealed class MismatchWatch(Stream inner, bool watch, Action failed) : Stream
+    {
+        public override bool CanRead => true;
+
+        public override bool CanSeek => false;
+
+        public override bool CanWrite => false;
+
+        public override long Length => inner.Length;
+
+        public override long Position
+        {
+            get => inner.Position;
+            set => throw new NotSupportedException();
+        }
+
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            try
+            {
+                return inner.Read(buffer, offset, count);
+            }
+            catch (Exception ex) when (watch && ex is not OperationCanceledException)
+            {
+                failed();
+                throw;
+            }
+        }
+
+        public override void Flush()
+        {
+        }
+
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+
+        public override void SetLength(long value) => throw new NotSupportedException();
+
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                inner.Dispose();
+            }
+
+            base.Dispose(disposing);
+        }
     }
 
     private static void AddEntriesRecursively(ArchiveFolder folder, List<ArchiveEntry> entries)
@@ -3740,7 +3873,7 @@ public partial class MainWindow : Window
         var format = Contents.Format;
         var names = CollectSourceNames(rows);
 
-        if (!TryGetPassword(out var password))
+        if (!TryGetPassword(out var password, names))
         {
             return null;
         }
@@ -3769,6 +3902,9 @@ public partial class MainWindow : Window
                 archivePath, format, reading, names, directory, overwrite: false, progress: progress,
                 cancellationToken: cancellation.Token, zoneIdentifier: zone, password: password,
                 links: new LinkOptions { Roots = roots, Collect = true }));
+
+            // パスワードが違う項目があれば、次の操作で尋ね直す (#438)
+            ForgetPasswordIf(result.PasswordMismatch, archivePath);
 
             if (result.Cancelled)
             {
@@ -4346,7 +4482,20 @@ public partial class MainWindow : Window
         {
             FromChosenNames = Contents is { Names.IsDefault: false },
         };
-        await OpenArchiveAsync(target, inNewTab: true, nest: nest);
+
+        // 親の書庫のほかの項目と別のパスワードで取り出した書庫は、親へ上書きで保存させない (#438)。
+        // 書き戻しは親の書庫全体を 1 つのパスワードで作り直すので、この項目のパスワードが黙って変わるため。
+        // 親のタブを閉じたときと同じく、「名前を付けて保存」だけにする
+        var otherPassword = _otherPasswordTemps.Contains(target);
+        if (otherPassword)
+        {
+            nest.Orphan();
+        }
+
+        if (await OpenArchiveAsync(target, inNewTab: true, nest: nest) && otherPassword)
+        {
+            StatusMessage.Text = Strings.NestOtherPassword(entry.Name, Path.GetFileName(parentPath));
+        }
     }
 
     private void SaveButton_Click(object sender, RoutedEventArgs e) => _ = SaveNestAsync();
@@ -4525,6 +4674,12 @@ public partial class MainWindow : Window
         {
             return Strings.OpenedReadOnly(
                 entry.Name, ArchiveFormats.DisplayName(Contents!.Format));
+        }
+
+        // 書庫のほかの項目と別のパスワードで取り出したものは見張らない (#438)。開き直して取り出しを省いたときも同じ
+        if (_otherPasswordTemps.Contains(target))
+        {
+            return Strings.OpenedOtherPassword(entry.Name);
         }
 
         _edits.Add(new EditSession(Contents.FilePath, entry, target, ParentFolderOf(entry.FullPath)));
@@ -5633,7 +5788,7 @@ public partial class MainWindow : Window
         }
 
         // ドラッグの前に合言葉を用意する。掴んだ後では尋ねられない (#20)
-        if (!TryGetPassword(out var dragPassword))
+        if (!TryGetPassword(out var dragPassword, names))
         {
             StatusMessage.Text = Strings.DragCancelled;
             return;
@@ -5702,6 +5857,9 @@ public partial class MainWindow : Window
                 directory = workspace.CreateScratchDirectory(Path.GetFileNameWithoutExtension(contents.FilePath));
                 extracted = Take(directory);
             }
+
+            // パスワードが違う項目があれば、次の操作で尋ね直す (#438)
+            ForgetPasswordIf(extracted.PasswordMismatch, contents.FilePath);
 
             // 同じ名前のファイルとフォルダーなどを一緒にドラッグすると、片方が入らない。欠けたまま渡さず、ドラッグを始めない (#427)
             if (extracted.NotReplaced.Count > 0)
@@ -6087,7 +6245,7 @@ public partial class MainWindow : Window
 
         // パスワード付きの ZIP では、指す先も暗号化された中身にある
         string? password = null;
-        if (contents.RequiresPassword && ArchiveFormats.IsZipBased(contents.Format) && !TryGetPassword(out password))
+        if (contents.RequiresPassword && ArchiveFormats.IsZipBased(contents.Format) && !TryGetPassword(out password, new EntrySelection([link.SourceName])))
         {
             return null;
         }
@@ -6112,6 +6270,9 @@ public partial class MainWindow : Window
             _cancellation = null;
             SetBusy(false);
         }
+
+        // 指す先を読めなかったのは、パスワードが違うためかもしれない。次に開くときに尋ね直す (#438)
+        ForgetPasswordIf(password is not null && link.IsEncrypted && resolution?.Reason == Strings.LinkOpenUnreadable, contents.FilePath);
 
         // たどっている間に別のタブへ移っていたら開かない
         if (!ReferenceEquals(Contents, contents))
@@ -6252,6 +6413,12 @@ public partial class MainWindow : Window
             return;
         }
 
+        // 取り出しを省いたとき (前に開いた、ドラッグで同じ場所に取り出したなど) も、開くたびに決める (#438)
+        if (reusable && !MarkOtherPassword(entry, target))
+        {
+            return;
+        }
+
         if (nested)
         {
             await OpenNestedAsync(entry, target, parentPath);
@@ -6332,6 +6499,44 @@ public partial class MainWindow : Window
         }
     }
 
+    /// <summary>
+    /// 書庫全体で確かめると合わないパスワードの項目なら、その一時ファイルの編集を見張らない (#438)。
+    /// 書き戻しは書庫全体を 1 つのパスワードで作り直すので、この項目のパスワードが黙って変わるため。
+    /// 取り出しを省いて開くときに使う。項目に合うパスワードを用意して決める。
+    /// </summary>
+    /// <returns>パスワードを尋ねて取り消された場合は false。開かない。</returns>
+    private bool MarkOtherPassword(ArchiveEntry entry, string target)
+    {
+        if (Contents is not { RequiresPassword: true } contents || !ArchiveFormats.IsZipBased(contents.Format) || !entry.IsEncrypted)
+        {
+            _otherPasswordTemps.Remove(target);
+            return true;
+        }
+
+        if (!TryGetPassword(out var password, new EntrySelection([entry.SourceName])))
+        {
+            return false;
+        }
+
+        MarkOtherPassword(target, contents.FilePath, password, contents.Names);
+        return true;
+    }
+
+    /// <summary>取り出しに使ったパスワードを書庫全体で確かめ、合わなければ見張らない一時ファイルとして覚える (#438)。</summary>
+    private void MarkOtherPassword(string target, string archivePath, string? password, NameReading reading)
+    {
+        // 確かめられないとき (書庫を読めない、確かめられる項目が無い) は、見張る側に倒さない
+        if (password is not null
+            && ZipEncryption.CheckPassword(archivePath, password, reading, null).Outcome != PasswordCheck.Correct)
+        {
+            _otherPasswordTemps.Add(target);
+        }
+        else
+        {
+            _otherPasswordTemps.Remove(target);
+        }
+    }
+
     /// <summary>1ファイルだけを一時フォルダへ取り出す。</summary>
     /// <returns>取り出せて、開いてよい状態になった場合は true。</returns>
     private async Task<bool> ExtractForViewingAsync(ArchiveEntry entry, string directory, string target, bool mayRun = false)
@@ -6340,7 +6545,7 @@ public partial class MainWindow : Window
         var format = Contents.Format;
         var reading = Contents.Names;
 
-        if (!TryGetPassword(out var password))
+        if (!TryGetPassword(out var password, new EntrySelection([entry.SourceName])))
         {
             return false;
         }
@@ -6372,6 +6577,9 @@ public partial class MainWindow : Window
                     directory, overwrite: true, progress: progress,
                     cancellationToken: cancellation.Token, zoneIdentifier: zone, password: password);
             });
+
+            // パスワードが違えば、次に開くときに尋ね直す (#438)
+            ForgetPasswordIf(result.PasswordMismatch, archivePath);
 
             if (result.Cancelled)
             {
@@ -6408,6 +6616,7 @@ public partial class MainWindow : Window
                 return false;
             }
 
+            MarkOtherPassword(target, archivePath, password, reading);
             return true;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
@@ -6672,7 +6881,7 @@ public partial class MainWindow : Window
         ExtractOverwrite overwrite, IReadOnlySet<string> declined, string? basePath = null)
     {
         // パスワード付きの書庫では、始める前に合言葉を用意する (#20)
-        if (!TryGetPassword(out var password))
+        if (!TryGetPassword(out var password, selection))
         {
             StatusMessage.Text = Strings.ExtractCalledOff;
             return;
@@ -6697,6 +6906,9 @@ public partial class MainWindow : Window
             var result = await Task.Run(() => ArchiveExtractor.Extract(
                 archivePath, format, reading, selection, destination, overwrite, progress, cancellation.Token,
                 zone, basePath, password));
+
+            // パスワードが違う項目があれば、次の操作で尋ね直す (#438)
+            ForgetPasswordIf(result.PasswordMismatch, archivePath);
 
             ShowExtractResult(result, destination, declined);
         }
@@ -6749,7 +6961,7 @@ public partial class MainWindow : Window
 
         // パスワード付きの書庫では先に合言葉を用意する。断られても検査は続ける。
         // 名前や索引で分かることは合言葉なしでも調べられるため (#56)
-        var password = contents.RequiresPassword
+        var password = contents.RequiresPassword && ArchiveFormats.IsZipBased(contents.Format)
             ? EnsurePassword(contents.FilePath)
             : _passwords.GetValueOrDefault(contents.FilePath);
 
@@ -6776,6 +6988,9 @@ public partial class MainWindow : Window
         {
             report = await Task.Run(() => ArchiveInspector.Inspect(
                 contents, password, progress, cancellation.Token));
+
+            // パスワードが違う項目があれば、次の操作で尋ね直す (#438)
+            ForgetPasswordIf(report.PasswordMismatch, contents.FilePath);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException
                                    or InvalidDataException)

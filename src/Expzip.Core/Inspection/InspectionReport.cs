@@ -25,6 +25,12 @@ internal sealed class InspectionReport
     /// <summary>途中で中断されたか。</summary>
     public bool Cancelled { get; init; }
 
+    /// <summary>
+    /// パスワードを渡した検査で、暗号化された項目を読めなかった、または CRC が合わなかった (#438)。
+    /// 画面は覚えたパスワードを忘れ、次の操作で尋ね直す。
+    /// </summary>
+    public bool PasswordMismatch { get; init; }
+
     /// <summary>書庫に入っているファイルの数。</summary>
     public int FileCount { get; init; }
 

@@ -17,8 +17,10 @@ namespace Expzip.Archives;
 /// <param name="Open">中身を読む流れを開く。流れは呼び出しの中で閉じる。次のファイルへ進むと読めなくなる。</param>
 /// <param name="Index">形式の読み方での項目の番号 (<see cref="SequenceItem.Index"/> と同じ数え方)。数えない形式では -1。</param>
 /// <param name="IsLink">中身に指す先が書かれたリンク (7z と RAR4 のシンボリックリンク、ZIP のリンク) か (#391)。</param>
+/// <param name="Encrypted">渡したパスワードで復号して読む ZIP の項目か (#438)。読めなければ、パスワードが違う見込みがある。</param>
 internal sealed record ContentItem(
-    string Name, long Size, long ExpectedCrc, bool Locked, Func<Stream> Open, int Index = -1, bool IsLink = false);
+    string Name, long Size, long ExpectedCrc, bool Locked, Func<Stream> Open, int Index = -1, bool IsLink = false,
+    bool Encrypted = false);
 
 /// <summary>
 /// 書庫の中のファイルを、形式ごとの読み方で 1 個ずつ、中身の流れとして渡す。
@@ -249,7 +251,7 @@ internal static class ArchiveContentReader
                 name, Math.Max(0, entry.Size), ZipEncryption.ExpectedCrc(entry),
                 entry.IsCrypted && password is null,
                 () => fallback.Open(entry.Name, () => zip.GetInputStream(entry)),
-                index, ZipLinks.IsLink(entry.ExternalFileAttributes)));
+                index, ZipLinks.IsLink(entry.ExternalFileAttributes), entry.IsCrypted && password is not null));
         }
     }
 

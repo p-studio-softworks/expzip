@@ -994,6 +994,13 @@ internal static partial class Strings
         $"{name} を開きました ({format} は読み取りのみのため、書き換えても書庫は更新されません)",
         $"Opened {name} ({format} is read-only, so any changes will not go back into the archive)");
 
+    /// <summary>
+    /// 書庫のほかの項目と別のパスワードの項目を開いた (#438)。書き戻すとパスワードが変わるので、見張らない。
+    /// </summary>
+    public static string OpenedOtherPassword(string name) => Pick(
+        $"{name} を開きました (書庫のほかの項目と別のパスワードが付いているため、書き換えても書庫は更新されません)",
+        $"Opened {name} (it has a different password from the other items in the archive, so any changes will not go back into the archive)");
+
     public static string OpenedWatching(string name) => Pick(
         $"{name} を開きました。保存すると、書庫に反映するか確認します",
         $"Opened {name}. When you save it, you will be asked whether to put it back.");
@@ -1997,6 +2004,13 @@ internal static partial class Strings
 
     public static string SaveAsDialogTitle => Pick(
         "中の書庫に名前を付けて保存", "Save the inner archive as");
+
+    /// <summary>
+    /// 親の書庫のほかの項目と別のパスワードの書庫を開いた (#438)。親へ上書きで保存すると、その項目のパスワードが変わる。
+    /// </summary>
+    public static string NestOtherPassword(string name, string parentName) => Pick(
+        $"{name} には {parentName} のほかの項目と別のパスワードが付いているため、「名前を付けて保存」でのみ保存できます",
+        $"{name} has a different password from the other items in {parentName}, so it can only be saved as a separate file");
 
     /// <summary>親のタブが閉じられ、上書き保存ができなくなったときの知らせ (#30)。</summary>
     public static string NestOrphaned(string name, string parentName) => Pick(
@@ -3371,12 +3385,18 @@ internal static partial class Strings
     /// 項目ごとに別のパスワードが付いた ZIP で、入力したパスワードが合わない項目の理由 (#438)。
     /// </summary>
     /// <remarks>
-    /// パスワードは暗号化された項目の 1 つで確かめ、タブを閉じるまで覚えるので、入力したものと別のパスワードの項目は展開できない。
+    /// この失敗があると、覚えたパスワードを忘れ、次の操作で尋ね直す。パスワードは選んだ項目の中の暗号化された項目で確かめるので、
+    /// 同じパスワードの項目だけを選べば、そのパスワードで展開できる。
     /// </remarks>
     public static string WrongPasswordItem => Pick(
-        "パスワードが違います。項目ごとに別のパスワードが付いた書庫では、入力したパスワードと同じパスワードの項目だけを展開できます。",
-        "The password is not correct. In an archive whose items have different passwords, "
-        + "only the items with the password you entered can be extracted.");
+        "パスワードが違います。もう一度操作すると、パスワードを入力し直せます。項目ごとに別のパスワードが付いた書庫では、同じパスワードの項目だけを選んでください。",
+        "The password is not correct. If you try the operation again, you can enter the password again. "
+        + "In an archive whose items have different passwords, select only the items that share a password.");
+
+    /// <summary>書庫を読めず、パスワードを確かめられなかった (#438)。ほかのプログラムが使用中など。</summary>
+    public static string PasswordCheckUnreadable(string reason) => Pick(
+        $"書庫を読めないため、パスワードを確かめられませんでした。{Environment.NewLine}{Environment.NewLine}{reason}",
+        $"The archive could not be read, so the password could not be checked.{Environment.NewLine}{Environment.NewLine}{reason}");
 
     /// <summary>取り出したファイルの置き場を作れなかったときの理由 (#12)。</summary>
     public static string TempWorkspaceFailed(string root) => Pick(

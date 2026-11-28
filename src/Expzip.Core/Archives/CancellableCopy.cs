@@ -139,12 +139,90 @@ internal static class CancellableCopy
     /// 書庫が途中で切れているので、壊れている側に入れる。
     /// パスワードの誤りは別の知らせ方があるので触らない (#20)。
     /// </remarks>
-    private static bool IsDamage(Exception ex)
+    internal static bool IsDamage(Exception ex)
         => ex is EndOfStreamException
            || ex is not (OperationCanceledException or OutOfMemoryException
                or IOException or UnauthorizedAccessException or NotSupportedException
                or System.Security.Cryptography.CryptographicException
                or SharpCompress.Common.CryptographicException);
+}
+
+/// <summary>
+/// 読み終えたときに CRC を照らし合わせる流れ (#438)。ハッシュ値のように、中身を読み通すだけの所で使う。
+/// </summary>
+/// <remarks>
+/// 違うパスワードが確かめを偶然通ると、中身は壊れたまま最後まで読めてしまう。照らし合わせないと、壊れた中身のハッシュ値が出る。
+/// 読んでいる途中の失敗は、<see cref="CancellableCopy.CopyContent"/> と同じく <see cref="DamagedDataException"/> にそろえる。
+/// </remarks>
+/// <param name="inner">項目の中身。</param>
+/// <param name="expectedCrc">書庫に書かれた CRC。分からない場合は -1 で、照らし合わせない。</param>
+internal sealed class CrcCheckedStream(Stream inner, long expectedCrc) : Stream
+{
+    private readonly Crc32 _crc = new();
+    private bool _checked;
+
+    public override bool CanRead => true;
+
+    public override bool CanSeek => false;
+
+    public override bool CanWrite => false;
+
+    public override long Length => inner.Length;
+
+    public override long Position
+    {
+        get => inner.Position;
+        set => throw new NotSupportedException();
+    }
+
+    public override int Read(byte[] buffer, int offset, int count)
+    {
+        int read;
+        try
+        {
+            read = inner.Read(buffer, offset, count);
+        }
+        catch (Exception ex) when (CancellableCopy.IsDamage(ex))
+        {
+            throw new DamagedDataException(ex);
+        }
+
+        if (read > 0)
+        {
+            _crc.Update(new ArraySegment<byte>(buffer, offset, read));
+        }
+        else if (!_checked && count > 0)
+        {
+            _checked = true;
+            if (expectedCrc >= 0 && _crc.Value != expectedCrc)
+            {
+                throw new DamagedDataException(new InvalidDataException(
+                    $"CRC mismatch: expected {expectedCrc:X8}, got {_crc.Value:X8}."));
+            }
+        }
+
+        return read;
+    }
+
+    public override void Flush()
+    {
+    }
+
+    public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+
+    public override void SetLength(long value) => throw new NotSupportedException();
+
+    public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+        {
+            inner.Dispose();
+        }
+
+        base.Dispose(disposing);
+    }
 }
 
 /// <summary>書庫の中身を読んでいる途中で、データが壊れていると分かった (#167)。</summary>

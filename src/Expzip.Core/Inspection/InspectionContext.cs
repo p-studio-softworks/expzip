@@ -76,6 +76,16 @@ internal sealed class InspectionContext(
     /// <summary>検査する書庫の内容。</summary>
     public ArchiveContents Contents => contents;
 
+    private volatile bool _passwordMismatch;
+
+    /// <summary>
+    /// パスワードを渡した検査で、暗号化された項目を読めなかった、または CRC が合わなかった (#438)。並べて読むので、どの作業からも立てる。
+    /// </summary>
+    public bool PasswordMismatch => _passwordMismatch;
+
+    /// <summary><see cref="PasswordMismatch"/> を立てる。</summary>
+    public void MarkPasswordMismatch() => _passwordMismatch = true;
+
     /// <summary>書庫ファイルのパス。</summary>
     public string ArchivePath => contents.FilePath;
 

@@ -90,6 +90,12 @@ internal sealed record ExtractResult(
     /// </summary>
     public int CreatedFolders { get; init; }
 
+    /// <summary>
+    /// パスワードを渡した展開で、暗号化された項目が失敗した (#438)。理由は問わない。パスワードが違う項目のほか、
+    /// 打ち間違えたパスワードが確かめを偶然通って中身が壊れた項目も、ここに入る。画面は覚えたパスワードを忘れ、次の操作で尋ね直す。
+    /// </summary>
+    public bool PasswordMismatch { get; init; }
+
     /// <summary>ファイルを書いたあとに作ったフォルダーと、展開したリンクの結果を足す (#367、#397)。後ろに並ぶ。</summary>
     public ExtractResult With(ExtractResult links)
         => new(Extracted + links.Extracted, Skipped + links.Skipped, [.. Rejected, .. links.Rejected],
@@ -97,6 +103,7 @@ internal sealed record ExtractResult(
             [.. SkippedNames, .. links.SkippedNames])
         {
             CreatedFolders = CreatedFolders + links.CreatedFolders,
+            PasswordMismatch = PasswordMismatch || links.PasswordMismatch,
             NotReplaced = [.. NotReplaced, .. links.NotReplaced],
             NotReplacedKinds = [.. NotReplacedItems().Select(static n => n.Kind), .. links.NotReplacedItems().Select(static n => n.Kind)],
             Links = [.. Links, .. links.Links],

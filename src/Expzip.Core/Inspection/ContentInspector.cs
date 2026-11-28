@@ -317,7 +317,8 @@ internal static class ContentInspector
         // 開き直して読む。読めれば CRC まで確かめられるので、
         // 「検査できなかった」ではなく本当の判定を出せる (#66、#67)
         Read(context, pass, order, name, size, ZipEncryption.ExpectedCrc(entry),
-            () => fallback.Open(entry.Name, () => zip.GetInputStream(entry)), link);
+            () => fallback.Open(entry.Name, () => zip.GetInputStream(entry)), link,
+            encrypted: entry.IsCrypted && context.Password is not null);
     }
 
     /// <summary>
@@ -334,8 +335,17 @@ internal static class ContentInspector
     /// </param>
     private static void Read(
         InspectionContext context, Pass pass, long order, string name, long size, long expectedCrc,
-        Func<Stream> open, int link = -1)
+        Func<Stream> open, int link = -1, bool encrypted = false)
     {
+        // パスワードを渡して読んだ暗号化された項目が読めなかったら、パスワードが違う見込みがある (#438)
+        void Mismatch()
+        {
+            if (encrypted)
+            {
+                context.MarkPasswordMismatch();
+            }
+        }
+
         // 指す先は、ほかのファイルと同じ 1 回の読み出しで読む。中止と読む量の扱いもほかのファイルと同じになる
         var head = link >= 0 ? new byte[ArchiveLinks.MaxTarget + 1] : null;
         var headLength = 0;
@@ -435,6 +445,7 @@ internal static class ContentInspector
                 context.Findings.Add(
                     InspectionIssue.Unreadable, name,
                     Strings.Reason(new DamagedDataException(new InvalidDataException())), order);
+                Mismatch();
 
                 // 書かれた大きさと中身が違うリンクは、ツールによって読む長さが違う
                 RecordLink(null);
@@ -445,10 +456,14 @@ internal static class ContentInspector
             pool?.Release(reserved);
             throw;
         }
-        catch (Exception ex) when (IsReadFailure(ex) || ex is ZipException or OutOfMemoryException)
+        catch (Exception ex) when (IsReadFailure(ex) || ex is ICSharpCode.SharpZipLib.SharpZipBaseException or OutOfMemoryException)
         {
             pool?.Release(reserved);
-            context.Findings.Add(InspectionIssue.Unreadable, name, Strings.Reason(ex), order);
+
+            // SharpZipLib の例外の文は英語なので、壊れているとして出す (#438)
+            var reason = Strings.Reason(ex is ICSharpCode.SharpZipLib.SharpZipBaseException ? new DamagedDataException(ex) : ex);
+            context.Findings.Add(InspectionIssue.Unreadable, name, reason, order);
+            Mismatch();
             RecordLink(null);
             return;
         }
@@ -462,6 +477,7 @@ internal static class ContentInspector
         if (expectedCrc >= 0 && crc.Value != expectedCrc)
         {
             context.Findings.Add(InspectionIssue.CrcMismatch, name, null, order);
+            Mismatch();
             RecordLink(null);
         }
 
