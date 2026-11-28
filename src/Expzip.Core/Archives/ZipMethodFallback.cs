@@ -47,7 +47,13 @@ internal sealed class ZipMethodFallback(string archivePath, NameReading names, s
     /// <see cref="InvalidDataException"/> を投げる (#66)。型を並べて追いかけると
     /// 拾い漏れる。
     /// 開き直して読めなければ元の失敗をそのまま投げ直すので、取り違えても結果は変わらない。
+    /// ただし、開き直しでパスワードが合わないと分かったときは <see cref="WrongPasswordException"/> を、
+    /// 開き直しで中身が壊れていると分かったとき、または元の失敗がどの受け口も受けない型のときは
+    /// <see cref="DamagedDataException"/> を投げる (#438)。どちらも <see cref="IOException"/> なので、呼ぶ側の受け口を変えずに済む。
     /// </remarks>
+    /// <exception cref="WrongPasswordException">
+    /// 項目ごとに別のパスワードが付いた書庫で、この項目に渡したパスワードが合わない場合 (#438)。
+    /// </exception>
     public Stream Open(string entryName, Func<Stream> primary)
     {
         try
@@ -57,24 +63,45 @@ internal sealed class ZipMethodFallback(string archivePath, NameReading names, s
         catch (Exception ex) when (ex is not OperationCanceledException
                                    and not OutOfMemoryException)
         {
-            var source = TryOpen(entryName);
-
-            // 開き直しても読めなければ、元の失敗として報告する
-            if (source is null)
+            var source = TryOpen(entryName, out var failure);
+            if (source is not null)
             {
-                throw;
+                return source;
             }
 
-            _ = ex;
-            return source;
+            if (failure is not null && IsWrongPassword(failure))
+            {
+                throw new WrongPasswordException(failure);
+            }
+
+            if (failure is not null)
+            {
+                throw new DamagedDataException(failure);
+            }
+
+            // SharpZipLib は鍵長を受け付けないとき素の Exception を投げる (#67)。そのまま投げ直すと、どの受け口も受けない
+            if (ex.GetType() == typeof(Exception) || CancellableCopy.IsLibraryFailure(ex))
+            {
+                throw new DamagedDataException(ex);
+            }
+
+            // 開き直しても読めなければ、元の失敗として報告する
+            throw;
         }
     }
 
     /// <summary>
     /// 指定したエントリの中身を読む流れを返す。扱えない場合は <see langword="null"/>。
     /// </summary>
-    public Stream? TryOpen(string entryName)
+    /// <param name="entryName">書庫内でのエントリ名。</param>
+    /// <param name="failure">
+    /// 開き直しを試みて、SharpCompress で読めなかった (パスワードが合わない、中身が壊れているなど) ときの例外 (#438)。
+    /// 方式に対応していないなど、開き直す相手にならなかったときは <see langword="null"/>。
+    /// </param>
+    public Stream? TryOpen(string entryName, out Exception? failure)
     {
+        failure = null;
+
         if (!TryLoad())
         {
             return null;
@@ -94,7 +121,30 @@ internal sealed class ZipMethodFallback(string archivePath, NameReading names, s
         {
             return null;
         }
+        catch (Exception ex) when (ex is SharpCompress.Common.SharpCompressException || CancellableCopy.IsLibraryFailure(ex))
+        {
+            // パスワードが合わないときも、ここに来る (#438)。項目ごとに別のパスワードが付いた書庫では、
+            // 先頭の項目でパスワードを確かめても、ほかの項目で合わないことがある
+            failure = ex;
+            return null;
+        }
     }
+
+    /// <summary>
+    /// SharpCompress が AES の項目のパスワードが合わないときに投げる例外の文 (#438)。
+    /// SharpCompress (0.50.8) には、これを表す型が無い。文が変わると、パスワードの違いが「壊れている」と出る
+    /// (テストの <c>MixedPasswordTests</c> の AES の場合が落ちるので、そこで気付ける)。
+    /// </summary>
+    private const string AesBadPassword = "bad password";
+
+    /// <summary>開き直しの失敗が、渡したパスワードが合わないことによるものか (#438)。</summary>
+    /// <remarks>
+    /// パスワードを渡していないときは、合わないのではなくパスワードが要るだけなので、当てはめない。
+    /// </remarks>
+    private bool IsWrongPassword(Exception failure)
+        => !string.IsNullOrEmpty(password)
+           && (failure is SharpCompress.Common.CryptographicException
+               || failure is SharpCompress.Common.InvalidFormatException { Message: AesBadPassword });
 
     /// <summary>
     /// 読み取りの失敗を <see cref="InvalidDataException"/> に揃える包み (#66)。
@@ -198,8 +248,10 @@ internal sealed class ZipMethodFallback(string archivePath, NameReading names, s
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException
                                    or InvalidOperationException or NotSupportedException
-                                   or InvalidDataException)
+                                   or InvalidDataException or SharpCompress.Common.SharpCompressException
+                                   || CancellableCopy.IsLibraryFailure(ex))
         {
+            // 覚えておき、項目ごとに書庫を読み直さない。項目の多い書庫で、項目の数だけ読み直すことになるため (#438)
             _unavailable = true;
             _archive?.Dispose();
             _archive = null;
@@ -214,3 +266,12 @@ internal sealed class ZipMethodFallback(string archivePath, NameReading names, s
         _entries = null;
     }
 }
+
+/// <summary>項目に渡したパスワードが合わなかった (#438)。項目ごとに別のパスワードが付いた ZIP で起きる。</summary>
+/// <remarks>
+/// <see cref="DamagedDataException"/> と同じく <see cref="IOException"/> から派生させ、展開・検査・ハッシュ値・リンクの読みの
+/// 今ある受け口にそのまま乗せる。HResult は既定のままなので、「上書きできなかった」(使用中など) とは取り違えない。
+/// 文は固定にする。画面には <see cref="Expzip.Localization.Strings.Reason"/> で自前の文を出す。
+/// </remarks>
+internal sealed class WrongPasswordException(Exception inner)
+    : IOException("The password is not correct.", inner);

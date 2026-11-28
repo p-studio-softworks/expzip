@@ -5711,7 +5711,7 @@ public partial class MainWindow : Window
             }
             else if (extracted.Rejected.Count > 0 || extracted.FailedExceptLinks().Count > 0)
             {
-                // 壊れた項目、安全でない名前の項目、パスワードに対応していない項目などがあると、抜けたまま渡ってしまう。ドラッグを始めない (#427)。
+                // 壊れた項目、安全でない名前の項目、パスワードに対応していない項目、パスワードの違う項目 (#438) などがあると、抜けたまま渡ってしまう。ドラッグを始めない (#427)。
                 // 取り出さなかったリンクだけなら止めない。ほかの項目を渡し、落としたあとにリンクの知らせを出す (#367)
                 notExtracted = DescribeNotExtracted(extracted, extracted.FailedExceptLinks());
                 paths = [];

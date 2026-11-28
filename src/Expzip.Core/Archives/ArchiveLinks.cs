@@ -172,7 +172,8 @@ internal static class ArchiveLinks
         }
         catch (Exception ex) when (CancellableCopy.IsLibraryFailure(ex) || ex is IOException or InvalidDataException)
         {
-            reason = Strings.Reason(new DamagedDataException(ex));
+            // パスワードが合わないものは、壊れているとは言わない (#438)
+            reason = Strings.Reason(ex is WrongPasswordException ? ex : new DamagedDataException(ex));
             return null;
         }
 

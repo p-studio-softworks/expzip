@@ -132,27 +132,64 @@ internal static class ZipEncryption
     }
 
     /// <summary>パスワードが合っているかを確かめる。</summary>
+    /// <remarks>
+    /// 確かめるのは、中身のある暗号化された項目 1 つ (#438)。暗号化されていない項目で確かめると、
+    /// どのパスワードでも通ってしまう。項目ごとに別のパスワードが付いた書庫では、ほかの項目で合わないことがあり、
+    /// その項目は展開で「パスワードが違います」の理由で失敗する。
+    /// <para>
+    /// SharpZipLib が読める項目があれば、そのうち先頭のもので確かめる。SharpCompress は旧方式の照合に 2 通りの値を試すので、
+    /// 開き直しで確かめると、違うパスワードが通りやすくなる。SharpZipLib が読める項目が無いとき (AES-192 や、
+    /// LZMA などの方式だけ) は、先頭の暗号化された項目を開き直して確かめる。開き直しでも方式に対応していないなど、
+    /// パスワードのほかの理由で読めないときは、確かめられないので通す。展開では項目ごとに照合し、CRC でも確かめるので、
+    /// 中身の化けたファイルは書き出さない。
+    /// </para>
+    /// </remarks>
     public static bool TestPassword(string path, string password)
     {
         try
         {
-            // 先頭の 1 件を読んで確かめるだけで、名前は使わない
+            // 1 つを読んで確かめるだけで、名前は一覧と揃えなくてよい。開き直しも同じ読み方で開く
             using var zip = OpenSharp(path, NameReading.Default, password);
 
-            var entry = zip.Cast<ZipEntry>().FirstOrDefault(e => !ZipEntryKind.IsFolder(e) && e.Size > 0);
-            if (entry is null)
+            var encrypted = zip.Cast<ZipEntry>().Where(e => !ZipEntryKind.IsFolder(e) && e.IsCrypted && e.Size > 0).ToList();
+            if (encrypted.Count == 0)
             {
                 return true;
             }
 
             // AES は復号の前に検査用の値を照合するため、開けた時点で合っている。
             // 旧方式 (ZipCrypto) は1バイト読むまで分からないので、実際に読む
-            using var stream = zip.GetInputStream(entry);
-            return stream.ReadByte() >= 0;
+            if (encrypted.FirstOrDefault(static e => e.CanDecompress && e.AESKeySize is 0 or 128 or 256) is { } readable)
+            {
+                using var stream = zip.GetInputStream(readable);
+                return stream.ReadByte() >= 0;
+            }
+
+            // SharpZipLib が扱えない鍵長 (AES-192) や方式は、展開と同じく開き直して確かめる (#67、#438)
+            using var fallback = new ZipMethodFallback(path, NameReading.Default, password);
+            var entry = encrypted[0];
+            try
+            {
+                using var stream = fallback.Open(entry.Name, () => zip.GetInputStream(entry));
+                return stream.ReadByte() >= 0;
+            }
+            catch (WrongPasswordException)
+            {
+                return false;
+            }
+            catch (Exception ex) when (ex is ZipException or IOException or InvalidDataException
+                                       or NotSupportedException or ICSharpCode.SharpZipLib.SharpZipBaseException
+                                       || CancellableCopy.IsLibraryFailure(ex))
+            {
+                // 確かめられない。展開の項目ごとの確かめに任せる
+                return true;
+            }
         }
         catch (Exception ex) when (ex is ZipException or IOException or InvalidDataException
-                                   or NotSupportedException or ArgumentException)
+                                   or NotSupportedException or ICSharpCode.SharpZipLib.SharpZipBaseException
+                                   || CancellableCopy.IsLibraryFailure(ex))
         {
+            // 違うパスワードで復号した中身は、Deflate として読めずに SharpZipLib の例外や範囲外の例外になることがある (#438)
             return false;
         }
     }
@@ -266,13 +303,15 @@ internal static class ZipEncryption
                     continue;
                 }
 
+                // 親のフォルダーを作る前に開く。パスワードが違う項目など、開く時点で失敗が分かる項目のために、
+                // 中身の無いフォルダーを残さない (#438。書庫にフォルダーの項目があれば、そちらで作る)
+                using var source = fallback.Open(entry.Name, () => zip.GetInputStream(entry));
+
                 var directory = Path.GetDirectoryName(target);
                 if (!string.IsNullOrEmpty(directory))
                 {
                     overwrite.CreateFolder(directory);
                 }
-
-                using var source = fallback.Open(entry.Name, () => zip.GetInputStream(entry));
                 using var file = AtomicFile.CreateForExtraction(
                     target, decision.Action != ExtractAction.Write, zoneIdentifier,
                     decision.Action == ExtractAction.ReplaceApproved ? overwrite.IsApproved : null);

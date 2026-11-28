@@ -3367,6 +3367,17 @@ internal static partial class Strings
         "A password is required. Extracting password-protected archives of this "
         + "format is not supported.");
 
+    /// <summary>
+    /// 項目ごとに別のパスワードが付いた ZIP で、入力したパスワードが合わない項目の理由 (#438)。
+    /// </summary>
+    /// <remarks>
+    /// パスワードは暗号化された項目の 1 つで確かめ、タブを閉じるまで覚えるので、入力したものと別のパスワードの項目は展開できない。
+    /// </remarks>
+    public static string WrongPasswordItem => Pick(
+        "パスワードが違います。項目ごとに別のパスワードが付いた書庫では、入力したパスワードと同じパスワードの項目だけを展開できます。",
+        "The password is not correct. In an archive whose items have different passwords, "
+        + "only the items with the password you entered can be extracted.");
+
     /// <summary>取り出したファイルの置き場を作れなかったときの理由 (#12)。</summary>
     public static string TempWorkspaceFailed(string root) => Pick(
         $"一時フォルダーを作成できませんでした。{Environment.NewLine}{root}",
@@ -3487,6 +3498,9 @@ internal static partial class Strings
                 "Just before it was read, the actual location of this file changed to somewhere outside what you selected."),
 
             Expzip.Archives.LinkOverlapException => LinkOverlapsFolder,
+
+            // IOException の HResult で選ぶ行より前に置く (#438)
+            Expzip.Archives.WrongPasswordException => WrongPasswordItem,
 
             IOException { HResult: SharingViolation or LockViolation } => path is null
                 ? Pick("ほかのプログラムが使用中のため、アクセスできません。",

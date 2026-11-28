@@ -234,8 +234,11 @@ internal static class StructureInspector
                 continue;
             }
 
-            using var opened = fallback.TryOpen(entry.Name);
-            if (opened is not null)
+            using var opened = fallback.TryOpen(entry.Name, out var failure);
+
+            // 開き直しても読めなかったもの (パスワードが合わない、壊れているなど) は、方式の問題ではない。
+            // 中身の検査のほうで、読めなかった項目として理由と一緒に出る (#438)
+            if (opened is not null || failure is not null)
             {
                 continue;
             }

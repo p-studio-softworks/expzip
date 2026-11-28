@@ -4054,6 +4054,10 @@ WithUndoHint (status: 見本)
   ja  ⟦見本⟧ (Ctrl+Z で元に戻せます)
   en  ⟦見本⟧ (Ctrl+Z to undo)
 
+WrongPasswordItem
+  ja  パスワードが違います。項目ごとに別のパスワードが付いた書庫では、入力したパスワードと同じパスワードの項目だけを展開できます。
+  en  The password is not correct. In an archive whose items have different passwords, only the items with the password you entered can be extracted.
+
 ZipFilter
   ja  ZIP書庫 (*.zip)|*.zip
   en  ZIP archives (*.zip)|*.zip
