@@ -3409,6 +3409,12 @@ internal static partial class Strings
         "The password is not correct. If you try the operation again, you can enter the password again. "
         + "In an archive whose items have different passwords, select only the items that share a password.");
 
+    /// <summary>
+    /// 検査で、入力したパスワードに合わない項目の理由 (#438)。「中身を読み出せませんでした (…)」の括弧の中に入る。
+    /// 検査では項目を選べず、書庫全体で合うパスワードで調べるので、展開の文 (<see cref="WrongPasswordItem"/>) の案内は出さない。
+    /// </summary>
+    public static string WrongPasswordInspected => Pick("パスワードが違います", "wrong password");
+
     /// <summary>書庫を読めず、パスワードを確かめられなかった (#438)。ほかのプログラムが使用中など。</summary>
     public static string PasswordCheckUnreadable(string reason) => Pick(
         $"書庫を読めないため、パスワードを確かめられませんでした。{Environment.NewLine}{Environment.NewLine}{reason}",

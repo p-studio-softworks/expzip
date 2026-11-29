@@ -460,8 +460,10 @@ internal static class ContentInspector
         {
             pool?.Release(reserved);
 
-            // SharpZipLib の例外の文は英語なので、壊れているとして出す (#438)
-            var reason = Strings.Reason(ex is ICSharpCode.SharpZipLib.SharpZipBaseException ? new DamagedDataException(ex) : ex);
+            // SharpZipLib の例外の文は英語なので、壊れているとして出す。パスワードが違うものは、検査用の短い文にする (#438)
+            var reason = ex is WrongPasswordException
+                ? Strings.WrongPasswordInspected
+                : Strings.Reason(ex is ICSharpCode.SharpZipLib.SharpZipBaseException ? new DamagedDataException(ex) : ex);
             context.Findings.Add(InspectionIssue.Unreadable, name, reason, order);
             Mismatch();
             RecordLink(null);

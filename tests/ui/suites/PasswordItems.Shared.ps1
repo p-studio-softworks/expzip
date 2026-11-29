@@ -406,7 +406,7 @@ function Test-Kind([string]$Kind) {
     if ($window) {
         $rows = @((ById $window 'FindingList').FindAll($script:Scope::Children,
             (Condition $script:Automation::ControlTypeProperty $script:ControlType::DataItem)) | ForEach-Object { $_.Current.Name })
-        Check 'b.txt が読めなかった項目に出る' (($rows -join ' / ') -match ('sub/b\.txt.*' + [regex]::Escape('パスワードが違います。'))) ($rows -join ' / ')
+        Check 'b.txt が読めなかった項目に検査用の理由で出る' (($rows -join ' / ') -match ('sub/b\.txt、中身を読み出せませんでした \(パスワードが違います\)')) ($rows -join ' / ')
         Push (ById $window 'CloseButton')
     }
     Select-Row $app 'a.txt' | Out-Null

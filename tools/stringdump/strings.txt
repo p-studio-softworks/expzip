@@ -4078,6 +4078,10 @@ WithUndoHint (status: 見本)
   ja  ⟦見本⟧ (Ctrl+Z で元に戻せます)
   en  ⟦見本⟧ (Ctrl+Z to undo)
 
+WrongPasswordInspected
+  ja  パスワードが違います
+  en  wrong password
+
 WrongPasswordItem
   ja  パスワードが違います。もう一度操作すると、パスワードを入力し直せます。項目ごとに別のパスワードが付いた書庫では、同じパスワードの項目だけを選んでください。
   en  The password is not correct. If you try the operation again, you can enter the password again. In an archive whose items have different passwords, select only the items that share a password.

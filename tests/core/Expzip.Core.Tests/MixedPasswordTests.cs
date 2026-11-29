@@ -222,7 +222,7 @@ public sealed class MixedPasswordTests : IDisposable
         Assert.False(report.Cancelled);
         var unreadable = Assert.Single(report.Findings, static f => f.Issue == InspectionIssue.Unreadable);
         Assert.Equal("sub/b.txt", unreadable.Target);
-        Assert.Equal(Strings.WrongPasswordItem, unreadable.Detail);
+        Assert.Equal(Strings.WrongPasswordInspected, unreadable.Detail);
     }
 
     [Theory]
