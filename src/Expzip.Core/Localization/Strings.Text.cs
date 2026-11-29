@@ -2184,16 +2184,16 @@ internal static partial class Strings
     /// パスワードは覚えているので、もう一度ドラッグすれば尋ねずに渡る。
     /// </summary>
     public static string DragPasswordConfirmed => Pick(
-        "パスワードを確かめました (項目をもう一度ドラッグしてください)",
-        "The password was confirmed (drag the items again)");
+        "パスワードを確認しました。もう一度ドラッグしてください",
+        "The password was confirmed. Drag the items again");
 
     /// <summary>
     /// ドラッグで、取り出している間にマウスのボタンが離された、または離して押し直された (#438)。ドラッグを始めない。
     /// リンクを含まない選択では、取り出したものは書庫ごとのフォルダーに残るので、もう一度ドラッグすれば速い。
     /// </summary>
     public static string DragButtonReleased => Pick(
-        "展開している間にマウスのボタンが離されたので、ドラッグを始めませんでした (もう一度ドラッグしてください)",
-        "The mouse button was released while the items were being extracted, so dragging did not start (drag again)");
+        "展開中にマウスのボタンが離されました。もう一度ドラッグしてください",
+        "The mouse button was released during extraction. Drag the items again");
 
     public static string DragCancelled => Pick(
         "展開を中止しました", "Extracting was called off");
