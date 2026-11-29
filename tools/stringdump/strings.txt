@@ -956,8 +956,8 @@ Deleting
   en  Deleting…
 
 DragButtonReleased
-  ja  マウスのボタンが離されたので、ドラッグを始めませんでした (もう一度ドラッグしてください)
-  en  The mouse button was released, so dragging did not start (drag again)
+  ja  展開している間にマウスのボタンが離されたので、ドラッグを始めませんでした (もう一度ドラッグしてください)
+  en  The mouse button was released while the items were being extracted, so dragging did not start (drag again)
 
 DragCancelled
   ja  展開を中止しました
@@ -1017,6 +1017,10 @@ DragNotExtracted (details: 見本)
       | ⟦見本⟧
       | 
       | With Extract on the toolbar, you can extract the other items and see in the result which items could not be extracted.
+
+DragPasswordConfirmed
+  ja  パスワードを確かめました (項目をもう一度ドラッグしてください)
+  en  The password was confirmed (drag the items again)
 
 DragSameTarget (preview:   報告書.pdf ⏎   写真.jpg ⏎   メモ.txt, more: (空))
   ja  ほかの項目と同じ名前になる項目があるため、選んだ項目をドラッグでは展開できません。次の項目が入りません。

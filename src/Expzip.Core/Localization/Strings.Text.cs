@@ -2180,12 +2180,20 @@ internal static partial class Strings
         "展開できるファイルがありません", "There are no files to extract");
 
     /// <summary>
-    /// パスワードを尋ねたあと、または取り出している間に、マウスのボタンが離された (#438)。ドラッグを始めない。
-    /// リンクを含まない選択では、取り出したものは書庫ごとのフォルダーに残り、パスワードも覚えているので、もう一度ドラッグすれば尋ねずに渡る。
+    /// ドラッグでパスワードを尋ねた (#438)。ウィンドウを閉じるときにマウスのボタンを離しているので、ドラッグを始めない。
+    /// パスワードは覚えているので、もう一度ドラッグすれば尋ねずに渡る。
+    /// </summary>
+    public static string DragPasswordConfirmed => Pick(
+        "パスワードを確かめました (項目をもう一度ドラッグしてください)",
+        "The password was confirmed (drag the items again)");
+
+    /// <summary>
+    /// ドラッグで、取り出している間にマウスのボタンが離された、または離して押し直された (#438)。ドラッグを始めない。
+    /// リンクを含まない選択では、取り出したものは書庫ごとのフォルダーに残るので、もう一度ドラッグすれば速い。
     /// </summary>
     public static string DragButtonReleased => Pick(
-        "マウスのボタンが離されたので、ドラッグを始めませんでした (もう一度ドラッグしてください)",
-        "The mouse button was released, so dragging did not start (drag again)");
+        "展開している間にマウスのボタンが離されたので、ドラッグを始めませんでした (もう一度ドラッグしてください)",
+        "The mouse button was released while the items were being extracted, so dragging did not start (drag again)");
 
     public static string DragCancelled => Pick(
         "展開を中止しました", "Extracting was called off");

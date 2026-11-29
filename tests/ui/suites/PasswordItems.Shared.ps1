@@ -472,7 +472,7 @@ function Test-Kind([string]$Kind) {
         Check 'Expzip が応答する' ([ExpzipPasswordItems.Mouse]::Responds([IntPtr]$app.Process.MainWindowHandle))
         # ドラッグの処理の中で待っていると、UI Automation に答えない。答えるまで少し待ち、答えなければ落とす
         $status = try { Get-Status $app } catch { "(UI Automation に答えない: $_)" }
-        Check 'ドラッグを始めなかったと知らせる' ($status -eq 'マウスのボタンが離されたので、ドラッグを始めませんでした (もう一度ドラッグしてください)') $status
+        Check 'パスワードを確かめたのでドラッグを始めなかったと知らせる' ($status -eq 'パスワードを確かめました (項目をもう一度ドラッグしてください)') $status
         # 前は、ここでクリックした所に落ちた
         [ExpzipPasswordItems.Mouse]::ClickAt($toX, $toY)
         Start-Sleep -Milliseconds 2500

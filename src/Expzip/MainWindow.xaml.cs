@@ -5969,7 +5969,8 @@ public partial class MainWindow : Window
         // 取り出しの間にボタンの知らせが溜まっているときも始めない。押し直した所 (ツリーのフォルダーなど) に落ちるおそれがあるため
         if (_passwordAsked || !PrimaryButtonDown() || MouseButtonQueued())
         {
-            StatusMessage.Text = Strings.DragButtonReleased;
+            // どちらの間に離したのかが分かるよう、文を分ける
+            StatusMessage.Text = _passwordAsked ? Strings.DragPasswordConfirmed : Strings.DragButtonReleased;
             return;
         }
 
