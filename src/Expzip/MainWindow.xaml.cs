@@ -2746,6 +2746,7 @@ public partial class MainWindow : Window
         for (var retry = false; ; retry = true)
         {
             var dialog = PasswordDialog.Ask(this, name, retry);
+            _passwordAsked = true;
             if (dialog.ShowDialog() != true || dialog.Password is not { } password)
             {
                 return null;
@@ -5291,6 +5292,39 @@ public partial class MainWindow : Window
     [System.Runtime.InteropServices.DllImport("user32.dll")]
     private static extern uint GetDoubleClickTime();
 
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern short GetAsyncKeyState(int key);
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern int GetSystemMetrics(int index);
+
+    /// <summary>
+    /// マウスの主のボタンが、いま押されているか (#438)。WPF の覚えている状態ではなく、Windows に尋ねる。
+    /// パスワードのウィンドウなどが出ている間に離されると、一覧には離した知らせが届かないため。左右を入れ替えた設定にも合わせる。
+    /// </summary>
+    private static bool PrimaryButtonDown()
+    {
+        const int SwapButton = 23, LeftButton = 0x01, RightButton = 0x02;
+        var key = GetSystemMetrics(SwapButton) != 0 ? RightButton : LeftButton;
+        return (GetAsyncKeyState(key) & 0x8000) != 0;
+    }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern uint GetQueueStatus(uint flags);
+
+    /// <summary>
+    /// マウスのボタンの知らせが、まだ配られずに順番待ちに溜まっているか (#438)。取り出しの間に押し直したり離したりしたもの。
+    /// 知らせを取り出しも配りもしないので、ここで割り込みは起きない。
+    /// </summary>
+    private static bool MouseButtonQueued()
+    {
+        const uint MouseButton = 0x0004;
+        return ((GetQueueStatus(MouseButton) >> 16) & MouseButton) != 0;
+    }
+
+    /// <summary>この操作でパスワードのウィンドウを出したか (#438)。ドラッグで、尋ねたあとに始めないために使う。</summary>
+    private bool _passwordAsked;
+
     private void EntryList_PreviewMouseMove(object sender, MouseEventArgs e)
     {
         if (_marqueeActive)
@@ -5788,6 +5822,7 @@ public partial class MainWindow : Window
         }
 
         // ドラッグの前に合言葉を用意する。掴んだ後では尋ねられない (#20)
+        _passwordAsked = false;
         if (!TryGetPassword(out var dragPassword, names))
         {
             StatusMessage.Text = Strings.DragCancelled;
@@ -5925,6 +5960,16 @@ public partial class MainWindow : Window
         {
             StatusMessage.Text = Strings.DragCannotStart;
             ShowDragLinksNotice(extracted, arrived: false);
+            return;
+        }
+
+        // パスワードを尋ねている間や取り出している間に、マウスのボタンが離されていたら、ドラッグを始めない (#438)。
+        // 始めると、ボタンを離した知らせはもう届かないので、ドラッグの処理が次のクリックを待ち、クリックした所に落ちる。
+        // いま押されていても、一度離して押し直したものかもしれない。パスワードのウィンドウを出したとき (閉じるときに離している) と、
+        // 取り出しの間にボタンの知らせが溜まっているときも始めない。押し直した所 (ツリーのフォルダーなど) に落ちるおそれがあるため
+        if (_passwordAsked || !PrimaryButtonDown() || MouseButtonQueued())
+        {
+            StatusMessage.Text = Strings.DragButtonReleased;
             return;
         }
 

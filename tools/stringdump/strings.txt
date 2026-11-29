@@ -955,6 +955,10 @@ Deleting
   ja  削除しています…
   en  Deleting…
 
+DragButtonReleased
+  ja  マウスのボタンが離されたので、ドラッグを始めませんでした (もう一度ドラッグしてください)
+  en  The mouse button was released, so dragging did not start (drag again)
+
 DragCancelled
   ja  展開を中止しました
   en  Extracting was called off
