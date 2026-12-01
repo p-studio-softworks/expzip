@@ -332,6 +332,8 @@ function Test-Kind([string]$Kind) {
     Check 'two は a.txt に合わないので尋ねる' ($prompt -match 'はパスワードで保護されています。') $prompt
     $box = Find-MessageBox $app 30000
     Check '作れないと知らせる' ($box -and $box.Text -match [regex]::Escape($wrong)) $(if ($box) { $box.Text })
+    # 見出しの名前は、作ろうとした新しい書庫 (#437)
+    Check '見出しは新しい書庫の名前' ($box -and $box.Text.StartsWith("$Kind-all.zip を作成できませんでした。")) $(if ($box) { $box.Text })
     if ($box) { Close-MessageBox $box 'OK' }
     Check '書庫はできない' (-not (Test-Path $refused))
 

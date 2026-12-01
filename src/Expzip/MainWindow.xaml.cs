@@ -3454,7 +3454,7 @@ public partial class MainWindow : Window
         {
             // リンクはディスクに作らず、元の書庫から読んだものをそのまま入れる (#367)。
             // 書庫に付いている MotW は、新しい書庫にも引き継ぐ (#12)。作業中の扱いが始まってから読むので、取り出しの中で読む (#390)
-            var taken = await ExtractSelectionAsync(rows, directory);
+            var taken = await ExtractSelectionAsync(rows, directory, path);
             if (taken is not { } selection || (selection.Paths.Length == 0 && selection.Links.Count == 0)
                 || !await BuildArchiveAsync(path, selection.Paths, selection.Zone, selection.Links))
             {
@@ -3859,14 +3859,16 @@ public partial class MainWindow : Window
     /// 取り出せないものが 1 個でもあれば、書庫は作らない。欠けた書庫が黙ってできるより、
     /// 何が取り出せなかったかを伝えて止めるほうがよい。
     /// </remarks>
-    /// <param name="failed">
-    /// 取り出せなかったときに出す文。書庫の名前と理由を受け取る。省くと新しい書庫を作れなかった旨の文。
+    /// <param name="newArchivePath">
+    /// 作ろうとしている新しい書庫のパス。取り出せなかったときの知らせの見出しに、このファイル名を出す。
+    /// 取り出し元の書庫の名前を出すと、その書庫が作れなかった (壊れた) ように読めるため (#437)
     /// </param>
     /// <returns>取り出したもののパス、新しい書庫へそのまま入れるリンク、引き継ぐ MotW。</returns>
     private async Task<(string[] Paths, IReadOnlyList<CarriedLink> Links, string? Zone)?> ExtractSelectionAsync(
-        List<EntryRow> rows, string directory, Func<string, string, string>? failed = null)
+        List<EntryRow> rows, string directory, string newArchivePath)
     {
-        failed ??= Strings.CreateArchiveFailed;
+        // 同じ操作のほかの知らせ (置き換えの確認など) と同じく、パスでなくファイル名を出す
+        var newArchiveName = Path.GetFileName(newArchivePath);
         var archivePath = Contents!.FilePath;
 
         // 名前は一覧と同じ読み方で読む (#335)
@@ -3918,7 +3920,7 @@ public partial class MainWindow : Window
                 ShowIdleStatus();
                 MessageBox.Show(
                     this,
-                    failed(Path.GetFileName(archivePath), DescribeNotExtracted(result)),
+                    Strings.CreateArchiveFailed(newArchiveName, DescribeNotExtracted(result)),
                     AppName, MessageBoxButton.OK, MessageBoxImage.Warning);
                 return null;
             }
@@ -3935,7 +3937,7 @@ public partial class MainWindow : Window
                 MessageBox.Show(
                     this,
                     // 数は入らない項目の数。一覧は同じ名前と種類の行をまとめるので、数とは合わないことがある (同じ名前のファイルが 3 個なら、入らないのは 2 個で 1 行)
-                    failed(Path.GetFileName(archivePath), Strings.SameTargetNotCopied(
+                    Strings.CreateArchiveFailed(newArchiveName, Strings.SameTargetNotCopied(
                         result.SkippedNames.Count + result.NotReplaced.Count, preview, more)),
                     AppName, MessageBoxButton.OK, MessageBoxImage.Warning);
                 return null;
@@ -3967,7 +3969,7 @@ public partial class MainWindow : Window
             ShowIdleStatus();
             MessageBox.Show(
                 this,
-                failed(Path.GetFileName(archivePath), Strings.Reason(ex)),
+                Strings.CreateArchiveFailed(newArchiveName, Strings.Reason(ex)),
                 AppName, MessageBoxButton.OK, MessageBoxImage.Warning);
             return null;
         }

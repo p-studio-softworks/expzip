@@ -160,8 +160,8 @@ Check '保存先を決める' (Complete-FileDialog $app $dialogTitle 'nested.zip
 $box = Find-MessageBox $app 10000
 Check '作らずに知らせる' ($null -ne $box)
 if ($box) {
-    # 見出しの名前は元の書庫 (取り出せなかったときの知らせと同じ書き方)
-    $expected = "same_name_nested.7z を作成できませんでした。`n`nほかの項目と同じ名前になる項目があるため、次の 1 個を入れられません。`n  a (ファイル)"
+    # 見出しの名前は、作ろうとした新しい書庫。取り出し元の書庫の名前ではない (#437)
+    $expected = "nested.zip を作成できませんでした。`n`nほかの項目と同じ名前になる項目があるため、次の 1 個を入れられません。`n  a (ファイル)"
     Check '文言' (($box.Text -replace "`r", '') -eq $expected) $box.Text
     Close-MessageBox $box 'OK'
 }
