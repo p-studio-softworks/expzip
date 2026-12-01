@@ -186,6 +186,14 @@ function Move-RowToTree($App, [string]$Row, [string]$Folder) {
         ([int]($to.X + $to.Width / 2)) ([int]($to.Y + $to.Height / 2))
     Answer-Password $App
     Wait-Idle $App
+    # パスワードを尋ねたときは、ドラッグを始めずに知らせる (#438)。覚えたパスワードで、もう一度ドラッグする
+    if ((Get-Status $App) -eq 'パスワードを確認しました。もう一度ドラッグしてください') {
+        Focus-App $App
+        $from = (ByName (Find-Row $App $Row) $Row).Current.BoundingRectangle
+        Invoke-MouseDrag ([int]($from.X + $from.Width / 2)) ([int]($from.Y + $from.Height / 2)) `
+            ([int]($to.X + $to.Width / 2)) ([int]($to.Y + $to.Height / 2))
+        Wait-Idle $App
+    }
 }
 
 function Folder-Entries([string]$Archive) {

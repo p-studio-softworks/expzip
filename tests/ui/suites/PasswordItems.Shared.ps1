@@ -51,7 +51,7 @@ function Stop-NewNotepads($Before) {
 function Close-Leftovers {
     $script:Automation::RootElement.FindAll($script:Scope::Children,
         (Condition $script:Automation::ClassNameProperty 'CabinetWClass')) |
-        Where-Object { $_.Current.Name -match '^(aes|zipcrypto)-(okiba|later|fresh)' } |
+        Where-Object { $_.Current.Name -match '^(aes|zipcrypto|release)-(okiba|later|fresh)' } |
         ForEach-Object { [ExpzipUi.Native]::PostMessage([IntPtr]$_.Current.NativeWindowHandle, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null }
     Stop-NewNotepads @(Get-Process notepad -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
     Start-Sleep -Milliseconds 800
@@ -169,6 +169,29 @@ namespace ExpzipPasswordItems
             thread.IsBackground = true;
             thread.Start();
             return thread;
+        }
+
+        // 押して、ドラッグが始まるだけ動かし、すぐ離す。取り出しの間にボタンを離す場面を作る (#438)
+        public static void PressMoveRelease(int x, int y, int moveBy, int releaseAfterMs)
+        {
+            var thread = new Thread(() =>
+            {
+                SetThreadDpiAwarenessContext(new IntPtr(-4));
+                MoveTo(x, y);
+                Thread.Sleep(300);
+                mouse_event(0x0002, 0, 0, 0, UIntPtr.Zero);
+                Thread.Sleep(200);
+                for (var i = 1; i <= 10; i++)
+                {
+                    MoveTo(x + moveBy * i / 10, y);
+                    Thread.Sleep(20);
+                }
+                Thread.Sleep(releaseAfterMs);
+                mouse_event(0x0004, 0, 0, 0, UIntPtr.Zero);
+            });
+            thread.IsBackground = true;
+            thread.Start();
+            thread.Join();
         }
 
         public static void ClickAt(int x, int y)
