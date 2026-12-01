@@ -5312,6 +5312,20 @@ public partial class MainWindow : Window
     [System.Runtime.InteropServices.DllImport("user32.dll")]
     private static extern uint GetQueueStatus(uint flags);
 
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern IntPtr GetMessageExtraInfo();
+
+    /// <summary>
+    /// いま扱っているマウスの知らせが、タッチやペンから置き換えられたものか (#438)。WPF が扱うタッチやペンなら StylusDevice が入る。
+    /// Windows が置き換えたものは StylusDevice が空なので、Windows が知らせに付ける印 (0xFF515700) で見分ける。
+    /// 印は、画面のスレッドがいま取り出した知らせのものなので、マウスの知らせを扱っている間に呼ぶ。
+    /// </summary>
+    private static bool FromStylus(MouseEventArgs e)
+    {
+        const long Signature = 0xFF515700, SignatureMask = 0xFFFFFF00;
+        return e.StylusDevice is not null || (GetMessageExtraInfo().ToInt64() & SignatureMask) == Signature;
+    }
+
     /// <summary>
     /// マウスのボタンの知らせが、まだ配られずに順番待ちに溜まっているか (#438)。取り出しの間に押し直したり離したりしたもの。
     /// 知らせを取り出しも配りもしないので、ここで割り込みは起きない。
@@ -5357,7 +5371,7 @@ public partial class MainWindow : Window
 
         _dragCandidate = false;
         _selectOnRelease = null;
-        DragOut(SelectedRowsForEdit(), EntryList);
+        DragOut(SelectedRowsForEdit(), EntryList, byStylus: FromStylus(e));
     }
 
     // ------------------------------------------------------------------ 囲んで選ぶ (#205)
@@ -5782,7 +5796,7 @@ public partial class MainWindow : Window
                 .ToList()
             : [new EntryRow { Name = folder.Name, Kind = EntryRowKind.Folder, Folder = folder, Parent = folder.Parent }];
 
-        DragOut(rows, FolderTree);
+        DragOut(rows, FolderTree, byStylus: FromStylus(e));
     }
 
     /// <summary>視覚ツリーを遡って目的の型の親を探す。</summary>
@@ -5807,7 +5821,12 @@ public partial class MainWindow : Window
     /// 途中で待たせる手段が無い。そのため取り出しもここで待ち合わせる。
     /// 件数と大きさに上限を設けているのはこのため。
     /// </remarks>
-    private void DragOut(List<EntryRow> rows, UIElement dragSource)
+    /// <param name="byStylus">
+    /// タッチやペンでつかんだか (Windows や WPF が指やペンの動きをマウスの知らせに置き換えたもの。<see cref="FromStylus"/>)。
+    /// 模したタッチでは、つかんだままでもボタンの知らせが順番待ちに残っていたので、溜まっている知らせを見ない (#438)。
+    /// そのため、タッチやペンでは、展開の間に一度離して押さえ直した所に落ちる道が残る (takumi が選んだ案。マウスでは防ぐ)。
+    /// </param>
+    private void DragOut(List<EntryRow> rows, UIElement dragSource, bool byStylus = false)
     {
         if (Contents is null || _cancellation is not null || rows.Count == 0)
         {
@@ -5967,7 +5986,9 @@ public partial class MainWindow : Window
         // 始めると、ボタンを離した知らせはもう届かないので、ドラッグの処理が次のクリックを待ち、クリックした所に落ちる。
         // いま押されていても、一度離して押し直したものかもしれない。パスワードのウィンドウを出したとき (閉じるときに離している) と、
         // 取り出しの間にボタンの知らせが溜まっているときも始めない。押し直した所 (ツリーのフォルダーなど) に落ちるおそれがあるため
-        if (_passwordAsked || !PrimaryButtonDown() || MouseButtonQueued())
+        // タッチやペンでは、つかんだままでもボタンの知らせが溜まっていることがあるので、溜まっているかは見ない (#438)。
+        // 押し直しはマウスでのことなので、マウスでつかんだときだけ見る
+        if (_passwordAsked || !PrimaryButtonDown() || (!byStylus && MouseButtonQueued()))
         {
             // どちらの間に離したのかが分かるよう、文を分ける
             StatusMessage.Text = _passwordAsked ? Strings.DragPasswordConfirmed : Strings.DragButtonReleased;
