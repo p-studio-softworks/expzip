@@ -226,8 +226,8 @@ ApplyEditFailed (entryPath: 画像/2024/写真.jpg, reason: C:\Users\user\Deskto
       | ⟦Access to C:\Users\user\Desktop\資料.zip was denied.⟧
 
 ApplyEditKeepElsewhere
-  ja  編集した内容は、編集に使ったアプリで別の場所に保存してください。
-  en  Save your changes to another location from the app you edited the file in.
+  ja  編集した内容は、別の場所に保存してください。
+  en  Save your changes to another location.
 
 ApplyingEdit (name: 報告書.pdf)
   ja  ⟦報告書.pdf⟧ を書庫に反映しています…
@@ -2399,11 +2399,11 @@ ReplacedFilesLine (count: 3)
   en  Files replaced: 3
 
 RewriteUnreadable (kind: Password, entryName: 見本)
-  ja  ⟦見本⟧ を、入力したパスワードで読めませんでした。パスワードが違う場合は、もう一度操作すると入力し直せます。項目ごとに別のパスワードが付いた書庫は書き換えられません。
-  en  ⟦見本⟧ could not be read with the password you entered. If the password is wrong, you can enter it again when you try the operation again. Archives whose items have different passwords cannot be changed.
+  ja  ⟦見本⟧ は、入力したパスワードで読めません。項目ごとにパスワードが違う書庫は、書き換えられません。
+  en  ⟦見本⟧ cannot be read with the password you entered. Archives whose items have different passwords cannot be changed.
 RewriteUnreadable (kind: Unsupported, entryName: 見本)
-  ja  ⟦見本⟧ の圧縮方式または暗号化の方式に対応していないため、書き換えられません。
-  en  The archive cannot be changed because the compression or encryption method of ⟦見本⟧ is not supported.
+  ja  ⟦見本⟧ は、対応していない方式で圧縮または暗号化されています。
+  en  ⟦見本⟧ is compressed or encrypted with a method that is not supported.
 RewriteUnreadable (kind: Damaged, entryName: 見本)
   ja  ⟦見本⟧ のデータが壊れています。
   en  The data of ⟦見本⟧ is damaged.

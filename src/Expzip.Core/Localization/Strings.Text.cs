@@ -3428,14 +3428,12 @@ internal static partial class Strings
         return kind switch
         {
             Expzip.Archives.RewriteReadFailure.Password => Pick(
-                $"{name} を、入力したパスワードで読めませんでした。パスワードが違う場合は、もう一度操作すると入力し直せます。"
-                + "項目ごとに別のパスワードが付いた書庫は書き換えられません。",
-                $"{name} could not be read with the password you entered. If the password is wrong, "
-                + "you can enter it again when you try the operation again. "
+                $"{name} は、入力したパスワードで読めません。項目ごとにパスワードが違う書庫は、書き換えられません。",
+                $"{name} cannot be read with the password you entered. "
                 + "Archives whose items have different passwords cannot be changed."),
             Expzip.Archives.RewriteReadFailure.Unsupported => Pick(
-                $"{name} の圧縮方式または暗号化の方式に対応していないため、書き換えられません。",
-                $"The archive cannot be changed because the compression or encryption method of {name} is not supported."),
+                $"{name} は、対応していない方式で圧縮または暗号化されています。",
+                $"{name} is compressed or encrypted with a method that is not supported."),
             _ => Pick(
                 $"{name} のデータが壊れています。",
                 $"The data of {name} is damaged."),
@@ -3447,8 +3445,8 @@ internal static partial class Strings
     /// 何度反映しても同じところで止まるので、編集した内容を別に残すよう案内する。
     /// </summary>
     public static string ApplyEditKeepElsewhere => Pick(
-        "編集した内容は、編集に使ったアプリで別の場所に保存してください。",
-        "Save your changes to another location from the app you edited the file in.");
+        "編集した内容は、別の場所に保存してください。",
+        "Save your changes to another location.");
 
     /// <summary>中の書庫を親の書庫へ保存できなかったときに添える (#442)。</summary>
     public static string NestSaveAsInstead => Pick(

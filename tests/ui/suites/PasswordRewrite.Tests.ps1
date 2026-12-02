@@ -6,7 +6,7 @@ Start-Suite 'PasswordRewrite'
 Set-Settings
 . "$PSScriptRoot\PasswordItems.Shared.ps1"
 
-$reason = 'sub/b.txt を、入力したパスワードで読めませんでした。パスワードが違う場合は、もう一度操作すると入力し直せます。項目ごとに別のパスワードが付いた書庫は書き換えられません。'
+$reason = 'sub/b.txt は、入力したパスワードで読めません。項目ごとにパスワードが違う書庫は、書き換えられません。'
 
 function Test-SameBytes([byte[]]$Before, [string]$Path) {
     return [System.Linq.Enumerable]::SequenceEqual($Before, [byte[]][System.IO.File]::ReadAllBytes($Path))
