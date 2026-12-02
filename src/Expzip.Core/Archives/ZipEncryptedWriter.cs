@@ -374,7 +374,8 @@ internal static class ZipEncryptedWriter
                     // 暗号化されたままのデータを移す手立てが無い。
                     // 圧縮するかどうかは元の書庫での扱いを引き継ぐ (#38)
                     // リンクの印も写す。写さないと、リンク先のパスが書かれたふつうのファイルに変わる (#366)
-                    using var content = source.GetInputStream(entry);
+                    // 読めない項目、CRC や大きさが合わない項目があれば、作り直しを止める (#442)
+                    using var content = KeptEntryStream.Open(source, entry);
                     writer.WriteFile(name, content, entry.DateTime, entry.CompressionMethod,
                         written => ZipLinks.CopyMark(entry, written));
                 }
@@ -430,6 +431,160 @@ internal static class ZipEncryptedWriter
         }
     }
 
+    /// <summary>
+    /// 作り直しで残す項目を読む流れ (#442)。読み終えたときに大きさと CRC を照らし合わせ、読む側の失敗を
+    /// <see cref="RewriteReadException"/> にする。
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// 照らし合わせないと、違うパスワードが旧方式の照合 (1 バイト) を偶然通ったとき、壊れた中身のまま暗号化し直して
+    /// 元の書庫を置き換える。項目ごとに別のパスワードが付いた書庫でも、打ち間違えたパスワードでも起きる。
+    /// </para>
+    /// <para>
+    /// 包むのは読む側 (開くところと <see cref="Read"/>) だけ。書き出し先の失敗 (空き不足など) は、写す側の
+    /// <c>output.Write</c> から包まれずに出るので、パスワードの違いと取り違えない。書庫のファイルそのものを読めない
+    /// とき (型がちょうど <see cref="IOException"/> のもの) も包まない。パスワードを忘れさせないため。
+    /// </para>
+    /// <para>
+    /// 大きさも比べる。AES (AE-2) は CRC の欄が 0 で、中身は SharpZipLib が読み終えたときに認証の値で確かめるが、
+    /// Deflate が終わりの印で早く読み終わると、認証の値まで読まないことがある。
+    /// それでも、暗号化された部分の大きさが 4096 バイトのちょうど倍数だと、SharpZipLib (1.4.2) は認証の値を確かめない。
+    /// 大きさが同じまま中身が変わった AES の項目は、ここでは見つけられない (#442 のセキュリティ係の実装の確認)。
+    /// </para>
+    /// </remarks>
+    private sealed class KeptEntryStream : Stream
+    {
+        private readonly Stream _inner;
+        private readonly ZipEntry _entry;
+        private readonly RewriteReadFailure _kind;
+        private readonly long _expectedCrc;
+        private readonly ICSharpCode.SharpZipLib.Checksum.Crc32 _crc = new();
+        private long _read;
+        private bool _checked;
+
+        private KeptEntryStream(Stream inner, ZipEntry entry, RewriteReadFailure kind)
+        {
+            _inner = inner;
+            _entry = entry;
+            _kind = kind;
+            _expectedCrc = ZipEncryption.ExpectedCrc(entry);
+        }
+
+        /// <summary>項目を開く。開けなければ <see cref="RewriteReadException"/>。</summary>
+        public static KeptEntryStream Open(ICSharpCode.SharpZipLib.Zip.ZipFile source, ZipEntry entry)
+        {
+            var kind = KindOf(entry);
+            try
+            {
+                return new KeptEntryStream(source.GetInputStream(entry), entry, kind);
+            }
+            catch (Exception ex) when (Wraps(ex))
+            {
+                throw new RewriteReadException(entry.Name, kind, ex);
+            }
+        }
+
+        /// <summary>
+        /// 読めなかったときの種類を、項目の形で決める。例外の文では見分けない。
+        /// </summary>
+        /// <remarks>
+        /// 暗号化された項目が読めないときは、違うパスワードか、データが壊れているかを見分けられない。
+        /// どちらでも「入力したパスワードで読めない」は正しいので、パスワードの側に入れる。
+        /// </remarks>
+        private static RewriteReadFailure KindOf(ZipEntry entry)
+        {
+            // 強い暗号化 (PKWARE の Strong Encryption)、SharpZipLib が読めない方式 (LZMA など) や鍵長 (AES-192)
+            if ((entry.Flags & (int)GeneralBitFlags.StrongEncryption) != 0
+                || !entry.CanDecompress
+                || entry.AESKeySize is not (0 or 128 or 256))
+            {
+                return RewriteReadFailure.Unsupported;
+            }
+
+            return entry.IsCrypted ? RewriteReadFailure.Password : RewriteReadFailure.Damaged;
+        }
+
+        /// <summary>包む例外か。中止、メモリー不足、書庫のファイルそのものを読めないときは包まない。</summary>
+        private static bool Wraps(Exception ex)
+            => ex is not (OperationCanceledException or OutOfMemoryException or UnauthorizedAccessException)
+               && ex.GetType() != typeof(IOException);
+
+        public override bool CanRead => true;
+
+        public override bool CanSeek => false;
+
+        public override bool CanWrite => false;
+
+        public override long Length => throw new NotSupportedException();
+
+        public override long Position
+        {
+            get => _read;
+            set => throw new NotSupportedException();
+        }
+
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            int read;
+            try
+            {
+                read = _inner.Read(buffer, offset, count);
+            }
+            catch (Exception ex) when (Wraps(ex))
+            {
+                throw new RewriteReadException(_entry.Name, _kind, ex);
+            }
+
+            if (read > 0)
+            {
+                _crc.Update(new ArraySegment<byte>(buffer, offset, read));
+                _read += read;
+            }
+            else if (!_checked && count > 0)
+            {
+                _checked = true;
+                Verify();
+            }
+
+            return read;
+        }
+
+        private void Verify()
+        {
+            if (_entry.Size >= 0 && _read != _entry.Size)
+            {
+                throw new RewriteReadException(_entry.Name, _kind, new InvalidDataException(
+                    $"Length mismatch: expected {_entry.Size}, got {_read}."));
+            }
+
+            if (_expectedCrc >= 0 && _crc.Value != _expectedCrc)
+            {
+                throw new RewriteReadException(_entry.Name, _kind, new InvalidDataException(
+                    $"CRC mismatch: expected {_expectedCrc:X8}, got {_crc.Value:X8}."));
+            }
+        }
+
+        public override void Flush()
+        {
+        }
+
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+
+        public override void SetLength(long value) => throw new NotSupportedException();
+
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                _inner.Dispose();
+            }
+
+            base.Dispose(disposing);
+        }
+    }
+
     /// <summary>元ファイルの更新日時。読めない場合は現在時刻。</summary>
     private static DateTime ReadLastWriteTime(string path)
     {
@@ -443,4 +598,34 @@ internal static class ZipEncryptedWriter
             return DateTime.Now;
         }
     }
+}
+
+/// <summary>作り直しで残す項目を読めなかった理由の種類 (#442)。</summary>
+internal enum RewriteReadFailure
+{
+    /// <summary>暗号化された項目を、入力したパスワードで読めない (違うパスワードか、データが壊れている)。</summary>
+    Password,
+
+    /// <summary>書き換えに対応していない方式や鍵長。</summary>
+    Unsupported,
+
+    /// <summary>暗号化されていない項目のデータが壊れている。</summary>
+    Damaged,
+}
+
+/// <summary>
+/// パスワード付きの書庫の作り直しで、残す項目を読めなかった (#442)。作り直しは止まり、元の書庫は残る。
+/// </summary>
+/// <remarks>
+/// <see cref="IOException"/> から派生させ、書き換えの今ある受け口にそのまま乗せる。文は固定にする。
+/// 画面には <see cref="Strings.Reason"/> で自前の文を出す。
+/// </remarks>
+internal sealed class RewriteReadException(string entryName, RewriteReadFailure kind, Exception inner)
+    : IOException("An item could not be read while rewriting the archive.", inner)
+{
+    /// <summary>読めなかった項目の、書庫の中の名前。</summary>
+    public string EntryName { get; } = entryName;
+
+    /// <summary>読めなかった理由の種類。</summary>
+    public RewriteReadFailure Kind { get; } = kind;
 }

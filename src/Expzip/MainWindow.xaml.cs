@@ -1320,6 +1320,7 @@ public partial class MainWindow : Window
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
         {
+            ForgetPasswordAfterRewrite(ex, archivePath);
             ShowIdleStatus();
             MessageBox.Show(
                 this,
@@ -1469,6 +1470,7 @@ public partial class MainWindow : Window
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException
                                    or InvalidDataException)
         {
+            ForgetPasswordAfterRewrite(ex, archivePath);
             ShowIdleStatus();
             MessageBox.Show(
                 this,
@@ -1645,6 +1647,7 @@ public partial class MainWindow : Window
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
         {
+            ForgetPasswordAfterRewrite(ex, archivePath);
             ShowIdleStatus();
             MessageBox.Show(
                 this,
@@ -2798,6 +2801,13 @@ public partial class MainWindow : Window
         }
     }
 
+    /// <summary>
+    /// 書き換えで、残す項目を入力したパスワードで読めずに止まったら、覚えたパスワードを忘れる (#442)。
+    /// 打ち間違えたパスワードが確かめを偶然通ったときも、次の操作で入力し直せる。
+    /// </summary>
+    private void ForgetPasswordAfterRewrite(Exception ex, string archivePath)
+        => ForgetPasswordIf(ex is RewriteReadException { Kind: RewriteReadFailure.Password }, archivePath);
+
     /// <summary>取り出しに使うパスワード。要らない書庫では null。</summary>
     /// <param name="scope">この操作で読む項目 (#438)。書庫全体と書き換えでは <see langword="null"/>。</param>
     /// <returns>取り消された場合は false。</returns>
@@ -2986,6 +2996,7 @@ public partial class MainWindow : Window
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
         {
+            ForgetPasswordAfterRewrite(ex, archivePath);
             MessageBox.Show(
                 this,
                 Strings.DeleteFailed(Strings.Reason(ex)),
@@ -4217,6 +4228,7 @@ public partial class MainWindow : Window
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
         {
+            ForgetPasswordAfterRewrite(ex, archivePath);
             MessageBox.Show(
                 this,
                 Strings.AddFailed(Strings.Reason(ex)),
@@ -4825,10 +4837,21 @@ public partial class MainWindow : Window
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
         {
+            ForgetPasswordAfterRewrite(ex, session.ArchivePath);
+
+            // 書庫に読めない項目 (パスワードが合わない、壊れている、方式に対応していない) があると、
+            // 何度反映しても同じところで止まる。編集した内容を別に残すよう案内する (#442)
+            var reason = Strings.Reason(ex);
+            if (ex is RewriteReadException)
+            {
+                reason += Environment.NewLine + Environment.NewLine
+                    + (session is NestSession ? Strings.NestSaveAsInstead : Strings.ApplyEditKeepElsewhere);
+            }
+
             ShowIdleStatus();
             MessageBox.Show(
                 this,
-                Strings.ApplyEditFailed(session.EntryPath, Strings.Reason(ex)),
+                Strings.ApplyEditFailed(session.EntryPath, reason),
                 AppName, MessageBoxButton.OK, MessageBoxImage.Warning);
         }
 
@@ -6253,6 +6276,7 @@ public partial class MainWindow : Window
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
         {
+            ForgetPasswordAfterRewrite(ex, archivePath);
             ShowIdleStatus();
             MessageBox.Show(
                 this,

@@ -3415,6 +3415,46 @@ internal static partial class Strings
     /// </summary>
     public static string WrongPasswordInspected => Pick("パスワードが違います", "wrong password");
 
+    /// <summary>
+    /// パスワード付きの書庫の書き換えで、残す項目を読めなかった (#442)。書き換えは止まり、書庫は変わらない。
+    /// </summary>
+    /// <remarks>
+    /// 名前は書庫を作った人が決めたものなので、見えない文字と向きを変える記号を見える形にして出す。
+    /// 暗号化された項目は、違うパスワードか壊れているかを見分けられない。どちらでも正しい言い方にする。
+    /// </remarks>
+    public static string RewriteUnreadable(Expzip.Archives.RewriteReadFailure kind, string entryName)
+    {
+        var name = Expzip.Inspection.LinkInspector.Visible(entryName);
+        return kind switch
+        {
+            Expzip.Archives.RewriteReadFailure.Password => Pick(
+                $"{name} を、入力したパスワードで読めませんでした。パスワードが違う場合は、もう一度操作すると入力し直せます。"
+                + "項目ごとに別のパスワードが付いた書庫は書き換えられません。",
+                $"{name} could not be read with the password you entered. If the password is wrong, "
+                + "you can enter it again when you try the operation again. "
+                + "Archives whose items have different passwords cannot be changed."),
+            Expzip.Archives.RewriteReadFailure.Unsupported => Pick(
+                $"{name} の圧縮方式または暗号化の方式に対応していないため、書き換えられません。",
+                $"The archive cannot be changed because the compression or encryption method of {name} is not supported."),
+            _ => Pick(
+                $"{name} のデータが壊れています。",
+                $"The data of {name} is damaged."),
+        };
+    }
+
+    /// <summary>
+    /// 開いたファイルを書き戻せなかったとき、書庫に読めない項目 (パスワードが合わない、壊れている、方式に対応していない) があれば添える (#442)。
+    /// 何度反映しても同じところで止まるので、編集した内容を別に残すよう案内する。
+    /// </summary>
+    public static string ApplyEditKeepElsewhere => Pick(
+        "編集した内容は、編集に使ったアプリで別の場所に保存してください。",
+        "Save your changes to another location from the app you edited the file in.");
+
+    /// <summary>中の書庫を親の書庫へ保存できなかったときに添える (#442)。</summary>
+    public static string NestSaveAsInstead => Pick(
+        "「名前を付けて保存」で別の場所に保存してください。",
+        "Use \"Save as\" to save it to another location.");
+
     /// <summary>書庫を読めず、パスワードを確かめられなかった (#438)。ほかのプログラムが使用中など。</summary>
     public static string PasswordCheckUnreadable(string reason) => Pick(
         $"書庫を読めないため、パスワードを確かめられませんでした。{Environment.NewLine}{Environment.NewLine}{reason}",
@@ -3543,6 +3583,9 @@ internal static partial class Strings
 
             // IOException の HResult で選ぶ行より前に置く (#438)
             Expzip.Archives.WrongPasswordException => WrongPasswordItem,
+
+            // パスワード付きの書庫の作り直しで、残す項目を読めなかった (#442)
+            Expzip.Archives.RewriteReadException rewrite => RewriteUnreadable(rewrite.Kind, rewrite.EntryName),
 
             IOException { HResult: SharingViolation or LockViolation } => path is null
                 ? Pick("ほかのプログラムが使用中のため、アクセスできません。",

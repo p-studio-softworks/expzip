@@ -520,9 +520,10 @@ internal static class ZipEncryption
     /// 分からないため、書庫には残さない決まりになっている。そのまま突き合わせると
     /// パスワード付き書庫のすべてが「壊れている」ことになってしまう。
     /// 中身が正しいかは、代わりに AES の認証コードで確かめられる。
+    /// 暗号化されていない項目は、AES の印が付いていても認証コードが無いので、CRC で確かめる (#442)。
     /// </remarks>
     internal static long ExpectedCrc(ZipEntry entry)
-        => entry.AESKeySize > 0 && entry.Crc == 0 ? -1 : entry.Crc;
+        => entry.IsCrypted && entry.AESKeySize > 0 && entry.Crc == 0 ? -1 : entry.Crc;
 }
 
 /// <summary>パスワードを確かめた結果 (#438)。</summary>
