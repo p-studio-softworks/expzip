@@ -238,15 +238,16 @@ internal static class ZipArchiveWriter
 
             var found = zip.FindEntry(item.EntryName, ignoreCase: false);
 
-            if (found >= 0)
+            if (found >= 0 && !replaceExisting)
             {
-                if (!replaceExisting)
-                {
-                    skipped++;
-                    continue;
-                }
+                skipped++;
+                continue;
+            }
 
-                zip.Delete(zip[found]);
+            // 古い項目は、足すものを読めると確かめてから落とす (#450)
+            if (item.IsDirectory || item.Link is not null)
+            {
+                DeleteFound(zip, found);
             }
 
             if (item.IsDirectory)
@@ -280,10 +281,17 @@ internal static class ZipArchiveWriter
             // 読めるかを確かめ、あわせて圧縮するかどうかを決める (#38)。
             // 書き出しが始まってから読めないと分かると、その回の書き換えが
             // まるごと取りやめになり、他の分まで巻き添えになる
+            // 置き換えるときに読めなければ、古い項目を落とさずに追加の全体を止める。続けると古い中身を失う (#450)
             var choice = CompressionChoice.Probe(item.SourcePath);
-            if (choice.Error is { } reason)
+            if (choice.Failure is { } failure)
             {
-                failed.Add((item.SourcePath, reason));
+                if (found >= 0)
+                {
+                    TryAbort(zip);
+                    throw new AddSourceReadException(item.SourcePath, failure);
+                }
+
+                failed.Add((item.SourcePath, choice.Error!));
                 continue;
             }
 
@@ -297,26 +305,37 @@ internal static class ZipArchiveWriter
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
+                if (found >= 0)
+                {
+                    TryAbort(zip);
+                    throw new AddSourceReadException(item.SourcePath, ex);
+                }
+
                 failed.Add((item.SourcePath, Localization.Strings.Reason(ex)));
                 continue;
             }
 
+            DeleteFound(zip, found);
+
             var name = item.EntryName;
 
             zip.Add(
-                new ZipUpdate.FileSource(item.SourcePath, cancellationToken, item.Scope, read =>
-                {
-                    readBytes += read;
-
-                    // 読むたびに知らせると細かすぎる。1MB ごとに間引く
-                    if (readBytes - reportedAt < ProgressStep && readBytes < totalBytes)
+                new ZipUpdate.FileSource(
+                    item.SourcePath, cancellationToken, item.Scope,
+                    read =>
                     {
-                        return;
-                    }
+                        readBytes += read;
 
-                    reportedAt = readBytes;
-                    progress?.Report(new AddProgress(readBytes, totalBytes, name));
-                }),
+                        // 読むたびに知らせると細かすぎる。1MB ごとに間引く
+                        if (readBytes - reportedAt < ProgressStep && readBytes < totalBytes)
+                        {
+                            return;
+                        }
+
+                        reportedAt = readBytes;
+                        progress?.Report(new AddProgress(readBytes, totalBytes, name));
+                    },
+                    added: true),
                 ZipUpdate.NewEntry(name, choice.Method, ReadLastWriteTime(item.SourcePath)));
 
             if (found >= 0)
@@ -451,6 +470,15 @@ internal static class ZipArchiveWriter
 
             // 大文字と小文字だけが違う、別の項目
             return _spellings.TryGetValue(path, out var spellings) && spellings.Count > 1 ? path : null;
+        }
+    }
+
+    /// <summary>置き換える古い項目を落とす。<paramref name="found"/> が負なら何もしない。</summary>
+    private static void DeleteFound(SharpZipFile zip, int found)
+    {
+        if (found >= 0)
+        {
+            zip.Delete(zip[found]);
         }
     }
 
@@ -1314,3 +1342,99 @@ internal sealed class LinkOverlapException() : IOException("A link would overlap
 
 /// <summary>読もうとしたファイルが、選んだフォルダーの外のものに変わっていた (#366)。</summary>
 internal sealed class FileChangedWhileReadingException() : IOException("The file was replaced while reading.");
+
+/// <summary>
+/// 追加で足すファイルを読めず、追加の全体を止めた (#450)。書庫は置き換えず、元のまま残る。
+/// </summary>
+/// <remarks>
+/// <para>
+/// 止めるのは、項目を書き始めたあとの失敗 (途中で切れた項目が入るため) と、同じ名前の古い項目を置き換えるときの失敗
+/// (古い項目を落としたまま置き換わるため) の 2 つ。どちらでもない、開く時点の失敗は、その 1 件だけの失敗にして続ける。
+/// </para>
+/// <para>
+/// <see cref="IOException"/> から派生させ、画面の今ある受け口にそのまま乗せる。パスワードとは関係ないので、
+/// 覚えたパスワードは忘れない (#442 の <see cref="RewriteReadException"/> とは別の型)。
+/// 書き出し先の失敗 (空き不足など) は包まない。
+/// </para>
+/// </remarks>
+internal sealed class AddSourceReadException(string sourcePath, Exception inner)
+    : IOException("A file to add could not be read.", inner)
+{
+    /// <summary>読めなかったファイルのパス。</summary>
+    public string SourcePath { get; } = sourcePath;
+
+    /// <summary>包む例外か。中止と、既に包んだものは包まない。</summary>
+    public static bool Wraps(Exception ex)
+        => ex is (IOException or UnauthorizedAccessException) and not AddSourceReadException;
+}
+
+/// <summary>
+/// 追加で足すファイルを読む流れ (#450)。読む側の失敗を <see cref="AddSourceReadException"/> にし、読むたびに中止を確かめる。
+/// </summary>
+/// <remarks>
+/// 写す先 (書庫) の失敗と見分けるために、読む側だけを包む。
+/// </remarks>
+internal sealed class AddSourceStream(Stream inner, string sourcePath, CancellationToken cancellationToken) : Stream
+{
+    public override bool CanRead => true;
+
+    public override bool CanSeek => false;
+
+    public override bool CanWrite => false;
+
+    // SharpZipLib (順の道) は大きさを尋ねる
+    public override long Length => inner.Length;
+
+    public override long Position
+    {
+        get => inner.Position;
+        set => throw new NotSupportedException();
+    }
+
+    public override int Read(byte[] buffer, int offset, int count)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        try
+        {
+            return inner.Read(buffer, offset, count);
+        }
+        catch (Exception ex) when (AddSourceReadException.Wraps(ex))
+        {
+            throw new AddSourceReadException(sourcePath, ex);
+        }
+    }
+
+    // 大きな区切りで読む道 (ZipParallelWriter.PackInPieces) で、既定の作りのように写しを作らない
+    public override int Read(Span<byte> buffer)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        try
+        {
+            return inner.Read(buffer);
+        }
+        catch (Exception ex) when (AddSourceReadException.Wraps(ex))
+        {
+            throw new AddSourceReadException(sourcePath, ex);
+        }
+    }
+
+    public override void Flush()
+    {
+    }
+
+    public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+
+    public override void SetLength(long value) => throw new NotSupportedException();
+
+    public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+        {
+            inner.Dispose();
+        }
+
+        base.Dispose(disposing);
+    }
+}

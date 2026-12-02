@@ -54,10 +54,36 @@ internal static class ZipEncryptedWriter
         ZipArchiveWriter.CheckPlanDepth(plan);
 
         // リンクと、同じ名前のフォルダーの中の項目が並ぶ書庫を作らない (#366)
+        var existingNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         using (var existing = ZipUpdate.Open(archivePath, password))
         {
+            var entries = existing.Cast<ZipEntry>().ToList();
+            existingNames.UnionWith(entries.Select(static e => e.Name));
             plan = ZipArchiveWriter.DropLinkConflicts(
-                plan, existing.Cast<ZipEntry>().Select(static e => (e.Name, ZipLinks.IsLink(e))), failed);
+                plan, entries.Select(static e => (e.Name, ZipLinks.IsLink(e))), failed);
+        }
+
+        // 置き換えるファイルを開けなければ、残す項目を全部暗号化し直す前に止める (#450)。
+        // 前もっての確かめなので、開けても、実際に読むときにもう一度確かめる
+        if (replaceExisting)
+        {
+            foreach (var item in plan)
+            {
+                if (item.IsDirectory || item.Link is not null || !existingNames.Contains(item.EntryName))
+                {
+                    continue;
+                }
+
+                try
+                {
+                    ReadScope.Open(item.Scope, item.SourcePath).Dispose();
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException
+                                           or ArgumentException or NotSupportedException)
+                {
+                    throw new AddSourceReadException(item.SourcePath, ex);
+                }
+            }
         }
 
         var additions = plan.Where(static p => !p.IsDirectory).ToList();
@@ -113,39 +139,54 @@ internal static class ZipEncryptedWriter
                         continue;
                     }
 
-                    try
+                    if (item.Link is { } link)
                     {
-                        if (item.Link is { } link)
+                        // 中身はディスクから読まず、指す先のパスを書く。パスも暗号化される (#366)
+                        using var content = new MemoryStream(ZipLinks.Content(link), writable: false);
+                        writer.WriteFile(
+                            item.EntryName, content, ReadLastWriteTime(item.SourcePath), CompressionMethod.Stored,
+                            entry => ZipLinks.Mark(entry, link.PointsToFolder));
+                        links.Add(new AddedLink(item.EntryName, link.Target, link.Outside));
+                    }
+                    else
+                    {
+                        // 開いたあとで、選んだフォルダーの中のファイルかを確かめる (#366)
+                        FileStream opened;
+                        try
                         {
-                            // 中身はディスクから読まず、指す先のパスを書く。パスも暗号化される (#366)
-                            using var content = new MemoryStream(ZipLinks.Content(link), writable: false);
-                            writer.WriteFile(
-                                item.EntryName, content, ReadLastWriteTime(item.SourcePath), CompressionMethod.Stored,
-                                entry => ZipLinks.Mark(entry, link.PointsToFolder));
-                            links.Add(new AddedLink(item.EntryName, link.Target, link.Outside));
+                            opened = ReadScope.Open(item.Scope, item.SourcePath);
                         }
-                        else
+                        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException
+                                                   or ArgumentException or NotSupportedException
+                                                   or PathTooLongException)
                         {
-                            // 開いたあとで、選んだフォルダーの中のファイルかを確かめる (#366)
-                            using var source = ReadScope.Open(item.Scope, item.SourcePath);
-                            writer.WriteFile(item.EntryName, source, ReadLastWriteTime(item.SourcePath));
+                            // 置き換えるときは、古い項目を既に落としている。そのまま続けると古い中身を失うので、
+                            // 追加の全体を止めて元の書庫を残す (#450)
+                            if (existed)
+                            {
+                                throw new AddSourceReadException(item.SourcePath, ex);
+                            }
+
+                            // 1 件の失敗で全体を止めない。まとめて報告する。項目はまだ書き始めていない
+                            failed.Add((item.SourcePath, Strings.Reason(ex)));
+                            doneBytes += item.Length;
+                            progress?.Report(new AddProgress(doneBytes, totalBytes, item.EntryName));
+                            continue;
                         }
 
-                        if (existed)
-                        {
-                            replaced++;
-                        }
-                        else
-                        {
-                            added++;
-                        }
+                        // 項目を書き始めたあとの失敗は、受け止めずに追加の全体を止める (#450)。
+                        // 続けると、途中で切れた中身が、それに合った CRC と認証の値を付けて書庫に入る
+                        using var source = new AddSourceStream(opened, item.SourcePath, cancellationToken);
+                        writer.WriteFile(item.EntryName, source, ReadLastWriteTime(item.SourcePath));
                     }
-                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException
-                                               or ArgumentException or NotSupportedException
-                                               or PathTooLongException)
+
+                    if (existed)
                     {
-                        // 1件の失敗で全体を止めない。まとめて報告する
-                        failed.Add((item.SourcePath, Strings.Reason(ex)));
+                        replaced++;
+                    }
+                    else
+                    {
+                        added++;
                     }
 
                     doneBytes += item.Length;

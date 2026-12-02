@@ -3441,6 +3441,15 @@ internal static partial class Strings
     }
 
     /// <summary>
+    /// 追加で、足すファイルを読めずに追加の全体を止めたときの理由 (#450)。<paramref name="reason"/> は中の例外の理由。
+    /// 理由に既にパスが入っていれば、パスを重ねずに理由だけを出す。
+    /// </summary>
+    public static string AddSourceUnreadable(string path, string reason)
+        => reason.Contains(path, StringComparison.OrdinalIgnoreCase)
+            ? reason
+            : Pick($"{path} を読み込めませんでした。{reason}", $"{path} could not be read. {reason}");
+
+    /// <summary>
     /// 開いたファイルを書き戻せなかったとき、書庫に読めない項目 (パスワードが合わない、壊れている、方式に対応していない) があれば添える (#442)。
     /// 何度反映しても同じところで止まるので、編集した内容を別に残すよう案内する。
     /// </summary>
@@ -3584,6 +3593,9 @@ internal static partial class Strings
 
             // パスワード付きの書庫の作り直しで、残す項目を読めなかった (#442)
             Expzip.Archives.RewriteReadException rewrite => RewriteUnreadable(rewrite.Kind, rewrite.EntryName),
+
+            // 追加で足すファイルを読めず、追加の全体を止めた (#450)。理由は中の例外で選ぶ
+            Expzip.Archives.AddSourceReadException read => AddSourceUnreadable(read.SourcePath, Reason(read.InnerException!)),
 
             IOException { HResult: SharingViolation or LockViolation } => path is null
                 ? Pick("ほかのプログラムが使用中のため、アクセスできません。",

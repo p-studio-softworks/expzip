@@ -372,11 +372,18 @@ internal static class ZipParallelWriter
 
                 if (packed.Error is { } reason)
                 {
+                    // 置き換えるときは、古い項目を書き始める前に落としてある。続けると古い中身を失うので、
+                    // 追加の全体を止めて元の書庫を残す (#450)
+                    if (isReplacement)
+                    {
+                        throw new AddSourceReadException(done.SourcePath, packed.Cause ?? new IOException(reason));
+                    }
+
                     failed.Add((done.SourcePath, reason));
                     continue;
                 }
 
-                if (Write(output, done, packed, gauge, token) is { } notRead)
+                if (Write(output, done, isReplacement, packed, gauge, token) is { } notRead)
                 {
                     failed.Add((done.SourcePath, notRead));
                     continue;
@@ -445,9 +452,9 @@ internal static class ZipParallelWriter
 
         // 読めるかを確かめ、あわせて圧縮するかどうかを決める (#38)
         var choice = CompressionChoice.Probe(item.SourcePath);
-        if (choice.Error is { } reason)
+        if (choice.Failure is { } failure)
         {
-            return Packed.Failed(reason);
+            return Packed.Failed(failure);
         }
 
         // 大きくて圧縮しないものは、書き込むときに直接読む。写しを作るだけ無駄になる
@@ -470,7 +477,20 @@ internal static class ZipParallelWriter
             long crcValue;
 
             // 開いたあとで、選んだフォルダーの中のファイルかを確かめる (#366)
-            using (var input = ReadScope.Open(item.Scope, item.SourcePath, BufferSize))
+            FileStream opened;
+            try
+            {
+                opened = ReadScope.Open(item.Scope, item.SourcePath, BufferSize);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                holder.Dispose();
+                return Packed.Failed(ex);
+            }
+
+            // 元のファイルを読む側の失敗だけを、足すファイルの失敗にする。写しを置く一時ファイルへの書き込みの失敗
+            // (一時フォルダーのドライブの空き不足など) は、足すファイルのせいではないので、追加の全体を止める (#450)
+            using (var input = new AddSourceStream(opened, item.SourcePath, cancellationToken))
             {
                 if (choice.Method == SharpCompressionMethod.Deflated && item.Length > SplitThreshold)
                 {
@@ -504,12 +524,14 @@ internal static class ZipParallelWriter
             holder.Position = 0;
             return new Packed(null, choice.Method, size, crcValue, holder);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (AddSourceReadException ex)
         {
             holder.Dispose();
 
-            // 1 件の失敗で全体を止めない。まとめて報告する
-            return Packed.Failed(Strings.Reason(ex));
+            // 1 件の失敗で全体を止めない。まとめて報告する。書庫にはまだ何も書いていないので、
+            // 読む途中の失敗でも、途中で切れた項目は入らない。置き換えの項目なら、書く側 (WriteIncoming) で止める (#450)。
+            // 一覧の行には既にパスがあるので、理由は中の例外で作る
+            return Packed.Failed(ex.InnerException!);
         }
         catch
         {
@@ -724,8 +746,9 @@ internal static class ZipParallelWriter
 
     /// <summary>圧縮を終えた 1 件を書庫に書き込む。</summary>
     /// <returns>書き始める前に読めなかったときの理由。書けたら <see langword="null"/>。</returns>
+    /// <param name="replaces">同じ名前の古い項目を置き換えるか。置き換えなら、開けないときも追加の全体を止める (#450)。</param>
     private static string? Write(
-        ZipOutputStream output, PlanItem item, Packed packed, Gauge gauge, CancellationToken cancellationToken)
+        ZipOutputStream output, PlanItem item, bool replaces, Packed packed, Gauge gauge, CancellationToken cancellationToken)
     {
         var stamp = ZipArchiveWriter.ReadLastWriteTime(item.SourcePath);
 
@@ -748,13 +771,19 @@ internal static class ZipParallelWriter
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
+                if (replaces)
+                {
+                    throw new AddSourceReadException(item.SourcePath, ex);
+                }
+
                 return Strings.Reason(ex);
             }
 
-            using (input)
+            // 項目を書き始めたあとで読めなくなったら、追加の全体を止める (#450)
+            using (var source = new AddSourceStream(input, item.SourcePath, cancellationToken))
             {
                 output.PutNextEntry(ZipUpdate.NewEntry(item.EntryName, SharpCompressionMethod.Stored, stamp));
-                CopyWatched(input, output, item.EntryName, gauge, cancellationToken);
+                CopyWatched(source, output, item.EntryName, gauge, cancellationToken);
                 output.CloseEntry();
             }
 
@@ -813,14 +842,15 @@ internal static class ZipParallelWriter
     /// <param name="Data">
     /// 書庫に書くデータ。書き込むときに元のファイルから直接読むものは <see langword="null"/>。
     /// </param>
+    /// <param name="Cause">読めなかったときの例外。置き換えの項目で追加の全体を止めるときに包む (#450)。</param>
     private sealed record Packed(
-        string? Error, SharpCompressionMethod Method, long Size, long Crc, Stream? Data) : IDisposable
+        string? Error, SharpCompressionMethod Method, long Size, long Crc, Stream? Data, Exception? Cause = null) : IDisposable
     {
         public static readonly Packed Folder = new(null, SharpCompressionMethod.Stored, 0, 0, null);
 
         public static readonly Packed Direct = new(null, SharpCompressionMethod.Stored, 0, 0, null);
 
-        public static Packed Failed(string reason) => new(reason, SharpCompressionMethod.Stored, 0, 0, null);
+        public static Packed Failed(Exception cause) => new(Strings.Reason(cause), SharpCompressionMethod.Stored, 0, 0, null, cause);
 
         public void Dispose() => Data?.Dispose();
     }

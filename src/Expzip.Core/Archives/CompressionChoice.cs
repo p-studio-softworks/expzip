@@ -5,9 +5,13 @@ using ICSharpCode.SharpZipLib.Zip.Compression;
 namespace Expzip.Archives;
 
 /// <summary>1件をどう詰めるかの判断 (#38)。</summary>
-/// <param name="Error">読めない理由。読めるなら <see langword="null"/>。</param>
+/// <param name="Failure">読めなかったときの例外。読めるなら <see langword="null"/>。</param>
 /// <param name="Method">使う圧縮方式。</param>
-internal readonly record struct PackingChoice(string? Error, CompressionMethod Method);
+internal readonly record struct PackingChoice(Exception? Failure, CompressionMethod Method)
+{
+    /// <summary>読めない理由。読めるなら <see langword="null"/>。</summary>
+    public string? Error => Failure is null ? null : Localization.Strings.Reason(Failure);
+}
 
 /// <summary>
 /// ファイルごとに圧縮するかどうかを決める (#38)。
@@ -72,7 +76,8 @@ internal static class CompressionChoice
                                    or ArgumentException or NotSupportedException
                                    or PathTooLongException)
         {
-            return new PackingChoice(ex.Message, CompressionMethod.Deflated);
+            // 理由は英語の例外の文のまま出さない。使う側が Strings.Reason で作る (#450)
+            return new PackingChoice(ex, CompressionMethod.Deflated);
         }
     }
 

@@ -98,8 +98,13 @@ internal static class ZipUpdate
     /// <param name="cancellationToken">中断用。</param>
     /// <param name="onRead">読んだバイト数の通知先。進捗に使う。</param>
     /// <param name="scope">読んでよい場所 (#366)。開いたあとで、実際の場所がこの中かを確かめる。</param>
+    /// <param name="added">
+    /// 追加で足すファイルか。足すファイルなら、読めなかったときに <see cref="AddSourceReadException"/> にして、
+    /// どのファイルかを知らせる (#450)。Expzip の作業用のファイルでは、そのパスを見せないので包まない。
+    /// </param>
     public sealed class FileSource(
-        string path, CancellationToken cancellationToken, ReadScope? scope = null, Action<int>? onRead = null)
+        string path, CancellationToken cancellationToken, ReadScope? scope = null, Action<int>? onRead = null,
+        bool added = false)
         : IStaticDataSource
     {
         public FileSource(string path, CancellationToken cancellationToken, Action<int>? onRead)
@@ -108,7 +113,24 @@ internal static class ZipUpdate
         }
 
         public Stream GetSource()
-            => new WatchedStream(ReadScope.Open(scope, path), cancellationToken, onRead);
+        {
+            if (!added)
+            {
+                return new WatchedStream(ReadScope.Open(scope, path), cancellationToken, onRead);
+            }
+
+            FileStream opened;
+            try
+            {
+                opened = ReadScope.Open(scope, path);
+            }
+            catch (Exception ex) when (AddSourceReadException.Wraps(ex))
+            {
+                throw new AddSourceReadException(path, ex);
+            }
+
+            return new WatchedStream(new AddSourceStream(opened, path, cancellationToken), cancellationToken, onRead);
+        }
     }
 
     /// <summary>メモリーの上のバイト列を渡す供給元。リンクの項目の中身 (指す先のパス) に使う (#366)。</summary>
