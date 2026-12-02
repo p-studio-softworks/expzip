@@ -416,7 +416,7 @@ internal static class ZipEncryptedWriter
                     // 圧縮するかどうかは元の書庫での扱いを引き継ぐ (#38)
                     // リンクの印も写す。写さないと、リンク先のパスが書かれたふつうのファイルに変わる (#366)
                     // 読めない項目、CRC や大きさが合わない項目があれば、作り直しを止める (#442)
-                    using var content = KeptEntryStream.Open(source, entry);
+                    using var content = KeptEntryStream.Open(source, entry, cancellationToken);
                     writer.WriteFile(name, content, entry.DateTime, entry.CompressionMethod,
                         written => ZipLinks.CopyMark(entry, written));
                 }
@@ -487,10 +487,10 @@ internal static class ZipEncryptedWriter
     /// とき (型がちょうど <see cref="IOException"/> のもの) も包まない。パスワードを忘れさせないため。
     /// </para>
     /// <para>
-    /// 大きさも比べる。AES (AE-2) は CRC の欄が 0 で、中身は SharpZipLib が読み終えたときに認証の値で確かめるが、
-    /// Deflate が終わりの印で早く読み終わると、認証の値まで読まないことがある。
-    /// それでも、暗号化された部分の大きさが 4096 バイトのちょうど倍数だと、SharpZipLib (1.4.2) は認証の値を確かめない。
-    /// 大きさが同じまま中身が変わった AES の項目は、ここでは見つけられない (#442 のセキュリティ係の実装の確認)。
+    /// 大きさも比べる。AES (AE-2) は CRC の欄が 0 なので、中身は認証の値で確かめる。SharpZipLib (1.4.2) は
+    /// Deflate が終わりの印で早く読み終わると認証の値まで読まない (暗号化された部分が 4096 バイトのちょうど倍数のときなど) ので、
+    /// <see cref="ZipEntryReader"/> で開き、読み終えたときに必ず認証の値を確かめる (#452)。合わなければ読む側の失敗になり、
+    /// 作り直しを止める。
     /// </para>
     /// </remarks>
     private sealed class KeptEntryStream : Stream
@@ -512,12 +512,19 @@ internal static class ZipEncryptedWriter
         }
 
         /// <summary>項目を開く。開けなければ <see cref="RewriteReadException"/>。</summary>
-        public static KeptEntryStream Open(ICSharpCode.SharpZipLib.Zip.ZipFile source, ZipEntry entry)
+        public static KeptEntryStream Open(
+            ICSharpCode.SharpZipLib.Zip.ZipFile source, ZipEntry entry, CancellationToken cancellationToken)
         {
             var kind = KindOf(entry);
             try
             {
-                return new KeptEntryStream(source.GetInputStream(entry), entry, kind);
+                return new KeptEntryStream(ZipEntryReader.Open(source, entry, cancellationToken), entry, kind);
+            }
+            catch (ZipEntryReader.AesOpenException ex) when (ex.ArchiveUnreadable)
+            {
+                // 書庫のファイルそのものを読めない。包まずに元の失敗を投げ、パスワードを忘れさせない (#452)
+                ex.Rethrow();
+                throw;
             }
             catch (Exception ex) when (Wraps(ex))
             {

@@ -250,7 +250,7 @@ internal static class ArchiveContentReader
             visit(new ContentItem(
                 name, Math.Max(0, entry.Size), ZipEncryption.ExpectedCrc(entry),
                 entry.IsCrypted && password is null,
-                () => fallback.Open(entry.Name, () => zip.GetInputStream(entry)),
+                () => fallback.Open(entry.Name, () => ZipEntryReader.Open(zip, entry, cancellationToken)),
                 index, ZipLinks.IsLink(entry.ExternalFileAttributes), entry.IsCrypted && password is not null));
         }
     }

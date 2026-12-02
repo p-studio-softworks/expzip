@@ -317,7 +317,7 @@ internal static class ContentInspector
         // 開き直して読む。読めれば CRC まで確かめられるので、
         // 「検査できなかった」ではなく本当の判定を出せる (#66、#67)
         Read(context, pass, order, name, size, ZipEncryption.ExpectedCrc(entry),
-            () => fallback.Open(entry.Name, () => zip.GetInputStream(entry)), link,
+            () => fallback.Open(entry.Name, () => ZipEntryReader.Open(zip, entry, context.Cancellation)), link,
             encrypted: entry.IsCrypted && context.Password is not null);
     }
 

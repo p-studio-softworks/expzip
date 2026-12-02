@@ -81,7 +81,7 @@ public sealed class RewritePasswordTests : IDisposable
     }
 
     /// <summary>書き換えを試し、出た例外を返す。書庫がバイト単位で元のままであることも確かめる。</summary>
-    private static RewriteReadException Refused(string path, Action rewrite)
+    internal static RewriteReadException Refused(string path, Action rewrite)
     {
         var folder = Path.GetDirectoryName(path)!;
         var before = File.ReadAllBytes(path);

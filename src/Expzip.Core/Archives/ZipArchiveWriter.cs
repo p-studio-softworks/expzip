@@ -1068,6 +1068,22 @@ internal static class ZipArchiveWriter
                 progress, cancellationToken);
 
     /// <summary>
+    /// 移す項目の中身を開く。書庫のファイルそのものを読めないときは、AES の項目でも元の失敗をそのまま投げる (#452)。
+    /// </summary>
+    private static Stream OpenToMove(SharpZipFile zip, ZipEntry entry, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return ZipEntryReader.Open(zip, entry, cancellationToken);
+        }
+        catch (ZipEntryReader.AesOpenException ex) when (ex.ArchiveUnreadable)
+        {
+            ex.Rethrow();
+            throw;
+        }
+    }
+
+    /// <summary>
     /// 書庫内の項目をまとめて別の場所へ移す (#43)。名前の変更もこの一種として扱う。
     /// </summary>
     /// <param name="archivePath">書庫ファイルのパス。</param>
@@ -1124,7 +1140,7 @@ internal static class ZipArchiveWriter
 
                     var holding = Path.GetTempFileName();
 
-                    using (var source = zip.GetInputStream(entry))
+                    using (var source = OpenToMove(zip, entry, cancellationToken))
                     using (var destination = new FileStream(
                                holding, FileMode.Create, FileAccess.Write, FileShare.None))
                     {

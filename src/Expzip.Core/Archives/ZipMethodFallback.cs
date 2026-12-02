@@ -60,8 +60,29 @@ internal sealed class ZipMethodFallback(string archivePath, NameReading names, s
         {
             return primary();
         }
+        catch (ZipEntryReader.AesOpenException ex)
+        {
+            // 書庫のファイルそのものを読めないときは、開き直さずに元の失敗を投げる
+            if (ex.ArchiveUnreadable)
+            {
+                ex.Rethrow();
+            }
+
+            // SharpZipLib が読める AES の項目は、開き直して読ませない。SharpCompress は Deflate の終わりの後ろにデータが
+            // 付いた項目で認証の値を確かめずに読み終えることがある (#452)。パスワードが違うかを見分けるためだけに開き直す。
+            // 開き直しで開けたら、見出しの欄が食い違っているなど SharpZipLib が断った理由があるので、壊れているとする
+            using var source = TryOpen(entryName, out var failure);
+            if (failure is not null && IsWrongPassword(failure))
+            {
+                throw new WrongPasswordException(failure);
+            }
+
+            throw new DamagedDataException(ex.InnerException ?? ex);
+        }
         catch (Exception ex) when (ex is not OperationCanceledException
-                                   and not OutOfMemoryException)
+                                   and not OutOfMemoryException
+                                   // AES の項目で認証の値を確かめる手立てが見つからなかった (#452)。開き直して確かめずに読むことはしない
+                                   and not DamagedDataException)
         {
             var source = TryOpen(entryName, out var failure);
             if (source is not null)
