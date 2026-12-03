@@ -281,7 +281,7 @@ public sealed class RewritePasswordTests : IDisposable
         var tricky = "a" + (char)0x202E + "txt.exe" + (char)0x2028 + "b";
         foreach (var kind in Enum.GetValues<RewriteReadFailure>())
         {
-            var text = Strings.Reason(new RewriteReadException(tricky, kind, new InvalidDataException()));
+            var text = Strings.Reason(new RewriteReadException(tricky, kind, new InvalidDataException(), encrypted: true));
             Assert.DoesNotContain((char)0x202E, text);
             Assert.DoesNotContain((char)0x2028, text);
         }

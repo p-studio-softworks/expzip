@@ -143,4 +143,29 @@ Wait-Idle $app
 Check '書庫は元のまま' (Test-SameBytes $before $archive)
 Stop-Expzip $app -Force
 
+# 見出しの欄が食い違う AES の書庫 (#452)。パスワードは合っているので、Expzip は展開と同じく、データが壊れていると知らせる。
+# 見本は a.txt と big.bin (乱数 4091 バイト) をパスワード one の AES-256 の Deflate で入れ、big.bin (2 つ目) の
+# ローカルの見出しの「展開に必要なバージョン」を 3.0 にしたもの。SharpZipLib は確かめの値を比べる前に開くのをやめる。
+$archive = Join-Path $script:Work 'header-mismatch-aes.zip'
+Copy-Item (Join-Path $PSScriptRoot '..\fixtures\aes_header_mismatch.zip') $archive
+$before = [System.IO.File]::ReadAllBytes($archive)
+$app = Start-Expzip @($archive)
+
+Section '見出しが食い違う AES: a.txt を削除する'
+Select-Row $app 'a.txt' | Out-Null
+Send-Keys $app '{DEL}'
+$box = Find-MessageBox $app
+if ($box) { Close-MessageBox $box 'はい(Y)' }
+$prompt = Enter-Password $app 'one'
+Check 'パスワードを尋ねる' ($prompt -match 'はパスワードで保護されています。') $prompt
+$box = Find-MessageBox $app 30000
+$text = if ($box) { $box.Text } else { '' }
+Check '削除できないと知らせる' ($text.StartsWith('削除できませんでした。書庫の変更はありません。')) $text
+Check '理由はデータが壊れていること' ($text -match [regex]::Escape($damaged)) $text
+Check 'パスワードのせいにしない' ($text -notmatch 'パスワード') $text
+if ($box) { Close-MessageBox $box 'OK' }
+Wait-Idle $app
+Check '書庫は元のまま' (Test-SameBytes $before $archive)
+Stop-Expzip $app -Force
+
 Complete-Suite

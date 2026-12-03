@@ -71,10 +71,10 @@ internal sealed class ZipMethodFallback(string archivePath, NameReading names, s
             // SharpZipLib が読める AES の項目は、開き直して読ませない。SharpCompress は Deflate の終わりの後ろにデータが
             // 付いた項目で認証の値を確かめずに読み終えることがある (#452)。パスワードが違うかを見分けるためだけに開き直す。
             // 開き直しで開けたら、見出しの欄が食い違っているなど SharpZipLib が断った理由があるので、壊れているとする
-            using var source = TryOpen(entryName, out var failure);
-            if (failure is not null && IsWrongPassword(failure))
+            Recheck(entryName, out var wrongPassword);
+            if (wrongPassword is not null)
             {
-                throw new WrongPasswordException(failure);
+                throw new WrongPasswordException(wrongPassword);
             }
 
             throw new DamagedDataException(ex.InnerException ?? ex);
@@ -109,6 +109,24 @@ internal sealed class ZipMethodFallback(string archivePath, NameReading names, s
             // 開き直しても読めなければ、元の失敗として報告する
             throw;
         }
+    }
+
+    /// <summary>
+    /// SharpZipLib で開けなかった AES の項目を開き直し、渡したパスワードで開けるか、合わないかを確かめる (#452)。
+    /// </summary>
+    /// <remarks>
+    /// 開き直した流れは読まずにすぐ閉じ、中身は使わない。SharpCompress (0.50.8) は、Deflate の終わりの後ろにデータが付いた
+    /// AES の項目で、認証の値を確かめずに読み終えることがあるため。書庫を読み込めないときと、項目を引き当てられないとき
+    /// (Info-ZIP の Unicode のパスの欄で、SharpCompress が別の名前で読んだときなど) は、どちらとも分からない。
+    /// </remarks>
+    /// <param name="entryName">書庫内でのエントリ名。</param>
+    /// <param name="wrongPassword">パスワードが合わないと分かったときの、開き直しの失敗。ほかは <see langword="null"/>。</param>
+    /// <returns>開き直しで開けたか (パスワードの確かめの値は合っている)。</returns>
+    public bool Recheck(string entryName, out Exception? wrongPassword)
+    {
+        using var source = TryOpen(entryName, out var failure);
+        wrongPassword = failure is not null && IsWrongPassword(failure) ? failure : null;
+        return source is not null;
     }
 
     /// <summary>

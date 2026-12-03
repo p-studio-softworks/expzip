@@ -353,8 +353,8 @@ public sealed class AesAuthenticationTests : IDisposable
     }
 
     /// <summary>
-    /// big.bin (書庫の先頭の項目) のローカルの見出しの「展開に要る版」を 3.0 にする。
-    /// SharpZipLib (1.4.2) は開くときに 2.1 から 4.4 の版を断り (<c>TestLocalHeader</c>)、SharpCompress は開ける。
+    /// big.bin (書庫の先頭の項目) のローカルの見出しの「展開に必要なバージョン」を 3.0 にする。
+    /// SharpZipLib (1.4.2) は開くときに 2.1 から 4.4 のバージョンを断り (<c>TestLocalHeader</c>)、SharpCompress は開ける。
     /// 認証の値はこの欄にかからない。
     /// </summary>
     private static void MismatchLocalVersion(string path)
@@ -435,6 +435,209 @@ public sealed class AesAuthenticationTests : IDisposable
 
         Assert.Throws<WrongPasswordException>(
             () => fallback.Open(entry.Name, () => ZipEntryReader.Open(zip, entry, CancellationToken.None)));
+    }
+
+    // ------------------------------------------------------------------ 開けなかった AES の項目の書き換えの知らせ
+
+    /// <summary>
+    /// a.txt (one) と big.bin (<paramref name="bigPassword"/>) を AES-256 の Deflate で入れ、big.bin (書庫の 2 つ目) の
+    /// ローカルの見出しの「展開に必要なバージョン」を <paramref name="version"/> にした書庫。パスワードの確かめは a.txt で通る。
+    /// </summary>
+    /// <param name="version">展開に必要なバージョン (10 倍した値)。0 なら変えない。</param>
+    /// <param name="bigName">big.bin の名前。</param>
+    /// <param name="extra">big.bin に付ける拡張の欄。</param>
+    private string MismatchedSecond(int version, string bigPassword, string bigName = "big.bin", byte[]? extra = null)
+    {
+        var path = _place.PathOf("mismatched.zip");
+        using (var output = new ZipOutputStream(File.Create(path)))
+        {
+            foreach (var (name, content, password) in new[]
+                     {
+                         ("a.txt", Encoding.UTF8.GetBytes("A content"), Password),
+                         (bigName, Random(4091), bigPassword),
+                     })
+            {
+                output.Password = password;
+                var entry = new ZipEntry(name)
+                {
+                    CompressionMethod = CompressionMethod.Deflated,
+                    DateTime = new DateTime(2026, 1, 1),
+                    AESKeySize = 256,
+                };
+                if (name == bigName && extra is not null)
+                {
+                    entry.ExtraData = extra;
+                }
+
+                output.PutNextEntry(entry);
+                output.Write(content);
+                output.CloseEntry();
+            }
+        }
+
+        if (version != 0)
+        {
+            long offset;
+            using (var zip = new ICSharpCode.SharpZipLib.Zip.ZipFile(path))
+            {
+                offset = zip[1].Offset;
+            }
+
+            var bytes = File.ReadAllBytes(path);
+            Assert.Equal(0x04034B50, BitConverter.ToInt32(bytes, (int)offset));
+            bytes[offset + 4] = (byte)version;
+            File.WriteAllBytes(path, bytes);
+        }
+
+        return path;
+    }
+
+    /// <summary>SharpZipLib (書き換えで読む部品) が、2 つ目の項目をパスワード one で開けないこと。</summary>
+    private static void AssertSecondRefused(string path)
+    {
+        using var zip = new ICSharpCode.SharpZipLib.Zip.ZipFile(path) { Password = Password };
+        Assert.ThrowsAny<Exception>(() => zip.GetInputStream(zip[1]).Dispose());
+    }
+
+    /// <summary>
+    /// 見出しの欄が食い違うなどで、SharpZipLib が確かめの値を比べる前に開くのをやめた AES の項目は、正しいパスワードなら、
+    /// 書き換えも展開と同じく「データが壊れている」と言う (#452)。直す前は「入力したパスワードで読めません」と言い、展開と分かれた。
+    /// </summary>
+    [Theory]
+    [InlineData(30)]
+    [InlineData(63)]
+    public void 見出しが食い違うAESの項目は正しいパスワードなら書き換えも壊れていると言う(int version)
+    {
+        var archive = MismatchedSecond(version, Password);
+        AssertSecondRefused(archive);
+
+        Assert.Equal(PasswordCheck.Correct,
+            ZipEncryption.CheckPassword(archive, Password, NameReading.Default, null).Outcome);
+
+        var delete = RewritePasswordTests.Refused(archive, () => ZipEncryptedWriter.Delete(
+            archive, new HashSet<string>(StringComparer.Ordinal) { "a.txt" }, [], Password, CancellationToken.None));
+        Assert.Equal(("big.bin", RewriteReadFailure.Damaged), (delete.EntryName, delete.Kind));
+        Assert.True(delete.ForgetsPassword);
+
+        var change = RewritePasswordTests.Refused(archive,
+            () => ZipEncryptedWriter.ChangePassword(archive, Password, "new", null, CancellationToken.None));
+        Assert.Equal(("big.bin", RewriteReadFailure.Damaged), (change.EntryName, change.Kind));
+
+        // 展開も壊れていると言う
+        var failed = Assert.Single(Extract(archive).Failed);
+        Assert.Equal("big.bin", failed.Name);
+        Assert.Equal(Strings.Reason(new DamagedDataException(new InvalidDataException())), failed.Reason);
+    }
+
+    /// <summary>
+    /// 見出しが食い違ううえに、その項目だけ別のパスワードなら、今までどおり「入力したパスワードで読めません」と言う (#438)。
+    /// </summary>
+    [Theory]
+    [InlineData(30)]
+    [InlineData(63)]
+    public void 見出しが食い違うAESの項目が別のパスワードならパスワードの違いと言う(int version)
+    {
+        var archive = MismatchedSecond(version, "two");
+        AssertSecondRefused(archive);
+
+        var delete = RewritePasswordTests.Refused(archive, () => ZipEncryptedWriter.Delete(
+            archive, new HashSet<string>(StringComparer.Ordinal) { "a.txt" }, [], Password, CancellationToken.None));
+        Assert.Equal(("big.bin", RewriteReadFailure.Password), (delete.EntryName, delete.Kind));
+        Assert.True(delete.ForgetsPassword);
+    }
+
+    /// <summary>
+    /// 名前に Info-ZIP の Unicode のパスの欄 (0x7075) が付いた項目が別のパスワードなら、パスワードの違いと言う (#452)。
+    /// SharpCompress はこの欄の名前で読むので、開き直しで項目を引き当てられない。そのときに「データが壊れている」と言うと、
+    /// 項目ごとにパスワードが違うだけの書庫を壊れたと思わせる。
+    /// </summary>
+    [Fact]
+    public void Unicodeのパスの欄が付いた別のパスワードの項目はパスワードの違いと言う()
+    {
+        // 欄: 版 1、見出しの名前の CRC-32、UTF-8 の名前。読む部品によっては、見出しの名前の代わりにこちらを使う
+        const string raw = "big.bin";
+        var unicode = Encoding.UTF8.GetBytes("大きい.bin");
+        var crc = new ICSharpCode.SharpZipLib.Checksum.Crc32();
+        crc.Update(Encoding.ASCII.GetBytes(raw));
+        var field = new List<byte>();
+        field.AddRange(BitConverter.GetBytes((ushort)0x7075));
+        field.AddRange(BitConverter.GetBytes((ushort)(1 + 4 + unicode.Length)));
+        field.Add(1);
+        field.AddRange(BitConverter.GetBytes((uint)crc.Value));
+        field.AddRange(unicode);
+
+        var archive = MismatchedSecond(0, "two", raw, [.. field]);
+
+        // 前提: SharpCompress は Unicode のパスの欄の名前で読むので、見出しの名前では引き当てられない
+        using (var fallback = new ZipMethodFallback(archive, NameReading.Default, Password))
+        {
+            Assert.False(fallback.Recheck(raw, out var wrong));
+            Assert.Null(wrong);
+            using var byUnicode = fallback.TryOpen("大きい.bin", out var failure);
+            Assert.NotNull(failure);
+        }
+
+        var delete = RewritePasswordTests.Refused(archive, () => ZipEncryptedWriter.Delete(
+            archive, new HashSet<string>(StringComparer.Ordinal) { "a.txt" }, [], Password, CancellationToken.None));
+        Assert.Equal(RewriteReadFailure.Password, delete.Kind);
+        Assert.True(delete.ForgetsPassword);
+    }
+
+    /// <summary>
+    /// 強い暗号化 (PKWARE の Strong Encryption) の印が付いた AES の項目は、開き直さずに、今までどおり
+    /// 「対応していない方式」と言い、パスワードを忘れない。
+    /// </summary>
+    [Fact]
+    public void 強い暗号化の印が付いたAESの項目は今までどおり対応していない方式と言う()
+    {
+        var archive = MismatchedSecond(0, Password);
+        var bytes = File.ReadAllBytes(archive);
+        long offset;
+        using (var zip = new ICSharpCode.SharpZipLib.Zip.ZipFile(archive))
+        {
+            offset = zip[1].Offset;
+        }
+
+        // ローカルの見出しと中央ディレクトリの両方の印 (汎用の欄の 6 ビット目)
+        bytes[offset + 6] |= 0x40;
+        var central = IndexOf(bytes, [0x50, 0x4B, 0x01, 0x02]);
+        central = IndexOf(bytes[(central + 1)..], [0x50, 0x4B, 0x01, 0x02]) + central + 1;
+        Assert.Equal("big.bin", Encoding.ASCII.GetString(bytes, central + 46, BitConverter.ToUInt16(bytes, central + 28)));
+        bytes[central + 8] |= 0x40;
+        File.WriteAllBytes(archive, bytes);
+
+        var delete = RewritePasswordTests.Refused(archive, () => ZipEncryptedWriter.Delete(
+            archive, new HashSet<string>(StringComparer.Ordinal) { "a.txt" }, [], Password, CancellationToken.None));
+        Assert.Equal(("big.bin", RewriteReadFailure.Unsupported), (delete.EntryName, delete.Kind));
+        Assert.False(delete.ForgetsPassword);
+    }
+
+    /// <summary>
+    /// 開き直しは見分けにだけ使い、SharpCompress の中身で作り直さない (#452 の案 1)。SharpCompress が認証の値を確かめずに
+    /// 読み終える書庫 (Deflate の後ろにデータが付き、見出しを細工した項目) でも、書き換えは止まり、元の書庫が残る。
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void 開き直した中身で書き換えない(bool tamper)
+    {
+        var archive = Trailing("trailing.zip", tamper);
+        MismatchLocalVersion(archive);
+
+        var change = RewritePasswordTests.Refused(archive,
+            () => ZipEncryptedWriter.ChangePassword(archive, Password, "new", null, CancellationToken.None));
+        Assert.Equal(("big.bin", RewriteReadFailure.Damaged), (change.EntryName, change.Kind));
+    }
+
+    /// <summary>読むときのパスワードを渡さない書き換えでは、開き直さず、今までどおりパスワードの側にする。</summary>
+    [Fact]
+    public void 読むときのパスワードが無ければ今までどおりパスワードの側にする()
+    {
+        var archive = MismatchedSecond(30, Password);
+
+        var change = RewritePasswordTests.Refused(archive,
+            () => ZipEncryptedWriter.ChangePassword(archive, null, "new", null, CancellationToken.None));
+        Assert.Equal(RewriteReadFailure.Password, change.Kind);
     }
 
     // ------------------------------------------------------------------ SharpZipLib の作りに頼っているところ

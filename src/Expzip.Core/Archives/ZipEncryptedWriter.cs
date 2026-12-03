@@ -380,6 +380,10 @@ internal static class ZipEncryptedWriter
             var comment = new VerbatimText();
 
             using (var source = ZipUpdate.Open(archivePath, password, comment))
+            // AES の項目を開けなかったときに、パスワードが違うかを見分けるためだけに使う (#452)。開き直すまでは書庫を読み込まない
+            using (var fallback = string.IsNullOrEmpty(password)
+                       ? null
+                       : new ZipMethodFallback(archivePath, NameReading.Default, password))
             using (var stream = new FileStream(temp, ZipArchiveWriter.WorkFileMode, FileAccess.ReadWrite, FileShare.None))
             using (var output = new ZipOutputStream(stream, StringCodec.Default.WithZipArchiveCommentEncoding(comment)))
             {
@@ -416,7 +420,7 @@ internal static class ZipEncryptedWriter
                     // 圧縮するかどうかは元の書庫での扱いを引き継ぐ (#38)
                     // リンクの印も写す。写さないと、リンク先のパスが書かれたふつうのファイルに変わる (#366)
                     // 読めない項目、CRC や大きさが合わない項目があれば、作り直しを止める (#442)
-                    using var content = KeptEntryStream.Open(source, entry, cancellationToken);
+                    using var content = KeptEntryStream.Open(source, entry, fallback, cancellationToken);
                     writer.WriteFile(name, content, entry.DateTime, entry.CompressionMethod,
                         written => ZipLinks.CopyMark(entry, written));
                 }
@@ -499,6 +503,11 @@ internal static class ZipEncryptedWriter
     /// 入力し直せるよう、画面の側で覚えたパスワードを忘れる (<see cref="RewriteReadException.ForgetsPassword"/>)。
     /// 旧方式 (ZipCrypto) の確かめは 1 バイトで、違うパスワードが通ることがよくあるので、今までどおりパスワードの側にする。
     /// </para>
+    /// <para>
+    /// AES の項目を開けなかったときは、確かめの値が合わなかったとは限らない。見出しの欄が食い違うなど、SharpZipLib が
+    /// 確かめの値を比べる前に開くのをやめることもある。そこで展開と同じく SharpCompress で開き直し、開けたら「データが壊れている」、
+    /// 開けなければ今までどおりパスワードの側にする (#452)。開き直した流れは読まずに閉じ、中身は使わない。
+    /// </para>
     /// </remarks>
     private sealed class KeptEntryStream : Stream
     {
@@ -521,8 +530,13 @@ internal static class ZipEncryptedWriter
         }
 
         /// <summary>項目を開く。開けなければ <see cref="RewriteReadException"/>。</summary>
+        /// <param name="fallback">
+        /// AES の項目を開けなかったときに、パスワードが違うかを見分けるための開き直し (#452)。中身は使わない。
+        /// 読むときのパスワードが無いときは <see langword="null"/>。
+        /// </param>
         public static KeptEntryStream Open(
-            ICSharpCode.SharpZipLib.Zip.ZipFile source, ZipEntry entry, CancellationToken cancellationToken)
+            ICSharpCode.SharpZipLib.Zip.ZipFile source, ZipEntry entry, ZipMethodFallback? fallback,
+            CancellationToken cancellationToken)
         {
             var kind = KindOf(entry);
             try
@@ -535,6 +549,12 @@ internal static class ZipEncryptedWriter
                 ex.Rethrow();
                 throw;
             }
+            catch (ZipEntryReader.AesOpenException ex) when (kind == RewriteReadFailure.Password)
+            {
+                // 見出しの欄が食い違うなどで、SharpZipLib が確かめの値を比べる前に開くのをやめたこともある。
+                // 展開と同じく、開き直して見分ける (#452)
+                throw new RewriteReadException(entry.Name, KindOfAesOpenFailure(fallback, entry.Name), ex, entry.IsCrypted);
+            }
             catch (Exception ex) when (Wraps(ex))
             {
                 throw new RewriteReadException(entry.Name, kind, ex, entry.IsCrypted);
@@ -542,12 +562,42 @@ internal static class ZipEncryptedWriter
         }
 
         /// <summary>
+        /// SharpZipLib で開けなかった AES の項目の、読めなかった理由の種類 (#452)。
+        /// </summary>
+        /// <remarks>
+        /// 開き直しで開けたとき (確かめの値は合っていて、見出しの欄が食い違うなど SharpZipLib が開くのをやめた理由がある) は、
+        /// 展開 (<see cref="ZipMethodFallback.Open"/>) と同じく、データが壊れている側にする。それ以外 (パスワードが合わない、
+        /// 書庫を読み込めない、項目を引き当てられない、予想外の失敗) は、今までどおりパスワードの側にする。どちらとも分からない
+        /// ときに「壊れている」と言うと、項目ごとにパスワードが違うだけの書庫を、壊れたと思わせるため。
+        /// どちらでも、画面の側で覚えたパスワードは忘れる。読むときのパスワードが無ければ、開き直さない
+        /// (パスワードが無いと、開き直してもパスワードが合わないと見分けられないため)。
+        /// </remarks>
+        private static RewriteReadFailure KindOfAesOpenFailure(ZipMethodFallback? fallback, string entryName)
+        {
+            if (fallback is null)
+            {
+                return RewriteReadFailure.Password;
+            }
+
+            try
+            {
+                return fallback.Recheck(entryName, out _) ? RewriteReadFailure.Damaged : RewriteReadFailure.Password;
+            }
+            catch (Exception ex) when (ex is not (OperationCanceledException or OutOfMemoryException))
+            {
+                // 見分けられなかった。パスワードの側にする。呼ぶ側が RewriteReadException に包んで止め、画面の側で覚えたパスワードを忘れる
+                return RewriteReadFailure.Password;
+            }
+        }
+
+        /// <summary>
         /// 読めなかったときの種類を、項目の形で決める。例外の文では見分けない。
         /// </summary>
         /// <remarks>
-        /// 暗号化された項目を開けないときは、違うパスワードか、データが壊れているかを見分けられない。
-        /// どちらでも「入力したパスワードで読めない」は正しいので、パスワードの側に入れる。
-        /// AES の項目を開けたあとに読めなかったときは、データが壊れている側にする (<see cref="KeptEntryStream"/> の説明)。
+        /// 暗号化された項目を開けないときはパスワードの側に入れる。旧方式 (ZipCrypto) は、違うパスワードか、データが壊れているかを
+        /// 見分けられず、どちらでも「入力したパスワードで読めない」は正しいため。AES の項目を開けなかったときは、開き直して
+        /// 見分け直す (<see cref="KindOfAesOpenFailure"/>)。AES の項目を開けたあとに読めなかったときは、データが壊れている側にする
+        /// (<see cref="KeptEntryStream"/> の説明)。
         /// </remarks>
         private static RewriteReadFailure KindOf(ZipEntry entry)
         {
@@ -662,8 +712,8 @@ internal static class ZipEncryptedWriter
 internal enum RewriteReadFailure
 {
     /// <summary>
-    /// 暗号化された項目を、入力したパスワードで読めない (違うパスワードか、データが壊れている)。AES の項目を開けなかったときと、
-    /// 旧方式 (ZipCrypto) の項目を読めなかったとき。
+    /// 暗号化された項目を、入力したパスワードで読めない。旧方式 (ZipCrypto) の項目を読めなかったとき (違うパスワードか、
+    /// データが壊れているかは見分けられない) と、AES の項目を開けず、開き直しでも開けなかったとき (#452)。
     /// </summary>
     Password,
 
@@ -671,7 +721,8 @@ internal enum RewriteReadFailure
     Unsupported,
 
     /// <summary>
-    /// データが壊れている。暗号化されていない項目と、開けたあとに読めなかった AES の項目 (#452)。
+    /// データが壊れている。次の 3 つ: 暗号化されていない項目、開けたあとに読めなかった AES の項目、SharpZipLib で開けず
+    /// 開き直しでは開けた AES の項目 (#452)。
     /// </summary>
     Damaged,
 }
@@ -684,7 +735,7 @@ internal enum RewriteReadFailure
 /// 画面には <see cref="Strings.Reason"/> で自前の文を出す。
 /// </remarks>
 internal sealed class RewriteReadException(
-    string entryName, RewriteReadFailure kind, Exception inner, bool encrypted = false)
+    string entryName, RewriteReadFailure kind, Exception inner, bool encrypted)
     : IOException("An item could not be read while rewriting the archive.", inner)
 {
     /// <summary>読めなかった項目の、書庫の中の名前。</summary>
