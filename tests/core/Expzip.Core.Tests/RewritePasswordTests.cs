@@ -153,7 +153,8 @@ public sealed class RewritePasswordTests : IDisposable
 
         var ex = Refused(path, () => Delete(path, "a.txt", "one"));
 
-        Assert.Equal(("b.txt", RewriteReadFailure.Password), (ex.EntryName, ex.Kind));
+        // AES は開く時点でパスワードを確かめるので、開けたあとに読めなければ壊れていると言う (#452)
+        Assert.Equal(("b.txt", RewriteReadFailure.Damaged), (ex.EntryName, ex.Kind));
     }
 
     [Theory]

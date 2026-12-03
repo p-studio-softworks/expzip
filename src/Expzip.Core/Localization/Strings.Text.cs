@@ -3420,7 +3420,8 @@ internal static partial class Strings
     /// </summary>
     /// <remarks>
     /// 名前は書庫を作った人が決めたものなので、見えない文字と向きを変える記号を見える形にして出す。
-    /// 暗号化された項目は、違うパスワードか壊れているかを見分けられない。どちらでも正しい言い方にする。
+    /// 暗号化された項目を開けないときは、違うパスワードか壊れているかを見分けられない。どちらでも正しい言い方にする。
+    /// AES の項目を開けたあとに読めなかったときは、パスワードは合っているので、壊れていると言う (#452)。
     /// </remarks>
     public static string RewriteUnreadable(Expzip.Archives.RewriteReadFailure kind, string entryName)
     {

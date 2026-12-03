@@ -152,11 +152,13 @@ public sealed class AesAuthenticationTests : IDisposable
 
         var delete = RewritePasswordTests.Refused(archive, () => ZipEncryptedWriter.Delete(
             archive, new HashSet<string>(StringComparer.Ordinal) { "a.txt" }, [], Password, CancellationToken.None));
-        Assert.Equal(("big.bin", RewriteReadFailure.Password), (delete.EntryName, delete.Kind));
+        // パスワードは合っているので、パスワードではなく壊れていると言う
+        Assert.Equal(("big.bin", RewriteReadFailure.Damaged), (delete.EntryName, delete.Kind));
+        Assert.Equal(Strings.RewriteUnreadable(RewriteReadFailure.Damaged, "big.bin"), Strings.Reason(delete));
 
         var change = RewritePasswordTests.Refused(archive,
             () => ZipEncryptedWriter.ChangePassword(archive, Password, "new", null, CancellationToken.None));
-        Assert.Equal("big.bin", change.EntryName);
+        Assert.Equal(("big.bin", RewriteReadFailure.Damaged), (change.EntryName, change.Kind));
     }
 
     [Theory]

@@ -478,7 +478,7 @@ internal static class ZipEncryptedWriter
     /// </summary>
     /// <remarks>
     /// <para>
-    /// 照らし合わせないと、違うパスワードが旧方式の照合 (1 バイト) を偶然通ったとき、壊れた中身のまま暗号化し直して
+    /// 照らし合わせないと、違うパスワードが旧方式の確かめ (1 バイト) を偶然通ったとき、壊れた中身のまま暗号化し直して
     /// 元の書庫を置き換える。項目ごとに別のパスワードが付いた書庫でも、打ち間違えたパスワードでも起きる。
     /// </para>
     /// <para>
@@ -492,11 +492,19 @@ internal static class ZipEncryptedWriter
     /// <see cref="ZipEntryReader"/> で開き、読み終えたときに必ず認証の値を確かめる (#452)。合わなければ読む側の失敗になり、
     /// 作り直しを止める。
     /// </para>
+    /// <para>
+    /// AES の項目は、開くときに SharpZipLib がパスワードの確かめの値 (2 バイト) を照らし合わせる。開けたあとに読めなければ、
+    /// データが壊れているか書き換えられているとみなす。理由は「データが壊れている」にし、パスワードは忘れない (#452)。
+    /// 違うパスワードが確かめの値を偶然通る見込みは 65536 分の 1 で、そのときも同じ理由になる。
+    /// 旧方式 (ZipCrypto) の確かめは 1 バイトで、違うパスワードが通ることがよくあるので、今までどおりパスワードの側にする。
+    /// </para>
     /// </remarks>
     private sealed class KeptEntryStream : Stream
     {
         private readonly Stream _inner;
         private readonly ZipEntry _entry;
+
+        /// <summary>開けたあとに読めなかったときの理由の種類。開けなかったときは <see cref="KindOf"/> の種類を使う。</summary>
         private readonly RewriteReadFailure _kind;
         private readonly long _expectedCrc;
         private readonly ICSharpCode.SharpZipLib.Checksum.Crc32 _crc = new();
@@ -507,7 +515,7 @@ internal static class ZipEncryptedWriter
         {
             _inner = inner;
             _entry = entry;
-            _kind = kind;
+            _kind = kind == RewriteReadFailure.Password && entry.AESKeySize > 0 ? RewriteReadFailure.Damaged : kind;
             _expectedCrc = ZipEncryption.ExpectedCrc(entry);
         }
 
@@ -536,8 +544,9 @@ internal static class ZipEncryptedWriter
         /// 読めなかったときの種類を、項目の形で決める。例外の文では見分けない。
         /// </summary>
         /// <remarks>
-        /// 暗号化された項目が読めないときは、違うパスワードか、データが壊れているかを見分けられない。
+        /// 暗号化された項目を開けないときは、違うパスワードか、データが壊れているかを見分けられない。
         /// どちらでも「入力したパスワードで読めない」は正しいので、パスワードの側に入れる。
+        /// AES の項目を開けたあとに読めなかったときは、データが壊れている側にする (<see cref="KeptEntryStream"/> の説明)。
         /// </remarks>
         private static RewriteReadFailure KindOf(ZipEntry entry)
         {
@@ -651,13 +660,18 @@ internal static class ZipEncryptedWriter
 /// <summary>作り直しで残す項目を読めなかった理由の種類 (#442)。</summary>
 internal enum RewriteReadFailure
 {
-    /// <summary>暗号化された項目を、入力したパスワードで読めない (違うパスワードか、データが壊れている)。</summary>
+    /// <summary>
+    /// 暗号化された項目を、入力したパスワードで読めない (違うパスワードか、データが壊れている)。AES の項目を開けなかったときと、
+    /// 旧方式 (ZipCrypto) の項目を読めなかったとき。
+    /// </summary>
     Password,
 
     /// <summary>書き換えに対応していない方式や鍵長。</summary>
     Unsupported,
 
-    /// <summary>暗号化されていない項目のデータが壊れている。</summary>
+    /// <summary>
+    /// データが壊れている。暗号化されていない項目と、開けたあとに読めなかった AES の項目 (#452)。
+    /// </summary>
     Damaged,
 }
 

@@ -1,6 +1,7 @@
 ﻿# 項目ごとに別のパスワードが付いた ZIP の書き換えは止め、書庫を元のまま残す (#442)。
 # 書庫は PasswordItems と同じもの (a.txt と c.txt はパスワード one、sub/b.txt と sub/inner.zip は two)。
-# 前は、SharpZipLib の英語の例外の文で「処理中に問題が発生しました」と出ていた
+# 前は、SharpZipLib の英語の例外の文で「処理中に問題が発生しました」と出ていた。
+# 中身が書き換えられた AES の書庫では、パスワードではなく壊れていると言う (#452)
 . "$PSScriptRoot\..\Common.ps1"
 Start-Suite 'PasswordRewrite'
 Set-Settings
@@ -102,5 +103,42 @@ foreach ($kind in 'aes', 'zipcrypto') {
 
     Stop-Expzip $app -Force
 }
+
+# 中身が書き換えられた AES の書庫 (#452)。パスワードは合っているので、パスワードではなく壊れていると言う。
+# 見本は a.txt と big.bin (乱数 4091 バイト) をパスワード one の AES-256 の Deflate で入れ、big.bin の暗号化された部分
+# (4096 バイト) の 1 バイトを変えたもの。暗号化された部分が 4096 バイトのちょうど倍数だと、#452 の前は気付かずに書き直した
+$archive = Join-Path $script:Work 'tampered-aes.zip'
+Copy-Item (Join-Path $PSScriptRoot '..\fixtures\aes_tampered_4096.zip') $archive
+$before = [System.IO.File]::ReadAllBytes($archive)
+$damaged = 'big.bin のデータが壊れています。'
+$app = Start-Expzip @($archive)
+
+Section '中身が書き換えられた AES: a.txt を削除する'
+Select-Row $app 'a.txt' | Out-Null
+Send-Keys $app '{DEL}'
+$box = Find-MessageBox $app
+if ($box) { Close-MessageBox $box 'はい(Y)' }
+$prompt = Enter-Password $app 'one'
+Check 'パスワードを尋ねる' ($prompt -match 'はパスワードで保護されています。') $prompt
+$box = Find-MessageBox $app 30000
+$text = if ($box) { $box.Text } else { '' }
+Check '削除できないと知らせる' ($text.StartsWith('削除できませんでした。書庫の変更はありません。')) $text
+Check '理由はデータが壊れていること' ($text -match [regex]::Escape($damaged)) $text
+Check 'パスワードのせいにしない' ($text -notmatch 'パスワード') $text
+if ($box) { Close-MessageBox $box 'OK' }
+Wait-Idle $app
+Check '書庫は元のまま' (Test-SameBytes $before $archive)
+
+Section '中身が書き換えられた AES: パスワードは忘れない'
+Check '名前の欄を開ける' (Rename-Row $app 'a.txt' 'renamed.txt')
+Check 'パスワードを尋ね直さない' (Test-NoPasswordAsked $app)
+$box = Find-MessageBox $app 30000
+$text = if ($box) { $box.Text } else { '' }
+Check '名前を変更できないと知らせる' ($text.StartsWith('名前を変更できませんでした。')) $text
+Check '理由はデータが壊れていること' ($text -match [regex]::Escape($damaged)) $text
+if ($box) { Close-MessageBox $box 'OK' }
+Wait-Idle $app
+Check '書庫は元のまま' (Test-SameBytes $before $archive)
+Stop-Expzip $app -Force
 
 Complete-Suite
