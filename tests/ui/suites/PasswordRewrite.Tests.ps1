@@ -1,7 +1,7 @@
 ﻿# 項目ごとに別のパスワードが付いた ZIP の書き換えは止め、書庫を元のまま残す (#442)。
 # 書庫は PasswordItems と同じもの (a.txt と c.txt はパスワード one、sub/b.txt と sub/inner.zip は two)。
 # 前は、SharpZipLib の英語の例外の文で「処理中に問題が発生しました」と出ていた。
-# 中身が書き換えられた AES の書庫では、パスワードではなく壊れていると言う (#452)
+# 中身が書き換えられた AES の書庫では、Expzip はパスワードではなくデータが壊れていると知らせ、覚えたパスワードを忘れる (#452)。
 . "$PSScriptRoot\..\Common.ps1"
 Start-Suite 'PasswordRewrite'
 Set-Settings
@@ -129,9 +129,11 @@ if ($box) { Close-MessageBox $box 'OK' }
 Wait-Idle $app
 Check '書庫は元のまま' (Test-SameBytes $before $archive)
 
-Section '中身が書き換えられた AES: パスワードは忘れない'
+Section '中身が書き換えられた AES: パスワードは忘れる'
+# 違うパスワードが確かめの値を偶然通ったときも同じ知らせになるので、次の操作で入力し直せるよう忘れる
 Check '名前の欄を開ける' (Rename-Row $app 'a.txt' 'renamed.txt')
-Check 'パスワードを尋ね直さない' (Test-NoPasswordAsked $app)
+$prompt = Enter-Password $app 'one'
+Check 'パスワードを尋ね直す' ($prompt -match 'はパスワードで保護されています。') $prompt
 $box = Find-MessageBox $app 30000
 $text = if ($box) { $box.Text } else { '' }
 Check '名前を変更できないと知らせる' ($text.StartsWith('名前を変更できませんでした。')) $text

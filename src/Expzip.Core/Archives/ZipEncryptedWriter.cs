@@ -494,8 +494,9 @@ internal static class ZipEncryptedWriter
     /// </para>
     /// <para>
     /// AES の項目は、開くときに SharpZipLib がパスワードの確かめの値 (2 バイト) を照らし合わせる。開けたあとに読めなければ、
-    /// データが壊れているか書き換えられているとみなす。理由は「データが壊れている」にし、パスワードは忘れない (#452)。
-    /// 違うパスワードが確かめの値を偶然通る見込みは 65536 分の 1 で、そのときも同じ理由になる。
+    /// データが壊れているか書き換えられているとみなし、理由は「データが壊れている」にする (#452)。
+    /// 違うパスワードが確かめの値を偶然通る見込みは 65536 分の 1 で、そのときも同じ理由になる。そのときも次の操作で
+    /// 入力し直せるよう、画面の側で覚えたパスワードを忘れる (<see cref="RewriteReadException.ForgetsPassword"/>)。
     /// 旧方式 (ZipCrypto) の確かめは 1 バイトで、違うパスワードが通ることがよくあるので、今までどおりパスワードの側にする。
     /// </para>
     /// </remarks>
@@ -536,7 +537,7 @@ internal static class ZipEncryptedWriter
             }
             catch (Exception ex) when (Wraps(ex))
             {
-                throw new RewriteReadException(entry.Name, kind, ex);
+                throw new RewriteReadException(entry.Name, kind, ex, entry.IsCrypted);
             }
         }
 
@@ -589,7 +590,7 @@ internal static class ZipEncryptedWriter
             }
             catch (Exception ex) when (Wraps(ex))
             {
-                throw new RewriteReadException(_entry.Name, _kind, ex);
+                throw new RewriteReadException(_entry.Name, _kind, ex, _entry.IsCrypted);
             }
 
             if (read > 0)
@@ -611,13 +612,13 @@ internal static class ZipEncryptedWriter
             if (_entry.Size >= 0 && _read != _entry.Size)
             {
                 throw new RewriteReadException(_entry.Name, _kind, new InvalidDataException(
-                    $"Length mismatch: expected {_entry.Size}, got {_read}."));
+                    $"Length mismatch: expected {_entry.Size}, got {_read}."), _entry.IsCrypted);
             }
 
             if (_expectedCrc >= 0 && _crc.Value != _expectedCrc)
             {
                 throw new RewriteReadException(_entry.Name, _kind, new InvalidDataException(
-                    $"CRC mismatch: expected {_expectedCrc:X8}, got {_crc.Value:X8}."));
+                    $"CRC mismatch: expected {_expectedCrc:X8}, got {_crc.Value:X8}."), _entry.IsCrypted);
             }
         }
 
@@ -682,7 +683,8 @@ internal enum RewriteReadFailure
 /// <see cref="IOException"/> から派生させ、書き換えの今ある受け口にそのまま乗せる。文は固定にする。
 /// 画面には <see cref="Strings.Reason"/> で自前の文を出す。
 /// </remarks>
-internal sealed class RewriteReadException(string entryName, RewriteReadFailure kind, Exception inner)
+internal sealed class RewriteReadException(
+    string entryName, RewriteReadFailure kind, Exception inner, bool encrypted = false)
     : IOException("An item could not be read while rewriting the archive.", inner)
 {
     /// <summary>読めなかった項目の、書庫の中の名前。</summary>
@@ -690,4 +692,18 @@ internal sealed class RewriteReadException(string entryName, RewriteReadFailure 
 
     /// <summary>読めなかった理由の種類。</summary>
     public RewriteReadFailure Kind { get; } = kind;
+
+    /// <summary>読めなかった項目が暗号化されているか。</summary>
+    public bool Encrypted { get; } = encrypted;
+
+    /// <summary>
+    /// 書き換えを止めたあと、画面の側で覚えたパスワードを忘れるか。暗号化された項目を、入力したパスワードで読めなかったときと、
+    /// データが壊れていて読めなかったときに忘れる。
+    /// </summary>
+    /// <remarks>
+    /// 暗号化された項目が「データが壊れている」のは、開けたあとに読めなかった AES の項目 (#452)。違うパスワードが確かめの値を
+    /// 偶然通ったときも同じ理由になるので、忘れて、次の操作で入力し直せるようにする。暗号化されていない項目が壊れているときは、
+    /// パスワードとは関係ないので忘れない。対応していない方式のときも忘れない。
+    /// </remarks>
+    public bool ForgetsPassword => Kind == RewriteReadFailure.Password || (Kind == RewriteReadFailure.Damaged && Encrypted);
 }

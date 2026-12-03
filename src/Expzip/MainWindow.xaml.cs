@@ -2802,11 +2802,12 @@ public partial class MainWindow : Window
     }
 
     /// <summary>
-    /// 書き換えで、残す項目を入力したパスワードで読めずに止まったら、覚えたパスワードを忘れる (#442)。
-    /// 打ち間違えたパスワードが確かめを偶然通ったときも、次の操作で入力し直せる。
+    /// 書き換えで、残す暗号化された項目を読めずに止まったら、覚えたパスワードを忘れる (#442)。
+    /// AES の項目を開けたあとに読めず、データが壊れていると知らせるときも忘れる (#452)。
+    /// 打ち間違えたパスワードが確かめを偶然通ったときも、次の操作で入力し直せる。対応していない方式の項目では忘れない。
     /// </summary>
     private void ForgetPasswordAfterRewrite(Exception ex, string archivePath)
-        => ForgetPasswordIf(ex is RewriteReadException { Kind: RewriteReadFailure.Password }, archivePath);
+        => ForgetPasswordIf(ex is RewriteReadException { ForgetsPassword: true }, archivePath);
 
     /// <summary>取り出しに使うパスワード。要らない書庫では null。</summary>
     /// <param name="scope">この操作で読む項目 (#438)。書庫全体と書き換えでは <see langword="null"/>。</param>

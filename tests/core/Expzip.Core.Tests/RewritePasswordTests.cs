@@ -120,6 +120,7 @@ public sealed class RewritePasswordTests : IDisposable
 
         Assert.Equal("sub/b.txt", ex.EntryName);
         Assert.Equal(RewriteReadFailure.Password, ex.Kind);
+        Assert.True(ex.ForgetsPassword);
     }
 
     [Fact]
@@ -155,6 +156,7 @@ public sealed class RewritePasswordTests : IDisposable
 
         // AES は開く時点でパスワードを確かめるので、開けたあとに読めなければ壊れていると言う (#452)
         Assert.Equal(("b.txt", RewriteReadFailure.Damaged), (ex.EntryName, ex.Kind));
+        Assert.True(ex.ForgetsPassword);
     }
 
     [Theory]
@@ -176,6 +178,8 @@ public sealed class RewritePasswordTests : IDisposable
             : Refused(path, () => ZipEncryptedWriter.ChangePassword(path, null, "new", null, CancellationToken.None));
 
         Assert.Equal(("plain.txt", RewriteReadFailure.Damaged), (ex.EntryName, ex.Kind));
+        // パスワードとは関係ないので、覚えたパスワードは忘れない
+        Assert.False(ex.ForgetsPassword);
     }
 
     [Fact]
@@ -191,6 +195,7 @@ public sealed class RewritePasswordTests : IDisposable
         var ex = Refused(path, () => ZipEncryptedWriter.ChangePassword(path, null, "new", null, CancellationToken.None));
 
         Assert.Equal(("b.txt", RewriteReadFailure.Unsupported), (ex.EntryName, ex.Kind));
+        Assert.False(ex.ForgetsPassword);
     }
 
     [Fact]

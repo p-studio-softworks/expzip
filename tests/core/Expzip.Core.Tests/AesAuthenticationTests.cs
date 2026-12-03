@@ -155,6 +155,8 @@ public sealed class AesAuthenticationTests : IDisposable
         // パスワードは合っているので、パスワードではなく壊れていると言う
         Assert.Equal(("big.bin", RewriteReadFailure.Damaged), (delete.EntryName, delete.Kind));
         Assert.Equal(Strings.RewriteUnreadable(RewriteReadFailure.Damaged, "big.bin"), Strings.Reason(delete));
+        // 違うパスワードが確かめの値を偶然通ったときも同じ知らせになるので、覚えたパスワードは忘れる
+        Assert.True(delete.ForgetsPassword);
 
         var change = RewritePasswordTests.Refused(archive,
             () => ZipEncryptedWriter.ChangePassword(archive, Password, "new", null, CancellationToken.None));
