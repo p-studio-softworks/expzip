@@ -199,6 +199,7 @@ internal static class CabReader
         private readonly Dictionary<nint, CabEntry> _entries = [];
         private nint _next = 1;
         private Exception? _failure;
+        private long _stagedBytes;
 
         // 呼び戻される関数。読み取りの間、捨てられないよう持っておく
         private readonly Native.Alloc _alloc = static size => Marshal.AllocHGlobal((nint)size);
@@ -425,6 +426,12 @@ internal static class CabReader
         {
             try
             {
+                if (_entries.ContainsKey(handle))
+                {
+                    _stagedBytes += count;
+                    CancellableCopy.CheckStagedBytes(_stagedBytes);
+                }
+
                 var bytes = Buffer(count);
                 Marshal.Copy(buffer, bytes, 0, (int)count);
                 _files[handle].Write(bytes, 0, (int)count);

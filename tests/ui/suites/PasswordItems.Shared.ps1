@@ -468,16 +468,14 @@ function Test-Kind([string]$Kind) {
         if ($box) { Close-MessageBox $box 'いいえ(N)' }
     }
 
-    Section "$($Kind): つかんだあとにパスワードを尋ねても、勝手に落ちない"
-    # パスワードのウィンドウが出ている間にボタンを離すと、前はドラッグの処理に入ったまま次のクリックを待ち、
-    # クリックした所に落ちていた。マウスは別のスレッドで直接動かし、ウィンドウが出ても運び終える (UI Automation の Invoke-MouseDrag は待つ)
+    Section "$($Kind): 落としたあとにパスワードを尋ね、そのまま 1 回で渡る (#494、#446)"
     $later = New-Folder "$Kind-later"
     $explorer = Open-Explorer $app $later
     Check 'エクスプローラーが開く' ($null -ne $explorer)
     if ($explorer) {
         $explorerHandle = [IntPtr]$explorer.Current.NativeWindowHandle
         Enter-Sub $app
-        # one を覚えている。b.txt は two なので、つかんだ時点で尋ねる
+        # one を覚えている。b.txt は two なので、エクスプローラーへ落としたあとに尋ねる
         Focus-App $app
         $name = (ByName (Find-Row $app 'b.txt') 'b.txt').Current.BoundingRectangle
         $items = Find-One $explorer (Condition $script:Automation::ClassNameProperty 'UIItemsView')
@@ -486,37 +484,23 @@ function Test-Kind([string]$Kind) {
         $toY = [int]($target.Y + $target.Height / 2)
         $thread = [ExpzipPasswordItems.Mouse]::DragAsync([int]($name.X + $name.Width / 2), [int]($name.Y + $name.Height / 2), $toX, $toY)
         Check 'マウスの操作が終わる' ($thread.Join(15000))
-        $dialog = [ExpzipPasswordItems.Mouse]::FindWindow($app.Process.Id, 'パスワード')
-        Check 'つかんだ時点でパスワードを尋ねる' ($dialog -ne [IntPtr]::Zero)
-        if ($dialog -ne [IntPtr]::Zero) {
-            [ExpzipPasswordItems.Mouse]::SetForegroundWindow($dialog) | Out-Null
-            Start-Sleep -Milliseconds 300
-            [System.Windows.Forms.SendKeys]::SendWait('two{ENTER}')
-        }
-        Start-Sleep -Milliseconds 2500
+        # #446 解消: ドロップ後のパスワードダイアログを UI Automation でそのまま扱える
+        $prompt = Enter-Password $app 'two'
+        Check '落としたあとにパスワードを尋ねる' ($prompt -match 'はパスワードで保護されています。') $prompt
+        $arrived = Wait-Until -TimeoutMs 15000 { Test-Path (Join-Path $later 'b.txt') }
+        Check 'そのまま 1 回のドラッグで渡る' ([bool]$arrived)
         Check 'Expzip が応答する' ([ExpzipPasswordItems.Mouse]::Responds([IntPtr]$app.Process.MainWindowHandle))
-        # ドラッグの処理の中で待っていると、UI Automation に答えない。答えるまで少し待ち、答えなければ落とす
-        $status = try { Get-Status $app } catch { "(UI Automation に答えない: $_)" }
-        Check 'パスワードを確かめたのでドラッグを始めなかったと知らせる' ($status -eq 'パスワードを確認しました。もう一度ドラッグしてください') $status
-        # 前は、ここでクリックした所に落ちた
-        [ExpzipPasswordItems.Mouse]::ClickAt($toX, $toY)
-        Start-Sleep -Milliseconds 2500
-        Check 'クリックしても落ちない' (-not (Test-Path (Join-Path $later 'b.txt')))
-        # two を覚えたので、もう一度つかめば渡る
-        Invoke-DragOut $app $explorer 'b.txt'
-        $arrived = Wait-Until -TimeoutMs 10000 { Test-Path (Join-Path $later 'b.txt') }
-        Check 'もう一度つかむと渡る' ([bool]$arrived)
         [ExpzipUi.Native]::PostMessage($explorerHandle, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
     }
 
     Stop-Expzip $app -Force
 
-    Section "$($Kind): 全部を選んでつかむと、始めずに知らせる"
+    Section "$($Kind): 全部を選んで落とすと、渡さずに知らせる (#494、#446)"
     # 一時ファイルの置き場を使い回さないよう、別の名前の写しを開く
     $copy = Join-Path $script:Work "fresh-$Kind.zip"
     Copy-Item $archive $copy
     $app = Start-Expzip @($copy)
-    # one を覚えさせる。つかんだあとに尋ねさせないため
+    # one を覚えさせる
     Select-Row $app 'a.txt' | Out-Null
     Push (ById $app.Window 'ExtractButton')
     Complete-FileDialog $app '選択した項目の展開先を選択' (New-Folder "$Kind-fresh-a") | Out-Null
@@ -527,8 +511,7 @@ function Test-Kind([string]$Kind) {
     $explorer = Open-Explorer $app $fresh
     Check 'エクスプローラーが開く' ($null -ne $explorer)
     if ($explorer) {
-        # 全部を選んでつかむと、b.txt と inner.zip は one に合わないので、始めずに知らせる。
-        # つかんでいる途中で知らせのウィンドウが出るので、マウスは別のスレッドで直接動かす (Invoke-MouseDrag は運び終えるまで待つ)
+        # 全部を選んで落とすと、b.txt と inner.zip は one に合わないので渡さずに知らせる
         Select-Row $app 'a.txt' | Out-Null
         Send-Keys $app '^a'
         Focus-App $app
@@ -539,20 +522,12 @@ function Test-Kind([string]$Kind) {
             [int]($to.X + $to.Width / 2), [int]($to.Y + $to.Height / 2))
         Check 'マウスの操作が終わる' ($thread.Join(15000))
         Check 'one を覚えているのでパスワードのウィンドウが出ない' ([ExpzipPasswordItems.Mouse]::FindWindow($app.Process.Id, 'パスワード') -eq [IntPtr]::Zero)
-        # 知らせが出ている間は、UI Automation で Expzip を探すと答えが返らない (#427 からの動き)。Win32 で探して閉じる
-        $box = [IntPtr]::Zero
-        for ($i = 0; $i -lt 30 -and $box -eq [IntPtr]::Zero; $i++) {
-            Start-Sleep -Milliseconds 500
-            $box = [ExpzipPasswordItems.Mouse]::FindWindow($app.Process.Id, 'Expzip')
-        }
-        $text = if ($box -ne [IntPtr]::Zero) { [ExpzipPasswordItems.Mouse]::DialogText($box) } else { '' }
-        Check '始めずに知らせる' ($text -match 'ドラッグでは展開できません') $text
+        # #446 解消: ドロップ後の知らせのウィンドウを UI Automation でそのまま探して閉じられる
+        $box = Find-MessageBox $app 15000
+        $text = if ($box) { $box.Text } else { '' }
+        Check '渡さずに知らせる' ($text -match 'ドラッグでは展開できません') $text
         Check '理由が出る' ($text -match [regex]::Escape('パスワードが違います。')) $text
-        if ($box -ne [IntPtr]::Zero) {
-            # OK (IDOK) を押す
-            [ExpzipPasswordItems.Mouse]::PostMessage($box, 0x0111, [IntPtr]1, [IntPtr]::Zero) | Out-Null
-            Start-Sleep -Milliseconds 1500
-        }
+        if ($box) { Close-MessageBox $box 'OK' }
         Check 'Expzip が応答する' ([ExpzipPasswordItems.Mouse]::Responds([IntPtr]$app.Process.MainWindowHandle))
         $status = Get-Status $app
         Check 'ステータスバー' ($status -eq '展開できません') $status

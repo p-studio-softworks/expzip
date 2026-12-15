@@ -21,6 +21,7 @@ internal sealed class ExtractState(
     private readonly List<(string Name, string Reason)> _failed = [];
     private long _doneBytes;
     private readonly List<string> _skippedNames = [];
+    private readonly List<ItemKind> _skippedKinds = [];
     private readonly List<(string Name, string Reason)> _notReplaced = [];
     private readonly List<ItemKind> _notReplacedKinds = [];
     private int _extracted;
@@ -76,7 +77,7 @@ internal sealed class ExtractState(
                 }
                 else
                 {
-                    _skippedNames.Add(key);
+                    Skip(key, ItemKind.File);
                 }
 
                 Advance(size, key);
@@ -109,7 +110,7 @@ internal sealed class ExtractState(
                 }
                 else
                 {
-                    _skippedNames.Add(key);
+                    Skip(key, ItemKind.File);
                 }
             }
             finally
@@ -280,8 +281,12 @@ internal sealed class ExtractState(
         _linkFailed.Add((name, reason));
     }
 
-    /// <summary>既にあるものを置き換えずに飛ばした (#367)。リンクも飛ばしたものに数える。</summary>
-    public void Skip(string name) => _skippedNames.Add(name);
+    /// <summary>既にあるものを置き換えずに飛ばした (#367、#435)。リンクも種類と一緒に記録する。</summary>
+    public void Skip(string name, ItemKind kind = ItemKind.File)
+    {
+        _skippedNames.Add(name);
+        _skippedKinds.Add(kind);
+    }
 
     /// <summary>ディスクに作らずに返すリンク (#367)。</summary>
     public void Collect(CollectedLink link) => _collected.Add(link);
@@ -302,6 +307,7 @@ internal sealed class ExtractState(
         => new(_extracted, _skippedNames.Count, _rejected, _failed, Cancelled, _marks.Lost, _skippedNames)
         {
             CreatedFolders = _createdFolders,
+            SkippedKinds = _skippedKinds,
             NotReplaced = _notReplaced,
             NotReplacedKinds = _notReplacedKinds,
             Links = _collected,

@@ -1,4 +1,5 @@
-﻿using System.IO;
+﻿using System.Globalization;
+using System.IO;
 using Expzip.Localization;
 
 namespace Expzip.Archives;
@@ -24,6 +25,7 @@ internal sealed class TempWorkspace : IDisposable
     private const string SessionPrefix = "session-";
     private const string LockName = ".lock";
     private const string ClosedName = ".closed";
+    private const string TransferHoldSuffix = ".transfer-hold";
 
     /// <summary>
     /// 錠ファイルが無い置き場を消し残しとみなすまでの猶予。
@@ -34,6 +36,10 @@ internal sealed class TempWorkspace : IDisposable
 
     /// <summary>書庫ごとの取り出し先。同じ書庫の2度目以降は同じ場所を使う。</summary>
     private readonly Dictionary<string, string> _byArchive = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>非同期ドラッグで受け側へコピー中のサブフォルダー (#494)。</summary>
+    private readonly Lock _transferLock = new();
+    private readonly HashSet<string> _activeTransfers = new(StringComparer.OrdinalIgnoreCase);
 
     private FileStream? _lockFile;
     private int _issued;
@@ -109,8 +115,9 @@ internal sealed class TempWorkspace : IDisposable
         // 通し番号を付けるのは、書庫名だけでは別の場所にある同名の書庫を
         // 区別できないため。書庫名も残すのは、一時フォルダを覗いたときに
         // どれが何か分かるようにするため。
+        var id = Interlocked.Increment(ref _issued);
         var directory = Path.Combine(
-            Directory, $"{++_issued:00}-{Sanitize(Path.GetFileNameWithoutExtension(archivePath))}");
+            Directory, $"{id:00}-{Sanitize(Path.GetFileNameWithoutExtension(archivePath))}");
 
         System.IO.Directory.CreateDirectory(directory);
         _byArchive[archivePath] = directory;
@@ -128,18 +135,126 @@ internal sealed class TempWorkspace : IDisposable
     /// <param name="label">一時フォルダを覗いたときに、どれが何か分かるように付ける名前。</param>
     public string CreateScratchDirectory(string label)
     {
-        var directory = Path.Combine(Directory, $"{++_issued:00}-{Sanitize(label)}");
+        var directory = ReserveScratchDirectory(label);
 
         System.IO.Directory.CreateDirectory(directory);
         return directory;
     }
 
-    /// <summary>置き場をまるごと消す。</summary>
+    /// <summary>
+    /// 1 回だけ使うフォルダーのパスを予約する (#494)。この時点ではディスク上に作らない。
+    /// ドラッグの途中でやめた場合や書庫内移動で空フォルダーを作らずに済ませるため。
+    /// </summary>
+    public string ReserveScratchDirectory(string label)
+    {
+        var id = Interlocked.Increment(ref _issued);
+        return Path.Combine(Directory, $"{id:00}-{Sanitize(label)}");
+    }
+
+    /// <summary>
+    /// 指定したパスに新しい空フォルダーを原子的に作る (#494)。
+    /// 既に同じ場所にファイル・フォルダー・リンクが存在する場合は使わず <see langword="false"/> を返す。
+    /// </summary>
+    public static bool TryCreateFreshDirectory(string directory)
+    {
+        var full = Path.GetFullPath(directory);
+        if (Path.Exists(full) || File.Exists(full) || System.IO.Directory.Exists(full))
+        {
+            return false;
+        }
+
+        var parent = Path.GetDirectoryName(full);
+        if (!string.IsNullOrEmpty(parent) && !System.IO.Directory.Exists(parent))
+        {
+            System.IO.Directory.CreateDirectory(parent);
+        }
+
+        if (OperatingSystem.IsWindows())
+        {
+            if (!CreateDirectoryW(AtomicFile.LongPathIfNeeded(full), IntPtr.Zero))
+            {
+                return false;
+            }
+        }
+        else
+        {
+            System.IO.Directory.CreateDirectory(full);
+        }
+
+        try
+        {
+            var info = new DirectoryInfo(full);
+            if (info.Attributes.HasFlag(FileAttributes.ReparsePoint) || info.LinkTarget is not null)
+            {
+                return false;
+            }
+
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>非同期ドラッグのコピー進行中フォルダーとして保護対象に登録する (#494)。</summary>
+    public void BeginTransfer(string directory)
+    {
+        var full = Path.GetFullPath(directory);
+        lock (_transferLock)
+        {
+            _activeTransfers.Add(full);
+        }
+    }
+
+    /// <summary>非同期ドラッグのコピー完了・中止時に保護対象から外す (#494)。</summary>
+    public void EndTransfer(string directory)
+    {
+        var full = Path.GetFullPath(directory);
+        lock (_transferLock)
+        {
+            _activeTransfers.Remove(full);
+        }
+    }
+
+    /// <summary>置き場をまるごと消す。非同期コピー中のサブフォルダーは保留時刻マーカーで保護して残す (#494)。</summary>
     public void Dispose()
     {
         // 錠を先に手放さないと置き場を消せない
         _lockFile?.Dispose();
         _lockFile = null;
+
+        string[] held;
+        lock (_transferLock)
+        {
+            held = [.. _activeTransfers];
+        }
+
+        if (held.Length > 0)
+        {
+            var heldSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var holdTicks = DateTime.UtcNow.Ticks.ToString(CultureInfo.InvariantCulture);
+
+            foreach (var dir in held)
+            {
+                var full = Path.GetFullPath(dir);
+                if (!IsReparsePointPath(full) && System.IO.Directory.Exists(full)
+                    && string.Equals(Path.GetDirectoryName(full), Path.GetFullPath(Directory), StringComparison.OrdinalIgnoreCase))
+                {
+                    var markerPath = TransferHoldPathFor(Directory, Path.GetFileName(full));
+                    WriteTransferHold(markerPath, holdTicks);
+                    heldSet.Add(full);
+                    heldSet.Add(Path.GetFullPath(markerPath));
+                }
+            }
+
+            if (heldSet.Count > 0)
+            {
+                // 転送中でない項目だけ先に片付け、親セッションには .closed を付けずに残す
+                DeleteNonHeldEntries(Directory, heldSet);
+                return;
+            }
+        }
 
         if (TryDeleteTree(Directory))
         {
@@ -148,6 +263,59 @@ internal sealed class TempWorkspace : IDisposable
 
         // 開いたままのアプリに掴まれていて消しきれなかった
         MarkClosed(Directory);
+    }
+
+    /// <summary>
+    /// 転送保護マーカーをサブフォルダー内部ではなく親セッション直下 (<c>&lt;folder&gt;.transfer-hold</c>) に置く (#494)。
+    /// 書庫のルート直下に同名のファイルやフォルダーが入っていても衝突しない。
+    /// </summary>
+    private static string TransferHoldPathFor(string sessionDirectory, string subFolderName)
+        => Path.Combine(sessionDirectory, subFolderName + TransferHoldSuffix);
+
+    private static void WriteTransferHold(string markerPath, string ticks)
+    {
+        try
+        {
+            File.WriteAllText(markerPath, ticks);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException
+                                   or DirectoryNotFoundException)
+        {
+        }
+    }
+
+    private static void DeleteNonHeldEntries(string sessionDirectory, HashSet<string> heldSet)
+    {
+        try
+        {
+            if (IsReparsePointPath(sessionDirectory) || !System.IO.Directory.Exists(sessionDirectory))
+            {
+                return;
+            }
+
+            var options = new EnumerationOptions { AttributesToSkip = 0, IgnoreInaccessible = false };
+            foreach (var entry in new DirectoryInfo(sessionDirectory).EnumerateFileSystemInfos("*", options))
+            {
+                var full = Path.GetFullPath(entry.FullName);
+                if (heldSet.Contains(full))
+                {
+                    continue;
+                }
+
+                if (entry is DirectoryInfo)
+                {
+                    TryDeleteTree(full);
+                }
+                else
+                {
+                    TryDeleteFile(full);
+                }
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException
+                                   or DirectoryNotFoundException)
+        {
+        }
     }
 
     /// <summary>
@@ -172,6 +340,10 @@ internal sealed class TempWorkspace : IDisposable
     /// <param name="exclude">いま使っている置き場。消さずに残す。</param>
     /// <returns>消せた置き場の数。</returns>
     public static int CleanUpAbandoned(string? exclude)
+        => CleanUpAbandoned(exclude, DateTime.UtcNow);
+
+    /// <summary>現在時刻を指定できる版 (猶予時間の単体テスト用、#494)。</summary>
+    internal static int CleanUpAbandoned(string? exclude, DateTime utcNow)
     {
         string[] candidates;
         try
@@ -193,7 +365,32 @@ internal sealed class TempWorkspace : IDisposable
                 continue;
             }
 
-            if (!IsAbandoned(directory))
+            if (IsReparsePointPath(directory))
+            {
+                if (TryDeleteTree(directory))
+                {
+                    removed++;
+                }
+
+                continue;
+            }
+
+            if (IsLockedByAnotherProcess(directory))
+            {
+                continue;
+            }
+
+            if (HasAnyTransferHold(directory))
+            {
+                if (CleanUpSessionWithTransferHolds(directory, utcNow))
+                {
+                    removed++;
+                }
+
+                continue;
+            }
+
+            if (!IsAbandoned(directory, utcNow))
             {
                 continue;
             }
@@ -213,8 +410,200 @@ internal sealed class TempWorkspace : IDisposable
         return removed;
     }
 
+    private static bool IsLockedByAnotherProcess(string directory)
+    {
+        var lockPath = Path.Combine(directory, LockName);
+        if (!File.Exists(lockPath))
+        {
+            return false;
+        }
+
+        try
+        {
+            using var probe = new FileStream(
+                lockPath, FileMode.Open, FileAccess.Read, FileShare.None);
+            return false;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return true;
+        }
+    }
+
+    private static bool HasAnyTransferHold(string sessionDirectory)
+    {
+        try
+        {
+            var options = new EnumerationOptions { AttributesToSkip = 0, IgnoreInaccessible = false };
+            foreach (var entry in new DirectoryInfo(sessionDirectory).EnumerateFiles("*" + TransferHoldSuffix, options))
+            {
+                if (!entry.Attributes.HasFlag(FileAttributes.ReparsePoint) && entry.LinkTarget is null)
+                {
+                    return true;
+                }
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException
+                                   or DirectoryNotFoundException)
+        {
+        }
+
+        return false;
+    }
+
+    private static bool CleanUpSessionWithTransferHolds(string sessionDirectory, DateTime utcNow)
+    {
+        var sessionAbandoned = IsAbandoned(sessionDirectory, utcNow);
+        var anyRemaining = false;
+
+        try
+        {
+            var options = new EnumerationOptions { AttributesToSkip = 0, IgnoreInaccessible = false };
+            var entries = new DirectoryInfo(sessionDirectory).EnumerateFileSystemInfos("*", options).ToList();
+
+            // 親セッション直下の <subFolder>.transfer-hold を集める（書庫内展開先とは別階層）
+            var holds = new Dictionary<string, FileInfo>(StringComparer.OrdinalIgnoreCase);
+            foreach (var entry in entries)
+            {
+                if (entry is FileInfo file
+                    && file.Name.EndsWith(TransferHoldSuffix, StringComparison.OrdinalIgnoreCase)
+                    && file.Name.Length > TransferHoldSuffix.Length
+                    && !file.Attributes.HasFlag(FileAttributes.ReparsePoint)
+                    && file.LinkTarget is null)
+                {
+                    var folderName = file.Name[..^TransferHoldSuffix.Length];
+                    holds[folderName] = file;
+                }
+            }
+
+            var handledMarkers = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            foreach (var entry in entries)
+            {
+                if (string.Equals(entry.Name, ClosedName, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                if (entry is DirectoryInfo sub)
+                {
+                    if (sub.Attributes.HasFlag(FileAttributes.ReparsePoint) || sub.LinkTarget is not null)
+                    {
+                        if (!TryDeleteTree(sub.FullName))
+                        {
+                            anyRemaining = true;
+                        }
+
+                        continue;
+                    }
+
+                    if (holds.TryGetValue(sub.Name, out var marker))
+                    {
+                        handledMarkers.Add(marker.FullName);
+                        var holdTime = ReadTransferHoldUtc(marker.FullName);
+                        if (holdTime is not null && utcNow - holdTime.Value > GraceBeforeAbandoned)
+                        {
+                            if (TryDeleteTree(sub.FullName))
+                            {
+                                TryDeleteFile(marker.FullName);
+                            }
+                            else
+                            {
+                                anyRemaining = true;
+                            }
+                        }
+                        else
+                        {
+                            anyRemaining = true;
+                        }
+                    }
+                    else if (sessionAbandoned)
+                    {
+                        if (!TryDeleteTree(sub.FullName))
+                        {
+                            anyRemaining = true;
+                        }
+                    }
+                    else
+                    {
+                        anyRemaining = true;
+                    }
+                }
+                else if (entry is FileInfo file
+                         && file.Name.EndsWith(TransferHoldSuffix, StringComparison.OrdinalIgnoreCase))
+                {
+                    // サブフォルダーに対応するマーカーはフォルダー側で処理。孤立したマーカーは期限切れ後に削除
+                    continue;
+                }
+                else if (sessionAbandoned)
+                {
+                    if (!TryDeleteFile(entry.FullName))
+                    {
+                        anyRemaining = true;
+                    }
+                }
+                else
+                {
+                    anyRemaining = true;
+                }
+            }
+
+            foreach (var marker in holds.Values)
+            {
+                if (handledMarkers.Contains(marker.FullName))
+                {
+                    continue;
+                }
+
+                var holdTime = ReadTransferHoldUtc(marker.FullName);
+                if (holdTime is not null && utcNow - holdTime.Value > GraceBeforeAbandoned)
+                {
+                    if (!TryDeleteFile(marker.FullName))
+                    {
+                        anyRemaining = true;
+                    }
+                }
+                else
+                {
+                    anyRemaining = true;
+                }
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException
+                                   or DirectoryNotFoundException)
+        {
+            return false;
+        }
+
+        if (anyRemaining)
+        {
+            return false;
+        }
+
+        return TryDeleteTree(sessionDirectory);
+    }
+
+    private static DateTime? ReadTransferHoldUtc(string holdFile)
+    {
+        try
+        {
+            var text = File.ReadAllText(holdFile).Trim();
+            if (long.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out var ticks)
+                && ticks >= DateTime.MinValue.Ticks && ticks <= DateTime.MaxValue.Ticks)
+            {
+                return new DateTime(ticks, DateTimeKind.Utc);
+            }
+
+            return File.GetLastWriteTimeUtc(holdFile);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
     /// <summary>まだ動いているインスタンスのものでないと判断できるか。</summary>
-    private static bool IsAbandoned(string directory)
+    private static bool IsAbandoned(string directory, DateTime utcNow)
     {
         var lockPath = Path.Combine(directory, LockName);
 
@@ -245,7 +634,7 @@ internal sealed class TempWorkspace : IDisposable
         // 作られたばかりなら、錠をかける前かもしれないので手を出さない
         try
         {
-            return DateTime.UtcNow - System.IO.Directory.GetCreationTimeUtc(directory)
+            return utcNow - System.IO.Directory.GetCreationTimeUtc(directory)
                    > GraceBeforeAbandoned;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -294,13 +683,31 @@ internal sealed class TempWorkspace : IDisposable
     /// </remarks>
     public static bool TryDeleteTree(string directory)
     {
-        if (!System.IO.Directory.Exists(directory))
+        if (!Path.Exists(directory) && !System.IO.Directory.Exists(directory) && !File.Exists(directory))
         {
             return true;
         }
 
         try
         {
+            // 引数フォルダー自身がジャンクションやシンボリックリンクなら中身をたどらずリンクだけ消す (#494)
+            var rootInfo = new DirectoryInfo(directory);
+            if (rootInfo.Attributes.HasFlag(FileAttributes.ReparsePoint) || rootInfo.LinkTarget is not null)
+            {
+                if (rootInfo.Attributes.HasFlag(FileAttributes.Directory))
+                {
+                    System.IO.Directory.Delete(directory, recursive: false);
+                    return true;
+                }
+
+                return TryDeleteFile(directory);
+            }
+
+            if (!System.IO.Directory.Exists(directory))
+            {
+                return true;
+            }
+
             DeleteInside(directory);
             System.IO.Directory.Delete(directory, recursive: false);
             return true;
@@ -309,6 +716,29 @@ internal sealed class TempWorkspace : IDisposable
         {
             // 開いたままのアプリに掴まれているファイルは消せない。
             // 消せた分はそのまま消えており、残りは次回起動時に片付ける。
+            return false;
+        }
+    }
+
+    private static bool IsReparsePointPath(string path)
+    {
+        try
+        {
+            if (!Path.Exists(path) && !System.IO.Directory.Exists(path) && !File.Exists(path))
+            {
+                return false;
+            }
+
+            var attrs = File.GetAttributes(path);
+            if (attrs.HasFlag(FileAttributes.ReparsePoint))
+            {
+                return true;
+            }
+
+            return new DirectoryInfo(path).LinkTarget is not null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
             return false;
         }
     }
@@ -451,6 +881,11 @@ internal sealed class TempWorkspace : IDisposable
     private const uint DispositionDelete = 0x1;
     private const uint DispositionPosixSemantics = 0x2;
     private const uint DispositionIgnoreReadOnly = 0x10;
+
+    [System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode, SetLastError = true)]
+    [System.Runtime.InteropServices.DefaultDllImportSearchPaths(System.Runtime.InteropServices.DllImportSearchPath.System32)]
+    [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
+    private static extern bool CreateDirectoryW(string name, IntPtr security);
 
     [System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode, SetLastError = true)]
     [System.Runtime.InteropServices.DefaultDllImportSearchPaths(System.Runtime.InteropServices.DllImportSearchPath.System32)]

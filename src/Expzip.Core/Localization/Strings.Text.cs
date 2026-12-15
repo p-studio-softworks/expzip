@@ -2200,20 +2200,12 @@ internal static partial class Strings
         "展開できるファイルがありません", "There are no files to extract");
 
     /// <summary>
-    /// ドラッグでパスワードを尋ねた (#438)。ウィンドウを閉じるときにマウスのボタンを離しているので、ドラッグを始めない。
+    /// 非対応受け側へのドラッグで、ドロップ後にパスワードを尋ねて確認したあとの案内 (#438、#494)。
     /// パスワードは覚えているので、もう一度ドラッグすれば尋ねずに渡る。
     /// </summary>
     public static string DragPasswordConfirmed => Pick(
         "パスワードを確認しました。もう一度ドラッグしてください",
         "The password was confirmed. Drag the items again");
-
-    /// <summary>
-    /// ドラッグで、取り出している間にマウスのボタンが離された、または離して押し直された (#438)。ドラッグを始めない。
-    /// リンクを含まない選択では、取り出したものは書庫ごとのフォルダーに残るので、もう一度ドラッグすれば速い。
-    /// </summary>
-    public static string DragButtonReleased => Pick(
-        "展開中にマウスのボタンが離されました。もう一度ドラッグしてください",
-        "The mouse button was released during extraction. Drag the items again");
 
     public static string DragCancelled => Pick(
         "展開を中止しました", "Extracting was called off");
@@ -2236,12 +2228,12 @@ internal static partial class Strings
         $"Some items cannot be extracted, so the selected items cannot be extracted by dragging.{Environment.NewLine}{Environment.NewLine}{details}"
         + $"{Environment.NewLine}{Environment.NewLine}With Extract on the toolbar, you can extract the other items and see in the result which items could not be extracted.");
 
-    /// <summary>同じ名前になる項目 (同じ名前のファイルとフォルダーなど) があり、ドラッグを始めなかった (#427)。</summary>
+    /// <summary>同じ名前になる項目 (同じ名前のファイルとフォルダー、大文字と小文字だけ違うファイルなど) があり、ドラッグ展開を止めた (#427、#435、#494)。</summary>
     public static string DragSameTarget(string preview, string more) => Pick(
         $"ほかの項目と同じ名前になる項目があるため、選んだ項目をドラッグでは展開できません。次の項目が入りません。{Environment.NewLine}{preview}{more}"
-        + $"{Environment.NewLine}{Environment.NewLine}ツールバーの「展開」を使用してください。入らない項目は、展開の結果に「上書きできなかった項目」として出ます。",
+        + $"{Environment.NewLine}{Environment.NewLine}ツールバーの「展開」を使用してください。",
         $"Some items have the same name as another item, so the selected items cannot be extracted by dragging. The following items would be left out.{Environment.NewLine}{preview}{more}"
-        + $"{Environment.NewLine}{Environment.NewLine}Use Extract on the toolbar instead. The items left out are shown in the result as items that could not be overwritten.");
+        + $"{Environment.NewLine}{Environment.NewLine}Use Extract on the toolbar instead.");
 
     public static string DragExtracted(int count) => Pick(
         $"{count:N0} 個の項目を展開しました",
@@ -2252,14 +2244,14 @@ internal static partial class Strings
 
     public static string DragTooLarge(
         int fileLimit, long megabyteLimit, int count, long megabytes) => Pick(
-        $"ドラッグで展開できるのは {fileLimit:N0} 個 / {megabyteLimit:N0} MB までです。"
+        $"このドロップ先へドラッグで展開できるのは {fileLimit:N0} 個 / {megabyteLimit:N0} MB までです。"
         + $"{Environment.NewLine}選択されているのは {count:N0} 個 / {megabytes:N0} MB です。"
         + $"{Environment.NewLine}{Environment.NewLine}"
-        + "ツールバーの「展開」を使用してください。",
-        $"Dragging can extract up to {fileLimit:N0} items / {megabyteLimit:N0}MB."
+        + "エクスプローラーへドラッグするか、ツールバーの「展開」を使用してください。",
+        $"Dragging to this drop target can extract up to {fileLimit:N0} items / {megabyteLimit:N0}MB."
         + $"{Environment.NewLine}You have selected {count:N0} items / {megabytes:N0}MB."
         + $"{Environment.NewLine}{Environment.NewLine}"
-        + "Use Extract on the toolbar instead.");
+        + "Drag to File Explorer or use Extract on the toolbar instead.");
 
     // ------------------------------------------------------------------ 書庫内の移動 (#43)
 

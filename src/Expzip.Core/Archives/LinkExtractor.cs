@@ -291,7 +291,7 @@ internal static class LinkExtractor
 
             if (decision.Action is ExtractAction.Skip)
             {
-                state.Skip(link.Name);
+                state.Skip(link.Name, ItemKind.Link);
                 return null;
             }
         }
@@ -383,7 +383,7 @@ internal static class LinkExtractor
                 state.NotReplaceLink(link.Name, Strings.ExtractBlocked(decision.Block!.Value));
                 return null;
             case ExtractAction.Skip:
-                state.Skip(link.Name);
+                state.Skip(link.Name, ItemKind.Link);
                 return null;
         }
 
@@ -417,7 +417,7 @@ internal static class LinkExtractor
             CancellableCopy.Copy(input, file.Stream, cancellationToken);
             if (!file.Commit(File.GetLastWriteTime(source)))
             {
-                state.Skip(link.Name);
+                state.Skip(link.Name, ItemKind.Link);
                 return null;
             }
         }

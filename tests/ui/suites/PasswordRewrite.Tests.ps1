@@ -82,22 +82,20 @@ foreach ($kind in 'aes', 'zipcrypto') {
     Check '書庫は元のまま' (Test-SameBytes $before $archive)
     Check '一覧に a.txt が残る' ((Get-RowNames $app) -contains 'a.txt') ((Get-RowNames $app) -join ', ')
 
-    Section "$($kind): b.txt を書庫の中で移す"
+    Section "$($kind): b.txt を書庫の中で移す (#494、#446)"
     Enter-Sub $app
-    # 1 回目は、つかんだ時点で b.txt に合うパスワードを尋ね、ドラッグを始めない (#438)。削除で one を忘れたので尋ねる
+    # 書庫内の移動は一時展開せず 1 回で渡り、ドロップ完了後に書庫全体でパスワードを尋ねる。
+    # #446 解消により、パスワード入力も失敗の知らせも UI Automation でそのまま扱える
     Check 'マウスの操作が終わる' (Move-RowToTreeDirect $app 'b.txt' "rewrite-$kind.zip")
-    Check 'つかんだ時点で尋ねる' (Enter-PasswordDirect $app 'two')
-    Start-Sleep -Milliseconds 2500
-    $status = try { Get-Status $app } catch { "(UI Automation に答えない: $_)" }
-    Check 'もう一度ドラッグするよう知らせる' ($status -eq 'パスワードを確認しました。もう一度ドラッグしてください') $status
-
-    # 2 回目は渡る。落としたあとの書き換えは書庫全体で確かめるので、two は合わずにもう一度尋ねる
-    Check 'もう一度運ぶ' (Move-RowToTreeDirect $app 'b.txt' "rewrite-$kind.zip")
-    Check '落としたあとに尋ねる' (Enter-PasswordDirect $app 'one')
-    $text = Close-NoticeDirect $app
+    $prompt = Enter-Password $app 'one'
+    Check '落としたあとにパスワードを尋ねる' ($prompt -match 'はパスワードで保護されています。') $prompt
+    $box = Find-MessageBox $app 30000
+    $text = if ($box) { $box.Text } else { '' }
     Check '移動できないと知らせる' ($text -and $text.StartsWith('移動できませんでした。書庫の変更はありません。')) $text
     Check '理由は読めなかった項目と書き換えられないこと' ($text -match [regex]::Escape($reason)) $text
     Check '英語の文を出さない' ($text -notmatch 'Invalid|Exception|予期しない') $text
+    if ($box) { Close-MessageBox $box 'OK' }
+    Wait-Idle $app
     Check 'Expzip が応答する' ([ExpzipPasswordItems.Mouse]::Responds([IntPtr]$app.Process.MainWindowHandle))
     Check '書庫は元のまま' (Test-SameBytes $before $archive)
 

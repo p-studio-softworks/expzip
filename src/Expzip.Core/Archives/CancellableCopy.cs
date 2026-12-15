@@ -10,6 +10,26 @@ internal static class CancellableCopy
     /// <summary><see cref="Stream.CopyTo(Stream)"/> のデフォルトと同じ大きさ。</summary>
     private const int BufferSize = 81920;
 
+    /// <summary>同期ドラッグ展開などで実展開バイト数に上限を設けるためのスコープ (#494)。</summary>
+    private static readonly AsyncLocal<ExtractByteBudget?> CurrentBudget = new();
+
+    /// <summary>
+    /// この実行フロー内での総書き出しバイト数に上限を設定する (#494)。
+    /// 書庫ヘッダーの展開後サイズが偽装されていても、実展開量が上限を超えた時点で即打ち切る。
+    /// </summary>
+    public static ExtractByteBudget LimitOutput(long maxBytes)
+    {
+        var previous = CurrentBudget.Value;
+        var budget = new ExtractByteBudget(maxBytes, () => CurrentBudget.Value = previous);
+        CurrentBudget.Value = budget;
+        return budget;
+    }
+
+    private static void ConsumeBudget(int bytes) => CurrentBudget.Value?.Consume(bytes);
+
+    /// <summary>CAB / MSI など一時受け皿へ先に書き出す形式で、受け皿の累計書き出し量が上限を超えたら即打ち切る (#494)。</summary>
+    internal static void CheckStagedBytes(long stagedBytes) => CurrentBudget.Value?.CheckStaged(stagedBytes);
+
     /// <summary>
     /// 中断要求を確認しながらコピーする。
     /// </summary>
@@ -27,6 +47,7 @@ internal static class CancellableCopy
             while ((read = source.Read(buffer, 0, buffer.Length)) > 0)
             {
                 cancellationToken.ThrowIfCancellationRequested();
+                ConsumeBudget(read);
                 destination.Write(buffer, 0, read);
             }
         }
@@ -84,6 +105,7 @@ internal static class CancellableCopy
             while ((read = ReadContent(source, buffer)) > 0)
             {
                 cancellationToken.ThrowIfCancellationRequested();
+                ConsumeBudget(read);
                 crc.Update(new ArraySegment<byte>(buffer, 0, read));
                 destination.Write(buffer, 0, read);
                 written += read;
@@ -235,3 +257,47 @@ internal sealed class CrcCheckedStream(Stream inner, long expectedCrc) : Stream
 /// </remarks>
 internal sealed class DamagedDataException(Exception inner)
     : IOException("The archive data is damaged.", inner);
+
+/// <summary>
+/// 書き出しバイト数の累計上限を見張る (#494)。並列展開からも安全に数え、上限を超えたら中断を投げる。
+/// </summary>
+internal sealed class ExtractByteBudget(long limit, Action restore) : IDisposable
+{
+    private long _written;
+    private int _exceeded;
+    private int _disposed;
+
+    /// <summary>実書き出し量が上限を超えて打ち切ったか。</summary>
+    public bool Exceeded => Volatile.Read(ref _exceeded) != 0;
+
+    internal void Consume(int bytes)
+    {
+        if (bytes <= 0)
+        {
+            return;
+        }
+
+        if (Interlocked.Add(ref _written, bytes) > limit)
+        {
+            Interlocked.Exchange(ref _exceeded, 1);
+            throw new OperationCanceledException();
+        }
+    }
+
+    internal void CheckStaged(long stagedBytes)
+    {
+        if (stagedBytes > limit)
+        {
+            Interlocked.Exchange(ref _exceeded, 1);
+            throw new OperationCanceledException();
+        }
+    }
+
+    public void Dispose()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) == 0)
+        {
+            restore();
+        }
+    }
+}

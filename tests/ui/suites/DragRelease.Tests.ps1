@@ -1,6 +1,6 @@
-﻿# ドラッグで、展開している間にマウスのボタンを離すと、ドラッグを始めずに知らせる (#438)
-# 取り出しに数秒かかる書庫 (中身がゼロの 450 MB のファイル。大きさの確認が出る 512 MB より小さい) を作り、
-# 押してドラッグが始まるだけ動かし、すぐ離す。取り出しは画面のスレッドで行うので、離した知らせは取り出しのあとで届く
+﻿# ドラッグで、大きな書庫をつかんで動かしてすぐ離しても画面が固まらず中止され、あとでクリックしても落ちない (#438、#494)
+# 非同期ドラッグ方式ではドラッグ開始時に事前展開しないため、450 MB の書庫でも即座に始まり、
+# どこにも落とさず離せばそのまま「展開を中止しました」になる。
 . "$PSScriptRoot\..\Common.ps1"
 Start-Suite 'DragRelease'
 Set-Settings
@@ -22,7 +22,7 @@ $app = Start-Expzip @($big)
 $folder = New-Folder 'release-okiba'
 $explorer = Open-Explorer $app $folder
 
-Section '展開している間にボタンを離す'
+Section '大きな書庫をドラッグしてすぐ離す'
 Check 'エクスプローラーが開く' ($null -ne $explorer)
 if ($explorer) {
     Focus-App $app
@@ -30,14 +30,14 @@ if ($explorer) {
     [ExpzipPasswordItems.Mouse]::PressMoveRelease([int]($name.X + $name.Width / 2), [int]($name.Y + $name.Height / 2), 40, 100)
     $responds = $false
     for ($i = 0; $i -lt 30 -and -not $responds; $i++) {
-        Start-Sleep -Milliseconds 1000
+        Start-Sleep -Milliseconds 500
         $responds = [ExpzipPasswordItems.Mouse]::Responds([IntPtr]$app.Process.MainWindowHandle)
     }
     Check 'Expzip が応答する' $responds
-    $status = Wait-Until -TimeoutMs 30000 { $text = Get-Status $app; if ($text -notmatch '展開しています') { $text } }
-    Check 'ドラッグを始めなかったと知らせる' ($status -eq '展開中にマウスのボタンが離されました。もう一度ドラッグしてください') $status
+    $status = Wait-Until -TimeoutMs 15000 { $text = Get-Status $app; if ($text -eq '展開を中止しました') { $text } }
+    Check 'ドロップせずに離すと中止と知らせる' ($status -eq '展開を中止しました') (Get-Status $app)
 
-    # 前は、ここでクリックした所に落ちた
+    # クリックしても勝手に落ちない
     $items = Find-One $explorer (Condition $script:Automation::ClassNameProperty 'UIItemsView')
     $to = if ($items) { $items.Current.BoundingRectangle } else { $explorer.Current.BoundingRectangle }
     [ExpzipPasswordItems.Mouse]::ClickAt([int]($to.X + $to.Width / 2), [int]($to.Y + $to.Height / 2))

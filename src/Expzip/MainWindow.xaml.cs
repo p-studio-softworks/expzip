@@ -92,8 +92,24 @@ public partial class MainWindow : Window
     /// <summary>実行中の処理の中断要求。処理中でなければ null (#37)。</summary>
     private CancellationTokenSource? _cancellation;
 
+    /// <summary>非同期ドラッグで受け側が StartOperation を呼んだ後、展開開始・終了までのガード (#494)。</summary>
+    private DragSession? _pendingAsyncSession;
+
+    /// <summary>非同期・同期ドラッグの展開・パスワード確認を実行中か (#494)。閉じる操作を保留する判定に使う。</summary>
+    private volatile bool _materializingDrag;
+
+    /// <summary>書庫内移動のドロップ直後から完了までのガード (#446、#494)。</summary>
+    private bool _pendingInternalMove;
+
+    /// <summary>何らかの作業が進行中で、タブ切り替えや編集などを止めるべきか (#494)。</summary>
+    private bool IsBusy => _cancellation is not null || Volatile.Read(ref _pendingAsyncSession) is not null || _pendingInternalMove;
+
     /// <summary>処理中にウィンドウを閉じられた。処理が終わり次第閉じる (#37)。</summary>
     private bool _closeWhenIdle;
+
+    /// <summary>ウィンドウの終了手続きに入ったか・閉じたか (#494)。BG スレッドからの UI 呼び出し抑止に使う。</summary>
+    private volatile bool _windowClosing;
+    private volatile bool _windowClosed;
 
     /// <summary>exe と同じフォルダに保存する設定 (#2)。</summary>
     private readonly AppSettings _settings;
@@ -177,8 +193,13 @@ public partial class MainWindow : Window
     /// <summary>自分が始めたドラッグの最中。自分の一覧に落とし直されるのを防ぐ。</summary>
     private bool _draggingOut;
 
-    /// <summary>持ち出したドラッグが、外ではなく書庫の中に落とされたか (#43、#157)。</summary>
-    private bool _droppedInside;
+    /// <summary>進行中のドラッグ 1 回ごとの状態 (#43、#157、#494)。遅延通知が別ドラッグと混ざらないように分ける。</summary>
+    private sealed class DragSession
+    {
+        public bool DroppedInside;
+    }
+
+    private DragSession? _activeDragSession;
 
     /// <summary>ツリーで押されたフォルダ。動かされたらドラッグアウトを始める (#17)。</summary>
     private ArchiveFolder? _treeDragFolder;
@@ -317,7 +338,7 @@ public partial class MainWindow : Window
     private async Task<string?> CreateArchiveAsync(string? fileName = null, string? initialDirectory = null)
     {
         // 何かの処理中は受け付けない。ツールバーと違って + は止められないため
-        if (_cancellation is not null)
+        if (IsBusy)
         {
             return null;
         }
@@ -436,7 +457,7 @@ public partial class MainWindow : Window
     {
         // 他の処理の最中は受け付けない。ツールバーは SetBusy で止めているが、
         // 最近使った書庫のメニューやコマンドライン起動など別の入口もある。
-        if (_cancellation is not null)
+        if (IsBusy)
         {
             return false;
         }
@@ -633,7 +654,7 @@ public partial class MainWindow : Window
                 Header = $"_{index % 10} {label}",
                 ToolTip = path,
                 Tag = path,
-                IsEnabled = _cancellation is null,
+                IsEnabled = !IsBusy,
             };
 
             item.Click += RecentItem_Click;
@@ -733,7 +754,7 @@ public partial class MainWindow : Window
         // 「開く」は1件だけを対象にする。複数選んだまま開くと、
         // 選んだ数だけアプリが立ち上がって収拾がつかない (#12)
         OpenMenuItem.IsEnabled = Contents is not null
-                                 && _cancellation is null
+                                 && !IsBusy
                                  && EntryList.SelectedItems.Count == 1
                                  && editable.Count == 1;
 
@@ -746,18 +767,18 @@ public partial class MainWindow : Window
         // 新しい書庫は、ファイルでもフォルダーでも、いくつ選んでも作れる (#207)。
         // 取り出すだけなので、読み取りのみの形式でも使える
         NewArchiveFromSelectionMenuItem.IsEnabled = Contents is not null
-                                                    && _cancellation is null
+                                                    && !IsBusy
                                                     && editable.Count > 0;
 
         // ハッシュ値も取り出すだけなので、どの形式でも使える (#259)。
         // 書庫ファイルそのものの値も出すので、何も選んでいなくても使える (#283)
-        HashMenuItem.IsEnabled = Contents is not null && _cancellation is null;
+        HashMenuItem.IsEnabled = Contents is not null && !IsBusy;
         ArchiveHashMenuItem.IsEnabled = HashMenuItem.IsEnabled;
 
         // コメントを持つのは ZIP だけ (#258)。書き換えられない書庫でも見ることはできる
         // 空のコメントを見るだけの窓は開いても仕方がないので、書き換えられない書庫では押せなくする
         CommentMenuItem.IsEnabled = Contents is { Comment: { } comment }
-                                    && _cancellation is null
+                                    && !IsBusy
                                     && (comment.Length > 0 || ContentsEditable);
 
         // 名前の変更も1件ずつ (#15)
@@ -772,18 +793,18 @@ public partial class MainWindow : Window
         InvertSelectionMenuItem.IsEnabled = hasRows;
 
         // 読み直しは選んでいるかどうかに関わらず使える (#64)
-        RefreshMenuItem.IsEnabled = Contents is not null && _cancellation is null;
+        RefreshMenuItem.IsEnabled = Contents is not null && !IsBusy;
 
         // 元に戻すも選択と関係ない (#260)。何を戻すかを名前に添える
         var undoable = Contents is { } current ? _undoHistory.Peek(current.FilePath) : null;
         UndoMenuItem.Header = Strings.MenuUndo(undoable);
-        UndoMenuItem.IsEnabled = undoable is not null && _cancellation is null && Contents is { Names.IsDefault: true };
+        UndoMenuItem.IsEnabled = undoable is not null && !IsBusy && Contents is { Names.IsDefault: true };
 
         // 表示の形と並べ替え (#216)。中身は開くたびに作り、いまの選び方に印を付ける
         FillViewItems(ViewMenuItem.Items);
         BuildSortMenu();
         ViewMenuItem.IsEnabled = Contents is not null;
-        SortMenuItem.IsEnabled = Contents is not null && _cancellation is null;
+        SortMenuItem.IsEnabled = Contents is not null && !IsBusy;
     }
 
     private async void NewFolderMenuItem_Click(object sender, RoutedEventArgs e)
@@ -850,7 +871,7 @@ public partial class MainWindow : Window
     {
         // 押せる条件は一覧のメニューと同じ (#282)。いちばん上の節は書庫そのものなので、
         // フォルダーを対象にする項目 (新しい書庫、名前の変更、削除) は押せない
-        var idle = Contents is not null && _cancellation is null;
+        var idle = Contents is not null && !IsBusy;
         var folder = TreeFolderRows().Count == 1;
 
         TreeNewArchiveMenuItem.IsEnabled = idle && folder;
@@ -860,14 +881,14 @@ public partial class MainWindow : Window
         // ハッシュ値はいちばん上でも出せる。書庫ファイルの値だけになる (#283)
         TreeHashMenuItem.IsEnabled = idle;
         TreeCommentMenuItem.IsEnabled = Contents is { Comment: { } comment }
-                                        && _cancellation is null
+                                        && !IsBusy
                                         && (comment.Length > 0 || ContentsEditable);
         TreeNewFolderMenuItem.IsEnabled = CanEdit;
         TreeRefreshMenuItem.IsEnabled = idle;
 
         var undoable = Contents is { } current ? _undoHistory.Peek(current.FilePath) : null;
         TreeUndoMenuItem.Header = Strings.MenuUndo(undoable);
-        TreeUndoMenuItem.IsEnabled = undoable is not null && _cancellation is null;
+        TreeUndoMenuItem.IsEnabled = undoable is not null && !IsBusy;
     }
 
     /// <summary>
@@ -919,7 +940,7 @@ public partial class MainWindow : Window
     /// <summary>ツリーの節の上で名前を書き換え始める (#282)。確定の仕方は一覧と同じ。</summary>
     private void RenameTreeFolder()
     {
-        if (!CanEdit || _cancellation is not null || TreeFolderRows() is not [var row]
+        if (!CanEdit || IsBusy || TreeFolderRows() is not [var row]
             || FindTreeViewItem(FolderTree, row.Folder!) is not { } container
             || FindDescendant<TextBox>(container, box => ReferenceEquals(FindAncestor<TreeViewItem>(box), container))
                 is not { } box)
@@ -1218,7 +1239,7 @@ public partial class MainWindow : Window
         row.IsEditing = false;
         _editingRow = null;
 
-        if (Contents is null || CurrentFolder is null || _cancellation is not null)
+        if (Contents is null || CurrentFolder is null || IsBusy)
         {
             return;
         }
@@ -1773,7 +1794,11 @@ public partial class MainWindow : Window
             && Keyboard.Modifiers == (ModifierKeys.Control | ModifierKeys.Shift))
         {
             e.Handled = true;
-            SetView(Views[e.Key - Key.D1]);
+            if (!IsBusy)
+            {
+                SetView(Views[e.Key - Key.D1]);
+            }
+
             return;
         }
 
@@ -1784,6 +1809,10 @@ public partial class MainWindow : Window
             && Tab is { } moving)
         {
             e.Handled = true;
+            if (IsBusy)
+            {
+                return;
+            }
 
             var index = _tabs.IndexOf(moving) + (e.Key == Key.PageUp ? -1 : 1);
             if (index >= 0 && index < _tabs.Count)
@@ -2126,7 +2155,7 @@ public partial class MainWindow : Window
         StatusMessage.Text = DescribeArchive(contents, tab.Audit);
 
         // 見ていない間に外で書き換えられていたら、ここで読み直す (#64)
-        if (tab.NeedsReload && _cancellation is null)
+        if (tab.NeedsReload && !IsBusy)
         {
             var name = tab.Title;
             var fromNest = tab.ReloadFromNest;
@@ -2208,6 +2237,22 @@ public partial class MainWindow : Window
         // タブを足した直後は、開く処理の側で画面を作る
         if (_switchingTab || !ReferenceEquals(e.OriginalSource, ArchiveTabs))
         {
+            return;
+        }
+
+        // 作業中・非同期ドラッグの展開待ち中はタブを切り替えず、元のタブへ戻す (#494)
+        if (IsBusy && e.RemovedItems.Count > 0 && e.RemovedItems[0] is ArchiveTab previous)
+        {
+            _switchingTab = true;
+            try
+            {
+                ArchiveTabs.SelectedItem = previous;
+            }
+            finally
+            {
+                _switchingTab = false;
+            }
+
             return;
         }
 
@@ -2424,7 +2469,7 @@ public partial class MainWindow : Window
         _menuTab = tab;
 
         // 処理中はどのタブも閉じられない (× や Ctrl+W と同じ)
-        var idle = _cancellation is null;
+        var idle = !IsBusy;
         var index = _tabs.IndexOf(tab);
         CloseTabMenuItem.IsEnabled = idle;
         CloseOtherTabsMenuItem.IsEnabled = idle && _tabs.Count > 1;
@@ -2466,7 +2511,7 @@ public partial class MainWindow : Window
     /// </remarks>
     private async Task CloseTabsAsync(IReadOnlyList<ArchiveTab> targets, ArchiveTab keep)
     {
-        if (_cancellation is not null)
+        if (IsBusy)
         {
             return;
         }
@@ -2516,7 +2561,7 @@ public partial class MainWindow : Window
     /// <returns>閉じたら true。キャンセルされたとき、閉じられなかったときは false。</returns>
     private async Task<bool> CloseTabAsync(ArchiveTab tab)
     {
-        if (_cancellation is not null)
+        if (IsBusy)
         {
             return false;
         }
@@ -2557,7 +2602,7 @@ public partial class MainWindow : Window
     private void CloseTab(ArchiveTab tab)
     {
         // 何かの処理中は閉じない。読み込みの結果を差し込む先が消えてしまう
-        if (_cancellation is not null)
+        if (IsBusy)
         {
             return;
         }
@@ -2749,7 +2794,6 @@ public partial class MainWindow : Window
         for (var retry = false; ; retry = true)
         {
             var dialog = PasswordDialog.Ask(this, name, retry);
-            _passwordAsked = true;
             if (dialog.ShowDialog() != true || dialog.Password is not { } password)
             {
                 return null;
@@ -2864,7 +2908,7 @@ public partial class MainWindow : Window
     private bool ContentsEditable => Contents is { IsEditable: true };
 
     /// <summary>いま書き換えの操作を受け付けられるか。処理中は受け付けない。</summary>
-    private bool CanEdit => ContentsEditable && _cancellation is null;
+    private bool CanEdit => ContentsEditable && !IsBusy;
 
     /// <summary>操作の対象にできる選択行。</summary>
     /// <remarks>
@@ -3064,9 +3108,18 @@ public partial class MainWindow : Window
 
     private async void Window_Drop(object sender, DragEventArgs e) => await HandleDropAsync(e);
 
-    /// <summary>落とされたファイルのパス。ファイル以外が落とされた場合は空。</summary>
+    /// <summary>落とされたファイルのパス。ファイル以外や受け取り中断時は空。</summary>
     private static string[] DroppedPaths(DragEventArgs e)
-        => e.Data.GetData(DataFormats.FileDrop) as string[] ?? [];
+    {
+        try
+        {
+            return e.Data.GetData(DataFormats.FileDrop) as string[] ?? [];
+        }
+        catch (COMException)
+        {
+            return [];
+        }
+    }
 
     /// <summary>落とされたときに開くファイルか (#19、#41)。</summary>
     /// <remarks>
@@ -3096,7 +3149,7 @@ public partial class MainWindow : Window
         e.Handled = true;
 
         // 書庫の中での移動 (#43)。自分が始めたドラッグを自分の中に落とした場合
-        if (e.Data.GetData(InternalMoveFormat) is InternalMove move)
+        if (TryGetInternalMove(e.Data) is { } move)
         {
             e.Effects = ResolveMoveTarget(e, move) is null
                 ? DragDropEffects.None
@@ -3108,7 +3161,7 @@ public partial class MainWindow : Window
 
         // 自分が書庫から出したファイルを自分に落とし直すのは無意味なので受け取らない (#17)。
         // 書庫を開いていなくても受け取る。書庫なら開き、それ以外なら新しい書庫を作るか尋ねる (#156)
-        var acceptable = _cancellation is null
+        var acceptable = !IsBusy
                          && !_draggingOut
                          && paths.Length > 0;
 
@@ -3188,21 +3241,26 @@ public partial class MainWindow : Window
     {
         // 書庫の中での移動 (#43)。自分が始めたドラッグなので、
         // 外への持ち出しを拒む門 (_draggingOut) より前に見る
-        if (e.Data.GetData(InternalMoveFormat) is InternalMove move)
+        if (TryGetInternalMove(e.Data) is { } move)
         {
             e.Handled = true;
 
             if (ResolveMoveTarget(e, move) is { } target)
             {
-                // 持ち出した側に、外ではなく書庫の中に落とされたことを伝える (#157)
-                _droppedInside = true;
+                // 持ち出した側に、外ではなく書庫の中に落とされたことを伝える (#157、#494)
+                if (_activeDragSession is { } session)
+                {
+                    session.DroppedInside = true;
+                }
+
+                _pendingInternalMove = true;
                 await MoveInArchiveAsync(move, target);
             }
 
             return;
         }
 
-        if (_cancellation is not null || _draggingOut)
+        if (IsBusy || _draggingOut)
         {
             return;
         }
@@ -3267,7 +3325,7 @@ public partial class MainWindow : Window
             return;
         }
 
-        if (_cancellation is not null)
+        if (IsBusy)
         {
             return;
         }
@@ -3421,7 +3479,7 @@ public partial class MainWindow : Window
     /// </remarks>
     private async Task CreateArchiveFromSelectionAsync(List<EntryRow> rows)
     {
-        if (Contents is null || Tab is not { } source || _cancellation is not null)
+        if (Contents is null || Tab is not { } source || IsBusy)
         {
             return;
         }
@@ -3499,7 +3557,7 @@ public partial class MainWindow : Window
     /// </remarks>
     private void ShowHashes(List<EntryRow> rows)
     {
-        if (Contents is null || _cancellation is not null)
+        if (Contents is null || IsBusy)
         {
             return;
         }
@@ -3663,7 +3721,7 @@ public partial class MainWindow : Window
     /// </remarks>
     private async Task UndoAsync()
     {
-        if (Contents is not { } contents || _cancellation is not null)
+        if (Contents is not { } contents || IsBusy)
         {
             return;
         }
@@ -3747,7 +3805,7 @@ public partial class MainWindow : Window
     /// <summary>書庫のコメントを出す。書き換えられる書庫なら、直して保存できる。</summary>
     private async Task ShowCommentAsync()
     {
-        if (Contents is not { Comment: { } comment } contents || _cancellation is not null)
+        if (Contents is not { Comment: { } comment } contents || IsBusy)
         {
             return;
         }
@@ -4043,12 +4101,10 @@ public partial class MainWindow : Window
     }
 
     /// <summary>
-    /// 同じ名前になって入らない項目の一覧 (#427)。種類を添え、名前と種類の組で重なりを除く。
-    /// 飛ばした項目は、同じ名前のファイルどうし (#335) なのでファイル。
+    /// 同じ名前になって入らない項目の一覧 (#427、#435)。種類を添え、名前と種類の組で重なりを除く。
     /// </summary>
     private static List<string> CollidedItems(ExtractResult result, bool withSkipped)
-        => (withSkipped ? result.SkippedNames : [])
-            .Select(static n => (Name: n, Kind: ItemKind.File))
+        => (withSkipped ? result.SkippedItems() : [])
             .Concat(result.NotReplacedItems())
             .Select(static n => (Name: ArchiveTreeBuilder.Trim(n.Name), n.Kind))
             .Distinct()
@@ -4401,7 +4457,7 @@ public partial class MainWindow : Window
     /// 読み直すと、書き込みの途中を読むことになる。
     /// </remarks>
     private bool CanWatchNow()
-        => _cancellation is null && !_askingAboutEdit && !_closeWhenIdle
+        => !IsBusy && !_askingAboutEdit && !_closeWhenIdle
            && _editingRow is null && !_draggingOut;
 
     /// <summary>
@@ -4523,7 +4579,7 @@ public partial class MainWindow : Window
     /// </remarks>
     private async Task SaveNestAsync()
     {
-        if (Tab?.Nest is not { } nest || _cancellation is not null)
+        if (Tab?.Nest is not { } nest || IsBusy)
         {
             return;
         }
@@ -4728,7 +4784,7 @@ public partial class MainWindow : Window
     private async void EditWatch_Tick(object? sender, EventArgs e)
     {
         // 他の処理の最中や、既に尋ねている最中は見送る。次の巡回で拾える
-        if (_askingAboutEdit || _cancellation is not null || _closeWhenIdle)
+        if (_askingAboutEdit || IsBusy || _closeWhenIdle)
         {
             return;
         }
@@ -4768,7 +4824,7 @@ public partial class MainWindow : Window
     {
         // 見ているタブではなく、書き戻す先の書庫から引く。開いたときと違うタブを
         // 見ている状態で保存されることがあり、そのときに取り違える (#16, #30)
-        if (_cancellation is not null || !TryGetPassword(session.ArchivePath, out var password))
+        if (IsBusy || !TryGetPassword(session.ArchivePath, out var password))
         {
             return false;
         }
@@ -5028,7 +5084,7 @@ public partial class MainWindow : Window
     /// </remarks>
     private async Task CreateSfxAsync()
     {
-        if (Contents is not { } contents || _cancellation is not null)
+        if (Contents is not { } contents || IsBusy)
         {
             return;
         }
@@ -5293,7 +5349,7 @@ public partial class MainWindow : Window
         }
 
         // ドラッグに移った場合や、対象でない場合は何もしない
-        if (_pendingRenameRow is null || !_dragCandidate || _cancellation is not null)
+        if (_pendingRenameRow is null || !_dragCandidate || IsBusy)
         {
             _pendingRenameRow = null;
             return;
@@ -5321,7 +5377,7 @@ public partial class MainWindow : Window
         _pendingRenameRow = null;
 
         // 待っている間に選択が変わっていたら始めない
-        if (row is null || _cancellation is not null
+        if (row is null || IsBusy
             || EntryList.SelectedItems.Count != 1
             || !ReferenceEquals(EntryList.SelectedItem, row))
         {
@@ -5349,53 +5405,6 @@ public partial class MainWindow : Window
     /// <summary>ダブルクリックとみなされる間隔 (ミリ秒)。利用者の設定に従う。</summary>
     [System.Runtime.InteropServices.DllImport("user32.dll")]
     private static extern uint GetDoubleClickTime();
-
-    [System.Runtime.InteropServices.DllImport("user32.dll")]
-    private static extern short GetAsyncKeyState(int key);
-
-    [System.Runtime.InteropServices.DllImport("user32.dll")]
-    private static extern int GetSystemMetrics(int index);
-
-    /// <summary>
-    /// マウスの主のボタンが、いま押されているか (#438)。WPF の覚えている状態ではなく、Windows に尋ねる。
-    /// パスワードのウィンドウなどが出ている間に離されると、一覧には離した知らせが届かないため。左右を入れ替えた設定にも合わせる。
-    /// </summary>
-    private static bool PrimaryButtonDown()
-    {
-        const int SwapButton = 23, LeftButton = 0x01, RightButton = 0x02;
-        var key = GetSystemMetrics(SwapButton) != 0 ? RightButton : LeftButton;
-        return (GetAsyncKeyState(key) & 0x8000) != 0;
-    }
-
-    [System.Runtime.InteropServices.DllImport("user32.dll")]
-    private static extern uint GetQueueStatus(uint flags);
-
-    [System.Runtime.InteropServices.DllImport("user32.dll")]
-    private static extern IntPtr GetMessageExtraInfo();
-
-    /// <summary>
-    /// いま扱っているマウスの知らせが、タッチやペンから置き換えられたものか (#438)。WPF が扱うタッチやペンなら StylusDevice が入る。
-    /// Windows が置き換えたものは StylusDevice が空なので、Windows が知らせに付ける印 (0xFF515700) で見分ける。
-    /// 印は、画面のスレッドがいま取り出した知らせのものなので、マウスの知らせを扱っている間に呼ぶ。
-    /// </summary>
-    private static bool FromStylus(MouseEventArgs e)
-    {
-        const long Signature = 0xFF515700, SignatureMask = 0xFFFFFF00;
-        return e.StylusDevice is not null || (GetMessageExtraInfo().ToInt64() & SignatureMask) == Signature;
-    }
-
-    /// <summary>
-    /// マウスのボタンの知らせが、まだ配られずに順番待ちに溜まっているか (#438)。取り出しの間に押し直したり離したりしたもの。
-    /// 知らせを取り出しも配りもしないので、ここで割り込みは起きない。
-    /// </summary>
-    private static bool MouseButtonQueued()
-    {
-        const uint MouseButton = 0x0004;
-        return ((GetQueueStatus(MouseButton) >> 16) & MouseButton) != 0;
-    }
-
-    /// <summary>この操作でパスワードのウィンドウを出したか (#438)。ドラッグで、尋ねたあとに始めないために使う。</summary>
-    private bool _passwordAsked;
 
     private void EntryList_PreviewMouseMove(object sender, MouseEventArgs e)
     {
@@ -5429,7 +5438,7 @@ public partial class MainWindow : Window
 
         _dragCandidate = false;
         _selectOnRelease = null;
-        DragOut(SelectedRowsForEdit(), EntryList, byStylus: FromStylus(e));
+        DragOut(SelectedRowsForEdit(), EntryList);
     }
 
     // ------------------------------------------------------------------ 囲んで選ぶ (#205)
@@ -5854,7 +5863,7 @@ public partial class MainWindow : Window
                 .ToList()
             : [new EntryRow { Name = folder.Name, Kind = EntryRowKind.Folder, Folder = folder, Parent = folder.Parent }];
 
-        DragOut(rows, FolderTree, byStylus: FromStylus(e));
+        DragOut(rows, FolderTree);
     }
 
     /// <summary>視覚ツリーを遡って目的の型の親を探す。</summary>
@@ -5872,21 +5881,29 @@ public partial class MainWindow : Window
     }
 
     /// <summary>
-    /// 選択した項目を一時フォルダへ取り出し、ファイルとしてドラッグを始める (#17)。
+    /// 選択した項目を公式の非同期ファイルドロップ方式でドラッグする (#17、#494)。
     /// </summary>
     /// <remarks>
-    /// 事前展開 + 標準ファイルドロップ方式 (#18で選定)。ドラッグの開始は同期処理で、
-    /// 途中で待たせる手段が無い。そのため取り出しもここで待ち合わせる。
-    /// 件数と大きさに上限を設けているのはこのため。
+    /// エクスプローラー (<c>IDataObjectAsyncCapability</c> 対応) ではドロップ確定後にバックグラウンドで展開するため、
+    /// 件数・容量の上限なしで進捗表示・中止・ドロップ後のパスワード入力ができる。
+    /// 非対応の受け側では、現行の上限 (3,000 個 / 1 GB、HDD では 512 MB) と未記憶パスワードの安全停止を保ち、
+    /// 受け側の長時間フリーズとデッドロックを防ぐ。
     /// </remarks>
-    /// <param name="byStylus">
-    /// タッチやペンでつかんだか (Windows や WPF が指やペンの動きをマウスの知らせに置き換えたもの。<see cref="FromStylus"/>)。
-    /// 模したタッチでは、つかんだままでもボタンの知らせが順番待ちに残っていたので、溜まっている知らせを見ない (#438)。
-    /// そのため、タッチやペンでは、展開の間に一度離して押さえ直した所に落ちる道が残る (takumi が選んだ案。マウスでは防ぐ)。
-    /// </param>
-    private void DragOut(List<EntryRow> rows, UIElement dragSource, bool byStylus = false)
+    private InternalMove? _activeInternalMove;
+
+    private InternalMove? TryGetInternalMove(IDataObject data)
     {
-        if (Contents is null || _cancellation is not null || rows.Count == 0)
+        if (_activeInternalMove is not null && data.GetDataPresent(InternalMoveFormat))
+        {
+            return _activeInternalMove;
+        }
+
+        return data.GetData(InternalMoveFormat) as InternalMove;
+    }
+
+    private void DragOut(List<EntryRow> rows, UIElement dragSource)
+    {
+        if (Contents is null || IsBusy || _draggingOut || _windowClosing || rows.Count == 0)
         {
             return;
         }
@@ -5898,226 +5915,705 @@ public partial class MainWindow : Window
             return;
         }
 
-        // ドラッグの前に合言葉を用意する。掴んだ後では尋ねられない (#20)
-        _passwordAsked = false;
-        if (!TryGetPassword(out var dragPassword, names))
-        {
-            StatusMessage.Text = Strings.DragCancelled;
-            return;
-        }
-
-        if (!ConfirmDragOutSize(names))
-        {
-            return;
-        }
-
         var workspace = EnsureWorkspace();
         if (workspace is null)
         {
             return;
         }
 
-        string[] paths;
-        ExtractResult extracted;
-        List<string>? collided = null;
-        string? notExtracted = null;
-        try
+        // BG スレッドから UI 側のフィールドへ直接触れないよう、開始時に必要情報をスナップショットする (#494)
+        var contents = Contents;
+        var rowsCopy = rows.ToList();
+        var roots = rowsCopy
+            .Select(static r => r.Folder is not null ? r.Folder.FullPath : r.Entry!.FullPath)
+            .ToList();
+        var totalBytes = MeasureSelectedBytes(contents.Root, names);
+        var byteLimit = DragOutByteLimit;
+        var fileCount = CountFiles(rowsCopy);
+        var archiveLabel = Path.GetFileNameWithoutExtension(contents.FilePath);
+        _passwords.TryGetValue(contents.FilePath, out var knownPassword);
+
+        var plannedDir = workspace.ReserveScratchDirectory(archiveLabel);
+        var plannedPaths = rowsCopy
+            .Select(static r => r.Folder is not null ? r.Folder.FullPath : r.Entry!.FullPath)
+            .Select(fullPath => DragDropPayload.PlanDropPath(plannedDir, fullPath))
+            .OfType<string>()
+            .ToArray();
+
+        var session = new DragSession();
+        var completionLock = new Lock();
+        string? materializedDirectory = null;
+        ExtractResult? materializedExtract = null;
+        var materializedPathCount = 0;
+        var materializeEntered = 0;
+
+        void ReleasePendingSession()
+            => Interlocked.CompareExchange(ref _pendingAsyncSession, null, session);
+
+        bool RunOnUiSync(Action action)
         {
-            // リンクを含むドラッグは、そのたびに新しいフォルダーに取り出す (#367)。前のドラッグで残ったリンクを通って書いたり、
-            // 移動で落としたジャンクションが、あとで同じ場所に取り出したものを指したりしないため。
-            // リンクを含まないときは、前と同じく書庫ごとのフォルダーを使う。毎回新しくすると、閉じるまで一時フォルダーが増え続ける。
-            // 書庫ごとのフォルダーでは、既に取り出してあるものは触らない。開いたままのアプリに掴まれていて上書きできなくても、ドラッグは成り立つ
-            // 書庫ごとのフォルダーに、前のドラッグで取り出したものがファイルとフォルダーを逆にして残っていれば、そこも使わない (#401)。
-            // 7z などでは同じ名前のファイルとフォルダーを別々にドラッグできるので、前に作った空のフォルダーが、ファイルの代わりに黙って渡るため
-            var contents = Contents;
-            var reused = workspace.DirectoryFor(contents.FilePath);
-            var fresh = ContainsLinks(rows) || LeftoverInTheWay(names, rows, reused);
-            var directory = fresh
-                ? workspace.CreateScratchDirectory(Path.GetFileNameWithoutExtension(contents.FilePath))
-                : reused;
-            Mouse.OverrideCursor = Cursors.Wait;
-            StatusMessage.Text = Strings.ExtractingCount(CountFiles(rows));
+            if (_windowClosing || _windowClosed)
+            {
+                return false;
+            }
 
-            // 取り出しが終わるまで画面は描き直されない。描かせてから取り出さないと、
-            // 「展開しています…」は取り出しが終わってから出る (実測、#200)。
-            // 描画と同じ優先度で空の処理を待つと、描画まで済む。入力はそれより低いので、
-            // ここで操作を拾って入れ子になることはない
-            Dispatcher.Invoke(static () => { }, DispatcherPriority.Render);
-
-            // 落とす前に中身を用意するので、画面のまま読む。分割ファイルや隣のファイルも読むので、
-            // 待ちのカーソルと表示を出してから読む (#390)
-            var zone = MarkOfTheWeb.TryReadArchive(contents.FilePath, contents.Format);
-
-            // リンクは、ドラッグする項目の中を指すものだけを取り出す。落とした先では、項目どうしの位置が書庫の中と変わるため。
-            // ジャンクションは指す先を絶対パスで持つので、エクスプローラーがコピーや移動をすると正しい場所を指さない (#367)
-            ExtractResult Take(string into) => ArchiveExtractor.Extract(
-                contents.FilePath, contents.Format, contents.Names, names, into,
-                overwrite: false, progress: null, cancellationToken: CancellationToken.None,
-                zoneIdentifier: zone, password: dragPassword,
-                links: new LinkOptions
+            try
+            {
+                if (Dispatcher.CheckAccess())
                 {
-                    Roots = rows.Select(static r => r.Folder is not null ? r.Folder.FullPath : r.Entry!.FullPath).ToList(),
-                    JunctionsNotAllowed = true,
+                    if (_windowClosing || _windowClosed)
+                    {
+                        return false;
+                    }
+
+                    action();
+                    return true;
+                }
+
+                var ran = false;
+                Dispatcher.Invoke(() =>
+                {
+                    if (_windowClosing || _windowClosed)
+                    {
+                        return;
+                    }
+
+                    action();
+                    ran = true;
+                });
+                return ran;
+            }
+            catch (Exception ex) when (ex is OperationCanceledException or TaskCanceledException or InvalidOperationException)
+            {
+                return false;
+            }
+        }
+
+        void RunOnUiAsync(Action action)
+        {
+            if (_windowClosing || _windowClosed)
+            {
+                return;
+            }
+
+            try
+            {
+                Dispatcher.BeginInvoke(() =>
+                {
+                    if (_windowClosing || _windowClosed)
+                    {
+                        return;
+                    }
+
+                    action();
+                });
+            }
+            catch (InvalidOperationException)
+            {
+            }
+        }
+
+        static string? AllocateFreshDirectory(TempWorkspace targetWorkspace, string preferred, string label)
+        {
+            if (TempWorkspace.TryCreateFreshDirectory(preferred))
+            {
+                return preferred;
+            }
+
+            for (var attempt = 0; attempt < 20; attempt++)
+            {
+                var candidate = targetWorkspace.ReserveScratchDirectory(label);
+                if (TempWorkspace.TryCreateFreshDirectory(candidate))
+                {
+                    return candidate;
+                }
+            }
+
+            return null;
+        }
+
+        AsyncDragMaterializeResult Materialize(AsyncDragMaterializeContext ctx)
+        {
+            Interlocked.Exchange(ref materializeEntered, 1);
+            if (_windowClosing || _windowClosed)
+            {
+                ReleasePendingSession();
+                return new AsyncDragMaterializeResult(false, []);
+            }
+
+            var isAsyncTarget = ctx.InAsyncOperation;
+            string? dragPassword = null;
+            var passwordOk = false;
+
+            if (isAsyncTarget)
+            {
+                var marked = RunOnUiSync(() =>
+                {
+                    _materializingDrag = true;
+                    passwordOk = TryGetPassword(out dragPassword, names);
                 });
 
-            extracted = Take(directory);
+                if (!marked || !passwordOk)
+                {
+                    _materializingDrag = false;
+                    ReleasePendingSession();
+                    RunOnUiAsync(() =>
+                    {
+                        if (!IsBusy && ReferenceEquals(Contents, contents))
+                        {
+                            StatusMessage.Text = Strings.DragCancelled;
+                        }
 
-            // 使い回すフォルダーで上書きできなかった項目は、前のドラッグの残りに当たったのかもしれない (8.3 形式の短い名前で指すものなど)。
-            // 新しいフォルダーに一度だけ取り出し直して決める。新しいフォルダーで上書きできなかったなら、書庫の中のほかの項目と同じ場所になったもの (#427)
-            if (extracted.NotReplaced.Count > 0 && !fresh)
-            {
-                directory = workspace.CreateScratchDirectory(Path.GetFileNameWithoutExtension(contents.FilePath));
-                extracted = Take(directory);
-            }
-
-            // パスワードが違う項目があれば、次の操作で尋ね直す (#438)
-            ForgetPasswordIf(extracted.PasswordMismatch, contents.FilePath);
-
-            // 同じ名前のファイルとフォルダーなどを一緒にドラッグすると、片方が入らない。欠けたまま渡さず、ドラッグを始めない (#427)
-            if (extracted.NotReplaced.Count > 0)
-            {
-                collided = CollidedItems(extracted, withSkipped: false);
-                paths = [];
-            }
-            else if (extracted.Rejected.Count > 0 || extracted.FailedExceptLinks().Count > 0)
-            {
-                // 壊れた項目、安全でない名前の項目、パスワードに対応していない項目、パスワードの違う項目 (#438) などがあると、抜けたまま渡ってしまう。ドラッグを始めない (#427)。
-                // 取り出さなかったリンクだけなら止めない。ほかの項目を渡し、落としたあとにリンクの知らせを出す (#367)
-                notExtracted = DescribeNotExtracted(extracted, extracted.FailedExceptLinks());
-                paths = [];
+                        if (_closeWhenIdle && _cancellation is null && !_pendingInternalMove)
+                        {
+                            Close();
+                        }
+                    });
+                    return new AsyncDragMaterializeResult(false, []);
+                }
             }
             else
             {
-                // ドラッグの対象は選んだ項目そのもの。フォルダーを選んだ場合は
-                // 配下のファイルではなくフォルダーを渡す
-                paths = rows
-                    .Select(static r => (IsFolder: r.Entry is null && r.Folder is not null,
-                        Relative: ArchivePath.ToSafeRelativePath(r.Folder is not null ? r.Folder.FullPath : r.Entry!.FullPath)))
-                    .Where(static p => p.Relative is not null)
-                    .Select(p => (p.IsFolder, Path: Path.Combine(directory, p.Relative!)))
-                    .Where(static p => EntrySelection.DragPathReady(p.Path, p.IsFolder))
-                    .Select(static p => p.Path)
-                    .ToArray();
+                // 非対応受け側（同期ドロップ）: 上限チェックと未記憶パスワードの安全停止 (#494)
+                if (names.Count > DragOutFileLimit || totalBytes > byteLimit)
+                {
+                    RunOnUiAsync(() =>
+                    {
+                        if (_closeWhenIdle)
+                        {
+                            return;
+                        }
+
+                        MessageBox.Show(
+                            this,
+                            Strings.DragTooLarge(
+                                DragOutFileLimit, byteLimit / 1024 / 1024,
+                                names.Count, totalBytes / 1024 / 1024),
+                            AppName, MessageBoxButton.OK, MessageBoxImage.Information);
+                    });
+                    return new AsyncDragMaterializeResult(false, []);
+                }
+
+                var needsPassword = contents.RequiresPassword && ArchiveFormats.IsZipBased(contents.Format);
+                if (!needsPassword)
+                {
+                    passwordOk = true;
+                }
+                else if (knownPassword is not null)
+                {
+                    var check = ZipEncryption.CheckPassword(contents.FilePath, knownPassword, contents.Names, names);
+                    switch (check.Outcome)
+                    {
+                        case PasswordCheck.Correct or PasswordCheck.Unverified:
+                            dragPassword = knownPassword;
+                            passwordOk = true;
+                            break;
+                        case PasswordCheck.Unreadable:
+                            RunOnUiAsync(() =>
+                            {
+                                if (!_closeWhenIdle)
+                                {
+                                    ShowPasswordUnreadable(check.Reason);
+                                }
+                            });
+                            return new AsyncDragMaterializeResult(false, []);
+                        default:
+                            RunOnUiAsync(() =>
+                            {
+                                _passwords.Remove(contents.FilePath);
+                                if (!_closeWhenIdle && ReferenceEquals(Contents, contents) && !IsBusy)
+                                {
+                                    StatusMessage.Text = TryGetPassword(out _, names)
+                                        ? Strings.DragPasswordConfirmed
+                                        : Strings.DragCancelled;
+                                }
+                            });
+                            return new AsyncDragMaterializeResult(false, []);
+                    }
+                }
+                else
+                {
+                    RunOnUiAsync(() =>
+                    {
+                        if (!_closeWhenIdle && ReferenceEquals(Contents, contents) && !IsBusy)
+                        {
+                            StatusMessage.Text = TryGetPassword(out _, names)
+                                ? Strings.DragPasswordConfirmed
+                                : Strings.DragCancelled;
+                        }
+                    });
+                    return new AsyncDragMaterializeResult(false, []);
+                }
+
+                _materializingDrag = true;
+            }
+
+            var actualDirectory = AllocateFreshDirectory(workspace, plannedDir, archiveLabel);
+            if (actualDirectory is null)
+            {
+                _materializingDrag = false;
+                ReleasePendingSession();
+                RunOnUiAsync(() =>
+                {
+                    if (_closeWhenIdle)
+                    {
+                        if (_cancellation is null && !_pendingInternalMove)
+                        {
+                            Close();
+                        }
+
+                        return;
+                    }
+
+                    ShowIdleStatus();
+                    MessageBox.Show(
+                        this,
+                        Strings.DragExtractFailed(Strings.TempUnavailable),
+                        AppName, MessageBoxButton.OK, MessageBoxImage.Warning);
+                });
+                return new AsyncDragMaterializeResult(false, []);
+            }
+
+            if (isAsyncTarget)
+            {
+                workspace.BeginTransfer(actualDirectory);
+            }
+
+            void CleanupActualDirectory()
+            {
+                if (isAsyncTarget)
+                {
+                    workspace.EndTransfer(actualDirectory);
+                }
+
+                TempWorkspace.TryDeleteTree(actualDirectory);
+            }
+
+            using var cancellation = new CancellationTokenSource();
+            var busyStarted = false;
+            var closeRequestedDuringWork = false;
+
+            if (isAsyncTarget)
+            {
+                busyStarted = RunOnUiSync(() =>
+                {
+                    _cancellation = cancellation;
+                    _abandonable = cancellation;
+                    SetBusy(true);
+                    StatusMessage.Text = Strings.ExtractingCount(fileCount);
+                });
+
+                if (!busyStarted)
+                {
+                    _materializingDrag = false;
+                    ReleasePendingSession();
+                    CleanupActualDirectory();
+                    return new AsyncDragMaterializeResult(false, []);
+                }
+            }
+
+            var progress = isAsyncTarget
+                ? new CallbackProgress<ExtractProgress>(p => RunOnUiAsync(() => ProgressIndicator.Value = p.Percent))
+                : null;
+
+            ExtractResult? extracted = null;
+            Exception? extractError = null;
+            var exceededSyncLimit = false;
+
+            try
+            {
+                if (isAsyncTarget)
+                {
+                    var zone = ReadArchiveZoneAsync(contents.FilePath, contents.Format, cancellation.Token)
+                        .GetAwaiter().GetResult();
+                    extracted = ArchiveExtractor.Extract(
+                        contents.FilePath, contents.Format, contents.Names, names, actualDirectory,
+                        overwrite: false, progress: progress, cancellationToken: cancellation.Token,
+                        zoneIdentifier: zone, password: dragPassword,
+                        links: new LinkOptions
+                        {
+                            Roots = roots,
+                            JunctionsNotAllowed = true,
+                        });
+                }
+                else
+                {
+                    // 非対応受け側ではヘッダーサイズ偽装も含めて実展開量の上限を厳密に監視する (#494)
+                    using var budget = CancellableCopy.LimitOutput(byteLimit);
+                    var zone = MarkOfTheWeb.TryReadArchive(contents.FilePath, contents.Format);
+                    extracted = ArchiveExtractor.Extract(
+                        contents.FilePath, contents.Format, contents.Names, names, actualDirectory,
+                        overwrite: false, progress: null, cancellationToken: cancellation.Token,
+                        zoneIdentifier: zone, password: dragPassword,
+                        links: new LinkOptions
+                        {
+                            Roots = roots,
+                            JunctionsNotAllowed = true,
+                        });
+                    exceededSyncLimit = budget.Exceeded;
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                extracted = null;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException
+                                       or InvalidDataException or NotSupportedException
+                                       or PathTooLongException)
+            {
+                extractError = ex;
+            }
+            finally
+            {
+                _materializingDrag = false;
+                if (isAsyncTarget)
+                {
+                    ReleasePendingSession();
+                    RunOnUiSync(() =>
+                    {
+                        _cancellation = null;
+                        _abandonable = null;
+                        SetBusy(false);
+                        closeRequestedDuringWork = _closeWhenIdle;
+                    });
+                }
+                else
+                {
+                    closeRequestedDuringWork = _closeWhenIdle || _windowClosing;
+                }
+            }
+
+            if (closeRequestedDuringWork)
+            {
+                CleanupActualDirectory();
+                RunOnUiAsync(() =>
+                {
+                    if (_closeWhenIdle && _cancellation is null && !_materializingDrag && !_pendingInternalMove)
+                    {
+                        Close();
+                    }
+                });
+                return new AsyncDragMaterializeResult(false, []);
+            }
+
+            if (exceededSyncLimit)
+            {
+                CleanupActualDirectory();
+                var reportedMb = Math.Max(totalBytes, byteLimit + 1024L * 1024L) / 1024 / 1024;
+                RunOnUiAsync(() =>
+                {
+                    if (_closeWhenIdle)
+                    {
+                        return;
+                    }
+
+                    MessageBox.Show(
+                        this,
+                        Strings.DragTooLarge(
+                            DragOutFileLimit, byteLimit / 1024 / 1024,
+                            names.Count, reportedMb),
+                        AppName, MessageBoxButton.OK, MessageBoxImage.Information);
+                });
+                return new AsyncDragMaterializeResult(false, []);
+            }
+
+            if (extractError is not null)
+            {
+                CleanupActualDirectory();
+                var reason = Strings.Reason(extractError);
+                RunOnUiAsync(() =>
+                {
+                    if (_closeWhenIdle)
+                    {
+                        return;
+                    }
+
+                    ShowIdleStatus();
+                    MessageBox.Show(
+                        this,
+                        Strings.DragExtractFailed(reason),
+                        AppName, MessageBoxButton.OK, MessageBoxImage.Warning);
+                });
+                return new AsyncDragMaterializeResult(false, []);
+            }
+
+            if (extracted is null || extracted.Cancelled)
+            {
+                CleanupActualDirectory();
+                RunOnUiAsync(() =>
+                {
+                    if (!IsBusy && ReferenceEquals(Contents, contents))
+                    {
+                        StatusMessage.Text = Strings.DragCancelled;
+                    }
+                });
+                return new AsyncDragMaterializeResult(false, []);
+            }
+
+            // パスワードが違う項目があれば、次の操作で尋ね直す (#438)
+            var mismatch = extracted.PasswordMismatch;
+            RunOnUiAsync(() => ForgetPasswordIf(mismatch, contents.FilePath));
+
+            // 毎回新しい空の一時フォルダーなので、SkippedItems / NotReplaced は書庫内の同名衝突 (#427、#435)
+            var collided = CollidedItems(extracted, withSkipped: true);
+            if (collided.Count > 0)
+            {
+                CleanupActualDirectory();
+                var preview = string.Join(Environment.NewLine, collided.Take(5).Select(static n => "  " + n));
+                var more = collided.Count > 5 ? Strings.More(collided.Count - 5) : string.Empty;
+                RunOnUiAsync(() =>
+                {
+                    if (_closeWhenIdle)
+                    {
+                        return;
+                    }
+
+                    if (!IsBusy && ReferenceEquals(Contents, contents))
+                    {
+                        StatusMessage.Text = Strings.DragCannotStart;
+                    }
+
+                    MessageBox.Show(
+                        this,
+                        Strings.DragSameTarget(preview, more),
+                        AppName, MessageBoxButton.OK, MessageBoxImage.Warning);
+                });
+                return new AsyncDragMaterializeResult(false, []);
+            }
+
+            if (extracted.Rejected.Count > 0 || extracted.FailedExceptLinks().Count > 0)
+            {
+                CleanupActualDirectory();
+                var notExtracted = DescribeNotExtracted(extracted, extracted.FailedExceptLinks());
+                RunOnUiAsync(() =>
+                {
+                    if (_closeWhenIdle)
+                    {
+                        return;
+                    }
+
+                    if (!IsBusy && ReferenceEquals(Contents, contents))
+                    {
+                        StatusMessage.Text = Strings.DragCannotStart;
+                    }
+
+                    MessageBox.Show(
+                        this,
+                        Strings.DragNotExtracted(notExtracted),
+                        AppName, MessageBoxButton.OK, MessageBoxImage.Warning);
+                });
+                return new AsyncDragMaterializeResult(false, []);
+            }
+
+            var paths = rowsCopy
+                .Select(r => (
+                    IsFolder: r.Entry is null && r.Folder is not null,
+                    Path: DragDropPayload.PlanDropPath(actualDirectory, r.Folder is not null ? r.Folder.FullPath : r.Entry!.FullPath)))
+                .Where(static p => p.Path is not null && EntrySelection.DragPathReady(p.Path, p.IsFolder))
+                .Select(static p => p.Path!)
+                .ToArray();
+
+            if (paths.Length == 0)
+            {
+                CleanupActualDirectory();
+                RunOnUiAsync(() =>
+                {
+                    if (_closeWhenIdle)
+                    {
+                        return;
+                    }
+
+                    if (!IsBusy && ReferenceEquals(Contents, contents))
+                    {
+                        StatusMessage.Text = Strings.DragCannotStart;
+                    }
+
+                    ShowDragLinksNotice(extracted, arrived: false);
+                });
+                return new AsyncDragMaterializeResult(false, []);
+            }
+
+            lock (completionLock)
+            {
+                materializedDirectory = actualDirectory;
+                materializedExtract = extracted;
+                materializedPathCount = paths.Length;
+            }
+
+            return new AsyncDragMaterializeResult(true, paths);
+        }
+
+        void OnStartOperation()
+        {
+            if (!_windowClosing && !_windowClosed)
+            {
+                Volatile.Write(ref _pendingAsyncSession, session);
+
+                // StartOperation のあと GetData が来ないまま放置された場合は 10 秒で抑止を自動解除する (#494)
+                _ = Task.Delay(TimeSpan.FromSeconds(10)).ContinueWith(_ =>
+                {
+                    if (Volatile.Read(ref materializeEntered) == 0)
+                    {
+                        ReleasePendingSession();
+                    }
+                }, TaskScheduler.Default);
             }
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException
-                                   or InvalidDataException or NotSupportedException
-                                   or PathTooLongException)
+
+        void OnEndOperation(int hResult, uint dwEffects)
         {
-            ShowIdleStatus();
-            MessageBox.Show(
-                this,
-                Strings.DragExtractFailed(Strings.Reason(ex)),
-                AppName, MessageBoxButton.OK, MessageBoxImage.Warning);
-            return;
-        }
-        finally
-        {
-            Mouse.OverrideCursor = null;
+            ReleasePendingSession();
+
+            string? dirToCleanup;
+            ExtractResult? completedExtract;
+            int completedCount;
+            lock (completionLock)
+            {
+                dirToCleanup = materializedDirectory;
+                completedExtract = materializedExtract;
+                completedCount = materializedPathCount;
+                materializedDirectory = null;
+            }
+
+            if (dirToCleanup is not null)
+            {
+                workspace.EndTransfer(dirToCleanup);
+                _ = Task.Run(() => TempWorkspace.TryDeleteTree(dirToCleanup));
+            }
+
+            RunOnUiAsync(() =>
+            {
+                if (session.DroppedInside)
+                {
+                    return;
+                }
+
+                if (completedExtract is not null && completedCount > 0)
+                {
+                    var succeeded = hResult >= 0 && dwEffects != AsyncDragOut.DROPEFFECT_NONE;
+                    if (!IsBusy && ReferenceEquals(Contents, contents))
+                    {
+                        StatusMessage.Text = succeeded
+                            ? Strings.DragExtracted(completedCount)
+                            : Strings.DragCancelled;
+                    }
+
+                    if (succeeded && !IsBusy)
+                    {
+                        ShowDragLinksNotice(completedExtract, arrived: true);
+                    }
+                }
+            });
         }
 
-        if (collided is not null)
-        {
-            // ドラッグを始める前なので、ここでウィンドウを出してよい (取り出せたものが無いときのリンクの知らせと同じ)
-            StatusMessage.Text = Strings.DragCannotStart;
-            var preview = string.Join(Environment.NewLine, collided.Take(5).Select(static n => "  " + n));
-            var more = collided.Count > 5 ? Strings.More(collided.Count - 5) : string.Empty;
-            MessageBox.Show(this, Strings.DragSameTarget(preview, more), AppName, MessageBoxButton.OK, MessageBoxImage.Warning);
-            return;
-        }
+        var dataObject = new AsyncFileDropDataObject(
+            plannedPaths,
+            internalMovePayload: [1],
+            Materialize,
+            OnStartOperation,
+            OnEndOperation);
 
-        if (notExtracted is not null)
-        {
-            StatusMessage.Text = Strings.DragCannotStart;
-            MessageBox.Show(this, Strings.DragNotExtracted(notExtracted), AppName, MessageBoxButton.OK, MessageBoxImage.Warning);
-            return;
-        }
-
-        if (paths.Length == 0)
-        {
-            StatusMessage.Text = Strings.DragCannotStart;
-            ShowDragLinksNotice(extracted, arrived: false);
-            return;
-        }
-
-        // パスワードを尋ねている間や取り出している間に、マウスのボタンが離されていたら、ドラッグを始めない (#438)。
-        // 始めると、ボタンを離した知らせはもう届かないので、ドラッグの処理が次のクリックを待ち、クリックした所に落ちる。
-        // いま押されていても、一度離して押し直したものかもしれない。パスワードのウィンドウを出したとき (閉じるときに離している) と、
-        // 取り出しの間にボタンの知らせが溜まっているときも始めない。押し直した所 (ツリーのフォルダーなど) に落ちるおそれがあるため
-        // タッチやペンでは、つかんだままでもボタンの知らせが溜まっていることがあるので、溜まっているかは見ない (#438)。
-        // 押し直しはマウスでのことなので、マウスでつかんだときだけ見る
-        if (_passwordAsked || !PrimaryButtonDown() || (!byStylus && MouseButtonQueued()))
-        {
-            // どちらの間に離したのかが分かるよう、文を分ける
-            StatusMessage.Text = _passwordAsked ? Strings.DragPasswordConfirmed : Strings.DragButtonReleased;
-            return;
-        }
+        _activeDragSession = session;
+        _activeInternalMove = new InternalMove(contents.FilePath, rowsCopy
+            .Select(r => new MoveItem(
+                r.Folder is not null ? r.Folder.FullPath : r.Entry!.FullPath,
+                r.Name,
+                r.Folder is not null))
+            .ToList());
 
         _draggingOut = true;
         try
         {
-            var data = new DataObject(DataFormats.FileDrop, paths);
+            var hwnd = new System.Windows.Interop.WindowInteropHelper(this).Handle;
+            _ = AsyncDragOut.Start(
+                hwnd,
+                dataObject,
+                AsyncDragOut.DROPEFFECT_COPY | AsyncDragOut.DROPEFFECT_MOVE,
+                out var effect);
 
-            // 自分の中に落とされた場合は移動として扱いたいので、書庫内の情報も載せる。
-            // Explorer はこの形式を知らないので無視し、FileDrop のほうを使う (#43)
-            data.SetData(InternalMoveFormat, new InternalMove(Contents.FilePath, rows
-                .Select(r => new MoveItem(
-                    r.Folder is not null ? r.Folder.FullPath : r.Entry!.FullPath,
-                    r.Name,
-                    r.Folder is not null))
-                .ToList()));
-
-            _droppedInside = false;
-
-            var effect = DragDrop.DoDragDrop(
-                dragSource, data, DragDropEffects.Copy | DragDropEffects.Move);
-
-            // 書庫の中へ落とされた場合は移動の側で知らせる
-            if (!_droppedInside)
+            if (dataObject.InAsyncOperation)
             {
-                // 外に落とされたなら、コピーでも移動でも展開したことになる。
-                // 移動を許しているのは書庫の中での移動 (#43) のためで、同じドライブへ落とすと
-                // エクスプローラーは移動を選ぶ。以前はコピーのときしか言わず、
-                // 「展開しています…」が残っていた (#157)
-                var performed = PerformedEffect(effect, data);
-                StatusMessage.Text = performed == DragDropEffects.None
-                    ? Strings.DragCancelled
-                    : Strings.DragExtracted(paths.Length);
-
-                // ドラッグの最後のコピーや移動はエクスプローラーが行う。リンクのまま届いたかは Expzip からは分からない (#367)
-                if (performed != DragDropEffects.None)
+                if (!dataObject.DropCommitted)
                 {
-                    ShowDragLinksNotice(extracted, arrived: true);
+                    ReleasePendingSession();
+                }
+
+                return;
+            }
+
+            ReleasePendingSession();
+
+            if (!session.DroppedInside)
+            {
+                string? syncDir;
+                ExtractResult? syncExtract;
+                int syncCount;
+                lock (completionLock)
+                {
+                    syncDir = materializedDirectory;
+                    syncExtract = materializedExtract;
+                    syncCount = materializedPathCount;
+                }
+
+                if (!dataObject.WasMaterialized)
+                {
+                    StatusMessage.Text = Strings.DragCancelled;
+                }
+                else if (syncExtract is not null && syncCount > 0)
+                {
+                    if (effect == AsyncDragOut.DROPEFFECT_NONE)
+                    {
+                        if (syncDir is not null)
+                        {
+                            _ = Task.Run(() => TempWorkspace.TryDeleteTree(syncDir));
+                        }
+
+                        StatusMessage.Text = Strings.DragCancelled;
+                    }
+                    else
+                    {
+                        StatusMessage.Text = Strings.DragExtracted(syncCount);
+                        ShowDragLinksNotice(syncExtract, arrived: true);
+                    }
                 }
             }
         }
         catch (COMException)
         {
-            // ドロップ先のアプリが応答しないなどで失敗することがある。
-            // 取り出したファイルは置き場に残り、終了時に片付く
+            ReleasePendingSession();
             StatusMessage.Text = Strings.DragFailed;
         }
         finally
         {
             _draggingOut = false;
+            _activeInternalMove = null;
+            _activeDragSession = null;
+            _ = dragSource;
         }
     }
 
-    /// <summary>選んだ行 (フォルダーなら中身も) に、書庫の中のリンクがあるか (#367)。</summary>
-    private bool ContainsLinks(List<EntryRow> rows)
+    /// <summary>選択した項目の展開後サイズ合計 (バイト)。フォルダーは含めずファイルだけで量る (#401)。</summary>
+    private static long MeasureSelectedBytes(ArchiveFolder root, EntrySelection names)
     {
-        if (Contents is not { Links.Count: > 0 } contents)
+        long totalBytes = 0;
+        void Measure(ArchiveFolder folder)
         {
-            return false;
+            foreach (var file in folder.Files)
+            {
+                if (names.Files.Contains(file.SourceName))
+                {
+                    totalBytes += file.Length;
+                }
+            }
+
+            foreach (var child in folder.Folders)
+            {
+                Measure(child);
+            }
         }
 
-        return contents.Links.Keys.Any(name =>
-        {
-            var path = ArchiveTreeBuilder.Trim(name);
-            return rows.Any(r => r.Folder is not null
-                ? path.StartsWith(r.Folder.FullPath + "/", StringComparison.OrdinalIgnoreCase)
-                : string.Equals(r.Entry!.SourceName, name, StringComparison.Ordinal));
-        });
+        Measure(root);
+        return totalBytes;
     }
 
     /// <summary>
@@ -6151,91 +6647,6 @@ public partial class MainWindow : Window
             AppName, MessageBoxButton.OK, MessageBoxImage.Information);
     }
 
-    /// <summary>ドラッグの結果、実際に行われたこと (#157)。</summary>
-    /// <remarks>
-    /// エクスプローラーは、移動を自分で済ませたとき (同じドライブへの移動など) に
-    /// 「何もしなかった」と返し、本当の結果を <c>Performed DropEffect</c> で別に知らせてくる。
-    /// 返り値だけを見ると、展開したのに「中止しました」と言ってしまう。
-    /// </remarks>
-    private static DragDropEffects PerformedEffect(DragDropEffects returned, DataObject data)
-    {
-        if (returned != DragDropEffects.None)
-        {
-            return returned;
-        }
-
-        try
-        {
-            if (data.GetData("Performed DropEffect") is MemoryStream { Length: >= 4 } stream)
-            {
-                var bytes = new byte[4];
-                stream.Position = 0;
-                stream.ReadExactly(bytes);
-                return (DragDropEffects)BitConverter.ToInt32(bytes, 0);
-            }
-        }
-        catch (Exception ex) when (ex is COMException or InvalidOperationException or IOException)
-        {
-            // 知らせが無い、または読めないなら、返り値のとおりとみなす
-        }
-
-        return returned;
-    }
-
-    /// <summary>
-    /// 書庫ごとのドラッグのフォルダーに、前のドラッグで取り出したものが、ファイルとフォルダーを逆にして残っているか (#401)。
-    /// 同じ種類で残っているものは、今までどおり使い回す。
-    /// </summary>
-    /// <remarks>調べる途中で失敗したときも、残っているものとみなして新しいフォルダーに取り出す。</remarks>
-    private bool LeftoverInTheWay(EntrySelection names, List<EntryRow> rows, string directory)
-        => EntrySelection.LeftoverInTheWay(
-            Contents!.Root, names,
-            rows.Where(static r => r.Entry is null && r.Folder is not null)
-                .Select(static r => ArchivePath.ToSafeRelativePath(r.Folder!.FullPath))
-                .OfType<string>()
-                .ToList(),
-            directory);
-
-    /// <summary>
-    /// 取り出す量が多すぎないかを確かめる。多い場合は「展開」を勧める。
-    /// </summary>
-    private bool ConfirmDragOutSize(EntrySelection names)
-    {
-        // 数はファイルとフォルダーの項目の合計。大きさはファイルだけで量る (#401)
-        long totalBytes = 0;
-        void Measure(ArchiveFolder folder)
-        {
-            foreach (var file in folder.Files)
-            {
-                if (names.Files.Contains(file.SourceName))
-                {
-                    totalBytes += file.Length;
-                }
-            }
-
-            foreach (var child in folder.Folders)
-            {
-                Measure(child);
-            }
-        }
-
-        Measure(Contents!.Root);
-
-        if (names.Count <= DragOutFileLimit && totalBytes <= DragOutByteLimit)
-        {
-            return true;
-        }
-
-        MessageBox.Show(
-            this,
-            Strings.DragTooLarge(
-                DragOutFileLimit, DragOutByteLimit / 1024 / 1024,
-                names.Count, totalBytes / 1024 / 1024),
-            AppName, MessageBoxButton.OK, MessageBoxImage.Information);
-
-        return false;
-    }
-
     // ------------------------------------------------------------------ 書庫内の移動 (#43)
 
     /// <summary>
@@ -6251,99 +6662,111 @@ public partial class MainWindow : Window
     /// <summary>掴んだ項目を書庫内の別のフォルダへ移す。</summary>
     private async Task MoveInArchiveAsync(InternalMove move, ArchiveFolder target)
     {
-        if (!CanEdit || Contents is null)
-        {
-            return;
-        }
-
-        if (!TryGetPassword(out var password))
-        {
-            return;
-        }
-
-        // 移した先に同じ名前があると、どちらかが失われる。先に断る
-        var conflicts = move.Items
-            .Where(item => target.Folders.Any(
-                       f => string.Equals(f.Name, item.Name, StringComparison.OrdinalIgnoreCase))
-                   || target.Files.Any(
-                       f => string.Equals(f.Name, item.Name, StringComparison.OrdinalIgnoreCase)))
-            .Select(static item => item.Name)
-            .ToList();
-
-        if (conflicts.Count > 0)
-        {
-            MessageBox.Show(
-                this,
-                Strings.MoveConflict(string.Join(
-                    Environment.NewLine, conflicts.Take(5).Select(static c => "  " + c))),
-                AppName, MessageBoxButton.OK, MessageBoxImage.Warning);
-            return;
-        }
-
-        var changes = move.Items
-            .Select(item => new PathChange(
-                item.Path,
-                target.FullPath.Length == 0 ? item.Name : target.FullPath + "/" + item.Name,
-                item.IsFolder))
-            .ToList();
-
-        var archivePath = Contents.FilePath;
-
-        using var cancellation = new CancellationTokenSource();
-        _cancellation = cancellation;
-        SetBusy(true);
-
-        var progress = new Progress<int>(done =>
-        {
-            StatusMessage.Text = Strings.Moving(done);
-        });
-
-        RenameResult? result = null;
-        var undo = await BeginUndoAsync(archivePath, UndoKind.Move);
         try
         {
-            result = await Task.Run(() => password is null
-                ? ZipArchiveWriter.Move(archivePath, changes, progress, cancellation.Token)
-                : ZipEncryptedWriter.Move(
-                    archivePath, changes, password, progress, cancellation.Token));
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
-        {
-            ForgetPasswordAfterRewrite(ex, archivePath);
-            ShowIdleStatus();
-            MessageBox.Show(
-                this,
-                Strings.MoveFailed(Strings.Reason(ex)),
-                AppName, MessageBoxButton.OK, MessageBoxImage.Warning);
+            // COM の Drop 呼び出しと DoDragDrop を完了させてからパスワード入力や警告を出す (#446、#494)
+            await Dispatcher.Yield();
+
+            if (_closeWhenIdle || _windowClosing || !ContentsEditable || _cancellation is not null
+                || Contents is null
+                || !string.Equals(Contents.FilePath, move.ArchivePath, StringComparison.OrdinalIgnoreCase))
+            {
+                return;
+            }
+
+            if (!TryGetPassword(out var password))
+            {
+                return;
+            }
+
+            // 移した先に同じ名前があると、どちらかが失われる。先に断る
+            var conflicts = move.Items
+                .Where(item => target.Folders.Any(
+                           f => string.Equals(f.Name, item.Name, StringComparison.OrdinalIgnoreCase))
+                       || target.Files.Any(
+                           f => string.Equals(f.Name, item.Name, StringComparison.OrdinalIgnoreCase)))
+                .Select(static item => item.Name)
+                .ToList();
+
+            if (conflicts.Count > 0)
+            {
+                MessageBox.Show(
+                    this,
+                    Strings.MoveConflict(string.Join(
+                        Environment.NewLine, conflicts.Take(5).Select(static c => "  " + c))),
+                    AppName, MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
+
+            var changes = move.Items
+                .Select(item => new PathChange(
+                    item.Path,
+                    target.FullPath.Length == 0 ? item.Name : target.FullPath + "/" + item.Name,
+                    item.IsFolder))
+                .ToList();
+
+            var archivePath = Contents.FilePath;
+
+            using var cancellation = new CancellationTokenSource();
+            _cancellation = cancellation;
+            SetBusy(true);
+
+            var progress = new Progress<int>(done =>
+            {
+                StatusMessage.Text = Strings.Moving(done);
+            });
+
+            RenameResult? result = null;
+            var undo = await BeginUndoAsync(archivePath, UndoKind.Move);
+            try
+            {
+                result = await Task.Run(() => password is null
+                    ? ZipArchiveWriter.Move(archivePath, changes, progress, cancellation.Token)
+                    : ZipEncryptedWriter.Move(
+                        archivePath, changes, password, progress, cancellation.Token));
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
+            {
+                ForgetPasswordAfterRewrite(ex, archivePath);
+                ShowIdleStatus();
+                MessageBox.Show(
+                    this,
+                    Strings.MoveFailed(Strings.Reason(ex)),
+                    AppName, MessageBoxButton.OK, MessageBoxImage.Warning);
+            }
+            finally
+            {
+                _undoHistory.Complete(undo);
+                _cancellation = null;
+                SetBusy(false);
+            }
+
+            if (_closeWhenIdle || result is null)
+            {
+                return;
+            }
+
+            if (result.Cancelled)
+            {
+                StatusMessage.Text = Strings.MoveCancelled;
+                return;
+            }
+
+            // 書庫が変わったので開き直す。移動先を見せたほうが結果が分かりやすい
+            _pendingInternalMove = false;
+            await OpenArchiveAsync(archivePath, target.FullPath);
+
+            // うっかり落としたときに、戻せることに気付けるようにする (#260)
+            StatusMessage.Text = Strings.WithUndoHint(Strings.MoveDone(move.Items.Count));
         }
         finally
         {
-            _undoHistory.Complete(undo);
-            _cancellation = null;
-            SetBusy(false);
-
-            if (_closeWhenIdle)
+            _pendingInternalMove = false;
+            if (_closeWhenIdle && _cancellation is null && !_materializingDrag)
             {
                 Close();
             }
         }
-
-        if (_closeWhenIdle || result is null)
-        {
-            return;
-        }
-
-        if (result.Cancelled)
-        {
-            StatusMessage.Text = Strings.MoveCancelled;
-            return;
-        }
-
-        // 書庫が変わったので開き直す。移動先を見せたほうが結果が分かりやすい
-        await OpenArchiveAsync(archivePath, target.FullPath);
-
-        // うっかり落としたときに、戻せることに気付けるようにする (#260)
-        StatusMessage.Text = Strings.WithUndoHint(Strings.MoveDone(move.Items.Count));
     }
 
     // ------------------------------------------------------------------ 展開
@@ -6449,7 +6872,7 @@ public partial class MainWindow : Window
     /// </param>
     private async Task OpenWithDefaultAppAsync(ArchiveEntry entry, bool inNewTab = false)
     {
-        if (Contents is null || _cancellation is not null)
+        if (Contents is null || IsBusy)
         {
             return;
         }
@@ -6605,10 +7028,19 @@ public partial class MainWindow : Window
         }
 
         _tempUnavailableReported = true;
-        MessageBox.Show(
-            this,
-            Strings.TempUnavailableDetail(TempWorkspace.Root, Strings.Reason(ex)),
-            AppName, MessageBoxButton.OK, MessageBoxImage.Warning);
+        var detail = Strings.TempUnavailableDetail(TempWorkspace.Root, Strings.Reason(ex));
+        Dispatcher.BeginInvoke(() =>
+        {
+            if (_windowClosing || _windowClosed)
+            {
+                return;
+            }
+
+            MessageBox.Show(
+                this,
+                detail,
+                AppName, MessageBoxButton.OK, MessageBoxImage.Warning);
+        });
     }
 
     /// <summary>ファイルの大きさ。無い場合や読めない場合は -1。</summary>
@@ -6838,7 +7270,7 @@ public partial class MainWindow : Window
 
     private async void ExtractButton_Click(object sender, RoutedEventArgs e)
     {
-        if (Contents is null)
+        if (Contents is null || IsBusy)
         {
             return;
         }
@@ -7006,6 +7438,11 @@ public partial class MainWindow : Window
         string archivePath, ArchiveFormat format, NameReading reading, EntrySelection? selection, string destination,
         ExtractOverwrite overwrite, IReadOnlySet<string> declined, string? basePath = null)
     {
+        if (IsBusy)
+        {
+            return;
+        }
+
         // パスワード付きの書庫では、始める前に合言葉を用意する (#20)
         if (!TryGetPassword(out var password, selection))
         {
@@ -7080,7 +7517,7 @@ public partial class MainWindow : Window
     /// </remarks>
     private async Task InspectArchiveAsync()
     {
-        if (Contents is not { } contents)
+        if (Contents is not { } contents || IsBusy)
         {
             return;
         }
@@ -7180,7 +7617,7 @@ public partial class MainWindow : Window
     /// <param name="question">尋ねる文。開けなかったときは断りも含む。</param>
     private async void OfferSalvage(string path, string question)
     {
-        if (_cancellation is not null || _closeWhenIdle)
+        if (IsBusy || _closeWhenIdle)
         {
             return;
         }
@@ -7333,7 +7770,7 @@ public partial class MainWindow : Window
     /// <summary>その書庫のタブへ切り替え、書庫内のパスの項目を選んだ状態にする。</summary>
     private void JumpTo(string archivePath, string entryPath)
     {
-        if (_cancellation is not null
+        if (IsBusy
             || !TrySwitchToOpenArchive(archivePath)
             || Contents is not { } contents)
         {
@@ -7423,6 +7860,11 @@ public partial class MainWindow : Window
 
     private async Task SplitFileAsync()
     {
+        if (IsBusy)
+        {
+            return;
+        }
+
         var dialog = new SplitDialog(this, Contents?.FilePath, _settings.SplitChunkSize, _settings.SplitMakeBatch);
 
         if (dialog.ShowDialog() != true)
@@ -7513,7 +7955,7 @@ public partial class MainWindow : Window
 
     private void Window_Closing(object sender, System.ComponentModel.CancelEventArgs e)
     {
-        if (_cancellation is null)
+        if (_cancellation is null && !_materializingDrag && !_pendingInternalMove)
         {
             // 反映していない編集が残っていれば先に尋ねる (#16)。
             // 反映してから閉じる場合は、書き戻しが済んだ時点で閉じ直す。
@@ -7523,6 +7965,8 @@ public partial class MainWindow : Window
                 return;
             }
 
+            _windowClosing = true;
+            Volatile.Write(ref _pendingAsyncSession, null);
             _editWatch?.Stop();
 
             // ルールの検査結果の印は、本体と一緒に消える。適用していないか尋ねても意味がない (#166)
@@ -7534,8 +7978,7 @@ public partial class MainWindow : Window
             SettingsStore.TrySave(_settings);
 
             // 既定のアプリで開くために取り出したファイルを消す (#12)。
-            // 開いたままのアプリに掴まれている分は消せないが、それは次回起動時に
-            // 片付ける。ここで待たされてアプリが終われないほうが困る。
+            // 開いたままのアプリに掴まれている分や非同期コピー中の分は次回起動時に片付ける (#494)。
             _temp?.Dispose();
             _temp = null;
             return;
@@ -7546,14 +7989,23 @@ public partial class MainWindow : Window
         e.Cancel = true;
         _closeWhenIdle = true;
 
-        if (!_cancellation.IsCancellationRequested)
+        if (_cancellation is not null)
         {
-            CancelButton.IsEnabled = false;
-            StatusMessage.Text = Strings.Stopping;
-            _cancellation.Cancel();
-        }
+            if (!_cancellation.IsCancellationRequested)
+            {
+                CancelButton.IsEnabled = false;
+                StatusMessage.Text = Strings.Stopping;
+                _cancellation.Cancel();
+            }
 
-        WatchForStuckWork(_cancellation);
+            WatchForStuckWork(_cancellation);
+        }
+    }
+
+    protected override void OnClosed(EventArgs e)
+    {
+        _windowClosed = true;
+        base.OnClosed(e);
     }
 
     /// <summary>
@@ -7798,6 +8250,9 @@ public partial class MainWindow : Window
     internal void RecoverFromUnhandledError()
     {
         _cancellation = null;
+        Volatile.Write(ref _pendingAsyncSession, null);
+        _materializingDrag = false;
+        _pendingInternalMove = false;
         _draggingOut = false;
         _askingAboutEdit = false;
         SetBusy(false);
@@ -8308,7 +8763,7 @@ public partial class MainWindow : Window
     /// <summary>「戻る」か「進む」で、履歴の 1 つ先へ移る (#309)。消えたフォルダーは飛ばす。</summary>
     private void WalkHistory(bool back)
     {
-        if (Tab is not { } tab)
+        if (IsBusy || Tab is not { } tab)
         {
             return;
         }
@@ -8348,6 +8803,11 @@ public partial class MainWindow : Window
     /// </summary>
     private void GoUp()
     {
+        if (IsBusy)
+        {
+            return;
+        }
+
         // 書庫全体を探しているので、結果に「一つ上」は無い
         if (Searching)
         {
@@ -8581,7 +9041,7 @@ public partial class MainWindow : Window
     /// <summary>書庫内のパスのフォルダへ移る。</summary>
     private void GoTo(string path)
     {
-        if (_cancellation is not null
+        if (IsBusy
             || Contents is not { } contents
             || FindFolder(contents.Root, path) is not { } folder)
         {
@@ -8878,7 +9338,7 @@ public partial class MainWindow : Window
         var encoding = new MenuItem
         {
             Header = Strings.NameEncodingMenu,
-            IsEnabled = Contents is { LegacyNameBytes.Count: > 0 } && _cancellation is null,
+            IsEnabled = Contents is { LegacyNameBytes.Count: > 0 } && !IsBusy,
         };
         encoding.Items.Add(new MenuItem());
         encoding.SubmenuOpened += NameEncodingMenu_SubmenuOpened;
@@ -8969,7 +9429,7 @@ public partial class MainWindow : Window
     /// </remarks>
     private async Task ChooseNameReadingAsync(NameReading reading)
     {
-        if (Contents is not { } contents || _cancellation is not null)
+        if (Contents is not { } contents || IsBusy)
         {
             return;
         }
@@ -9531,6 +9991,11 @@ public partial class MainWindow : Window
     /// </remarks>
     private void SpeedButton_Click(object sender, RoutedEventArgs e)
     {
+        if (IsBusy)
+        {
+            return;
+        }
+
         var temp = EnsureWorkspace()?.Directory ?? Path.GetTempPath();
 
         new SpeedWindow(this, temp, _settings.SpeedResult, result =>
@@ -9818,7 +10283,7 @@ public partial class MainWindow : Window
     /// </remarks>
     private async Task RecheckAsync()
     {
-        if (Contents is null || _cancellation is not null)
+        if (Contents is null || IsBusy)
         {
             return;
         }
@@ -9898,7 +10363,7 @@ public partial class MainWindow : Window
 
         // 開いた時点では言っていないので、ここで言う (#91)。
         // 読み込めない行は当てていないので、違反が無くても全部を確かめたと思わせない (#421)
-        if (_cancellation is null)
+        if (!IsBusy)
         {
             StatusMessage.Text = DescribeArchive(tab.Contents, audit)
                 + (dropped > 0 ? " / " + Strings.RuleAuditDroppedShort(dropped) : string.Empty);
@@ -10072,7 +10537,7 @@ public partial class MainWindow : Window
         _ruleAudit?.ApplyLanguage();
 
         // 処理中はその経過を消さない。終われば次の表示で切り替わる
-        if (_cancellation is null)
+        if (!IsBusy)
         {
             RefreshStatusTexts();
         }

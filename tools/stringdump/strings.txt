@@ -967,10 +967,6 @@ Deleting
   ja  削除しています…
   en  Deleting…
 
-DragButtonReleased
-  ja  展開中にマウスのボタンが離されました。もう一度ドラッグしてください
-  en  The mouse button was released during extraction. Drag the items again
-
 DragCancelled
   ja  展開を中止しました
   en  Extracting was called off
@@ -1040,23 +1036,23 @@ DragSameTarget (preview:   報告書.pdf ⏎   写真.jpg ⏎   メモ.txt, more
       |   写真.jpg
       |   メモ.txt⟧
       | 
-      | ツールバーの「展開」を使用してください。入らない項目は、展開の結果に「上書きできなかった項目」として出ます。
+      | ツールバーの「展開」を使用してください。
   en  Some items have the same name as another item, so the selected items cannot be extracted by dragging. The following items would be left out.
       | ⟦  報告書.pdf
       |   写真.jpg
       |   メモ.txt⟧
       | 
-      | Use Extract on the toolbar instead. The items left out are shown in the result as items that could not be overwritten.
+      | Use Extract on the toolbar instead.
 
 DragTooLarge (fileLimit: 3, megabyteLimit: 1048576, count: 3, megabytes: 1048576)
-  ja  ドラッグで展開できるのは 3 個 / 1,048,576 MB までです。
+  ja  このドロップ先へドラッグで展開できるのは 3 個 / 1,048,576 MB までです。
       | 選択されているのは 3 個 / 1,048,576 MB です。
       | 
-      | ツールバーの「展開」を使用してください。
-  en  Dragging can extract up to 3 items / 1,048,576MB.
+      | エクスプローラーへドラッグするか、ツールバーの「展開」を使用してください。
+  en  Dragging to this drop target can extract up to 3 items / 1,048,576MB.
       | You have selected 3 items / 1,048,576MB.
       | 
-      | Use Extract on the toolbar instead.
+      | Drag to File Explorer or use Extract on the toolbar instead.
 
 DriveCannotBeAdded
   ja  ドライブ全体は追加できません。

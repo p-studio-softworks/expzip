@@ -35,6 +35,16 @@ internal sealed record ExtractResult(
     public IReadOnlyList<string> SkippedNames { get; init; } = SkippedNames ?? [];
 
     /// <summary>
+    /// <see cref="SkippedNames"/> の項目の種類 (#435、#494)。同じ数・同じ順。
+    /// 足りない分はファイル。
+    /// </summary>
+    public IReadOnlyList<ItemKind> SkippedKinds { get; init; } = [];
+
+    /// <summary>飛ばした項目の名前と種類。<see cref="SkippedNames"/> と同じ順。</summary>
+    public IReadOnlyList<(string Name, ItemKind Kind)> SkippedItems()
+        => SkippedNames.Select((n, i) => (n, i < SkippedKinds.Count ? SkippedKinds[i] : ItemKind.File)).ToList();
+
+    /// <summary>
     /// 置き換えられなかった項目と理由 (#372)。同じ名前のフォルダーがある、アクセス権で書き込みが禁じられている、使用中など。書庫の順。
     /// </summary>
     public IReadOnlyList<(string Name, string Reason)> NotReplaced { get; init; } = [];
@@ -104,6 +114,7 @@ internal sealed record ExtractResult(
         {
             CreatedFolders = CreatedFolders + links.CreatedFolders,
             PasswordMismatch = PasswordMismatch || links.PasswordMismatch,
+            SkippedKinds = [.. SkippedItems().Select(static n => n.Kind), .. links.SkippedItems().Select(static n => n.Kind)],
             NotReplaced = [.. NotReplaced, .. links.NotReplaced],
             NotReplacedKinds = [.. NotReplacedItems().Select(static n => n.Kind), .. links.NotReplacedItems().Select(static n => n.Kind)],
             Links = [.. Links, .. links.Links],
