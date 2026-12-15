@@ -131,6 +131,60 @@ static int WantsQuiet(void)
     return 0;
 }
 
+/* 終了コード。-q で動かしたときに、どこで止まったかを見分けられるように分ける (#379) */
+#define EXIT_FAILED 1
+#define EXIT_BLOCKED 4
+
+/* 対策ソフトが止めたことを示すエラーか。Windows の定義が古い SDK に無いこともあるので、番号で書く */
+static int IsVirusError(DWORD error)
+{
+    return error == 225 /* ERROR_VIRUS_INFECTED */ || error == 226 /* ERROR_VIRUS_DELETED */;
+}
+
+/* 結合したファイルが見つからないとき。止めるのは正しいので、結合したものを消したり戻したりはしない (#379) */
+static void SayBlocked(void)
+{
+    Say(L"結合したファイルが見つかりません。ウイルス対策のソフトが止めた可能性があります。",
+        L"ファイルの結合", MB_ICONWARNING);
+    ExitProcess(EXIT_BLOCKED);
+}
+
+/*
+ * 名前を変えたあとで、結合したファイルを開き直す (#379)。開くと対策ソフトの検査が走り、止められていれば開けない。
+ * 対策ソフトが消している途中や、ほかのプログラムが一瞬開いているときは開けないことがあるので、少し待って何回か試す。
+ * 開けなくても、ファイルがあれば完了とする。正しく結合したファイルを、失敗と言わないため。
+ */
+static void CheckJoined(const WCHAR *target)
+{
+    int attempt;
+    DWORD error = 0;
+
+    for (attempt = 0; attempt < 5; attempt++)
+    {
+        HANDLE h = CreateFileW(target, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                               NULL, OPEN_EXISTING, 0, NULL);
+        if (h != INVALID_HANDLE_VALUE)
+        {
+            CloseHandle(h);
+            return;
+        }
+
+        error = GetLastError();
+        if (IsVirusError(error) || error == ERROR_FILE_NOT_FOUND)
+        {
+            SayBlocked();
+        }
+
+        Sleep(200);
+    }
+
+    if (GetFileAttributesW(target) == INVALID_FILE_ATTRIBUTES
+        && (GetLastError() == ERROR_FILE_NOT_FOUND || GetLastError() == ERROR_PATH_NOT_FOUND))
+    {
+        SayBlocked();
+    }
+}
+
 static unsigned long ReadU32(const unsigned char *p)
 {
     return (unsigned long)p[0] | ((unsigned long)p[1] << 8)
@@ -288,9 +342,9 @@ int WINAPI WinMainCRTStartup(void)
     /* 長い結合のあとで断らないように、先に確かめる。置き換えるときにも確かめる */
     if (GetFileAttributesW(target) != INVALID_FILE_ATTRIBUTES)
     {
-        Say(L"ファイルを結合できませんでした。既に同じ名前のファイルが存在する可能性があります。",
+        Say(L"ファイルを結合できませんでした。同じ名前のファイルかフォルダーが既にあります。",
             L"ファイルの結合", MB_ICONERROR);
-        ExitProcess(1);
+        ExitProcess(EXIT_FAILED);
     }
 
     /* 分割ファイルの全部と、自分に付いている MotW を見る。書き始める前に一時ファイルへ付ける */
@@ -309,9 +363,9 @@ int WINAPI WinMainCRTStartup(void)
     out = OpenTemporary(folder, temporary);
     if (out == INVALID_HANDLE_VALUE)
     {
-        Say(L"ファイルを結合できませんでした。既に同じ名前のファイルが存在する可能性があります。",
+        Say(L"ファイルを結合できませんでした。このフォルダーにファイルを書き込めません。",
             L"ファイルの結合", MB_ICONERROR);
-        ExitProcess(1);
+        ExitProcess(EXIT_FAILED);
     }
 
     ZoneApply(temporary);
@@ -329,26 +383,53 @@ int WINAPI WinMainCRTStartup(void)
         h = CreateFileW(part, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
         if (h == INVALID_HANDLE_VALUE)
         {
+            DWORD error = GetLastError();
             CloseHandle(out);
             DeleteFileW(temporary);
+            if (IsVirusError(error))
+            {
+                Say(L"分割ファイルを読み込めません。ウイルス対策のソフトが止めた可能性があります。",
+                    L"ファイルの結合", MB_ICONWARNING);
+                ExitProcess(EXIT_BLOCKED);
+            }
             Say(L"分割ファイルが足りません。すべての分割ファイルを同じフォルダーに置いてから、もう一度実行してください。",
                 L"ファイルの結合", MB_ICONERROR);
-            ExitProcess(1);
+            ExitProcess(EXIT_FAILED);
         }
 
         for (;;)
         {
-            if (!ReadFile(h, g_chunk, CHUNK, &got, NULL) || got == 0)
+            if (!ReadFile(h, g_chunk, CHUNK, &got, NULL))
+            {
+                DWORD error = GetLastError();
+                CloseHandle(h);
+                CloseHandle(out);
+                DeleteFileW(temporary);
+                if (IsVirusError(error))
+                {
+                    Say(L"分割ファイルを読み込めません。ウイルス対策のソフトが止めた可能性があります。",
+                        L"ファイルの結合", MB_ICONWARNING);
+                    ExitProcess(EXIT_BLOCKED);
+                }
+                Say(L"分割ファイルを読み込めませんでした。", L"ファイルの結合", MB_ICONERROR);
+                ExitProcess(EXIT_FAILED);
+            }
+            if (got == 0)
             {
                 break;
             }
             if (!WriteFile(out, g_chunk, got, &wrote, NULL) || wrote != got)
             {
+                DWORD error = GetLastError();
                 CloseHandle(h);
                 CloseHandle(out);
                 DeleteFileW(temporary);
+                if (IsVirusError(error))
+                {
+                    SayBlocked();
+                }
                 Say(L"書き込みに失敗しました。ディスクの空き容量を確認してください。", L"ファイルの結合", MB_ICONERROR);
-                ExitProcess(1);
+                ExitProcess(EXIT_FAILED);
             }
             crc = UpdateCrc(crc, g_chunk, got);
             total += got;
@@ -365,17 +446,32 @@ int WINAPI WinMainCRTStartup(void)
         DeleteFileW(temporary);
         Say(L"結合したファイルが元のファイルと一致しませんでした。分割ファイルが壊れているか、揃っていない可能性があります。",
             L"ファイルの結合", MB_ICONERROR);
-        ExitProcess(1);
+        ExitProcess(EXIT_FAILED);
     }
 
     /* 上書きの指定はしない。結合の間に同じ名前ができていたら、元のファイルを残す */
     if (!MoveFileExW(temporary, target, 0))
     {
+        DWORD error = GetLastError();
         DeleteFileW(temporary);
-        Say(L"ファイルを結合できませんでした。既に同じ名前のファイルが存在する可能性があります。",
+        if (error == ERROR_ALREADY_EXISTS || error == ERROR_FILE_EXISTS)
+        {
+            Say(L"ファイルを結合できませんでした。同じ名前のファイルかフォルダーが既にあります。",
+                L"ファイルの結合", MB_ICONERROR);
+            ExitProcess(EXIT_FAILED);
+        }
+        /* 一時的な名前のものが無い。書き終えたあとで止められた (#379) */
+        if (IsVirusError(error) || error == ERROR_FILE_NOT_FOUND)
+        {
+            SayBlocked();
+        }
+        Say(L"ファイルを結合できませんでした。結合したファイルの名前を元の名前に変更できません。",
             L"ファイルの結合", MB_ICONERROR);
-        ExitProcess(1);
+        ExitProcess(EXIT_FAILED);
     }
+
+    /* 名前を変えたあとで止められると、結合したファイルは無くなる。完了と言う前に確かめる (#379) */
+    CheckJoined(target);
 
     Say(L"結合が完了し、元のファイルと一致することを確認しました。", L"ファイルの結合", MB_ICONINFORMATION);
     ExitProcess(0);

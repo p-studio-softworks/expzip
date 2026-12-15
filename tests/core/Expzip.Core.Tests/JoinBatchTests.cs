@@ -452,6 +452,57 @@ public sealed class JoinBatchTests
         Assert.Equal(place.Bytes(300 * 1024), File.ReadAllBytes(Path.Combine(place.Output, name)));
     }
 
+    /// <summary>
+    /// 結合用のプログラムは、元の名前にファイルかフォルダーが既にあれば結合せず、1 を返す (#379)。
+    /// 対策ソフトが止めたときの 4 は、偽装した名前の実行ファイルを作ることになるので、ここでは確かめない (テスト用の PC で確かめた)。
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void 結合用のプログラムは元の名前に何かあれば結合せずに1を返す(bool folder)
+    {
+        using var place = new Place();
+        var source = place.Source("data.bin", 300 * 1024);
+        var result = FileSplitter.Split(source, place.Output, FileSplitter.MinimumChunk);
+        var target = Path.Combine(place.Output, "data.bin");
+        if (folder)
+        {
+            Directory.CreateDirectory(target);
+        }
+        else
+        {
+            File.WriteAllText(target, "本人のファイル");
+        }
+
+        var (code, output) = RunJoiner(Path.Combine(place.Output, result.JoinerName));
+
+        Assert.True(code == 1, output);
+        if (folder)
+        {
+            Assert.Empty(Directory.EnumerateFileSystemEntries(target));
+        }
+        else
+        {
+            Assert.Equal("本人のファイル", File.ReadAllText(target));
+        }
+
+        Assert.Empty(Directory.EnumerateFiles(place.Output, "~*.tmp"));
+    }
+
+    [Fact]
+    public void 結合用のプログラムは結合できたら0を返し一時ファイルを残さない()
+    {
+        using var place = new Place();
+        var source = place.Source("data.bin", 300 * 1024);
+        var result = FileSplitter.Split(source, place.Output, FileSplitter.MinimumChunk);
+
+        var (code, output) = RunJoiner(Path.Combine(place.Output, result.JoinerName));
+
+        Assert.True(code == 0, output);
+        Assert.Equal(place.Bytes(300 * 1024), File.ReadAllBytes(Path.Combine(place.Output, "data.bin")));
+        Assert.Empty(Directory.EnumerateFiles(place.Output, "~*.tmp"));
+    }
+
     [Fact]
     public void 除いた名前に別のファイルがあれば何も書かずに止める()
     {

@@ -111,7 +111,7 @@ Check '元と同じファイルができる' ((Test-Path $joined) -and (Get-File
 Section 'もう一度実行したとき'
 $joiner = Start-Process (Join-Path $output '資料.bin.exe') -WorkingDirectory $output -PassThru
 $message = Read-NativeMessage $joiner
-Check '同じ名前があると言う' ($message -and $message.Text -eq 'ファイルを結合できませんでした。既に同じ名前のファイルが存在する可能性があります。') $(if ($message) { $message.Text })
+Check '同じ名前があると言う' ($message -and $message.Text -eq 'ファイルを結合できませんでした。同じ名前のファイルかフォルダーが既にあります。') $(if ($message) { $message.Text })
 $joiner.WaitForExit(10000) | Out-Null
 if (-not $joiner.HasExited) { $joiner.Kill() }
 Check '元のファイルを壊さない' ((Get-FileHash $joined -Algorithm SHA256).Hash -eq $hash)
