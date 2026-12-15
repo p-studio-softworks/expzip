@@ -570,6 +570,26 @@ internal static partial class Strings
         $"{path} を作成しました ({length:N0} バイト)",
         $"Created {path} ({length:N0} bytes)");
 
+    /// <summary>保存ウィンドウで選んだ名前から文字の向きを変える文字を除いて作成した (#380)。</summary>
+    public static string SfxNameStripped(string name) => Pick(
+        $"ファイル名から文字の向きを変える特殊な文字を除き、「{name}」として作成しました。",
+        $"Removed the special characters that change the text direction from the file name and created \"{name}\".");
+
+    /// <summary>自己解凍書庫の名前 (向きを変える文字を除いたもの) に、別のものが既にある (#380)。</summary>
+    public static string SfxNameTaken(string name) => Pick(
+        $"保存先に「{name}」という名前のファイルまたはフォルダーが既にあるため、自己解凍書庫を作成できません。",
+        $"The self-extracting archive cannot be created because the destination already contains a file or folder named \"{name}\".");
+
+    /// <summary>向きを変える文字を除くと名前が空になり、自己解凍書庫の名前を決められない (#380)。</summary>
+    public static string SfxNameOnlyBidi => Pick(
+        "文字の向きを変える特殊な文字を除くとファイル名が空になるため、自己解凍書庫を作成できません。",
+        "The self-extracting archive cannot be created because removing the special characters that change the text direction leaves the file name empty.");
+
+    /// <summary>最後の守り。実行ファイルの名前に文字の向きを変える文字が残っていた (#373、#380)。</summary>
+    public static string BidiFileNameBlocked => Pick(
+        "ファイル名に文字の向きを変える特殊な文字が含まれているため、実行ファイルを作成できません。",
+        "An executable file cannot be created because the file name contains a special character that changes the text direction.");
+
     public static string SfxSameFile => Pick(
         "元の書庫と同じファイル名では保存できません。",
         "It cannot be saved over the archive it is made from.");
@@ -3653,6 +3673,13 @@ internal static partial class Strings
             // 分割で作る結合用のプログラムの名前 (#373)
             Expzip.Splitting.JoinerNameException { Taken: { } taken } => SplitJoinerNameTaken(taken),
             Expzip.Splitting.JoinerNameException => SplitNameOnlyBidi,
+
+            // 自己解凍書庫の名前 (#380)
+            Expzip.Archives.SfxNameException { Taken: { } taken } => SfxNameTaken(taken),
+            Expzip.Archives.SfxNameException => SfxNameOnlyBidi,
+
+            // 実行ファイルの名前の最後の守り (#373、#380)
+            Expzip.Inspection.BidiFileNameException => BidiFileNameBlocked,
 
             // 標準入力から作った RAR など (#336)。今の読む部品では展開できないので、読む前に断る
             Expzip.Archives.RarSizeUnknownException { After: false } => Pick(

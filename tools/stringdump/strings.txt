@@ -272,6 +272,10 @@ BackTooltip
   ja  戻る (Alt + 左方向キー)
   en  Back (Alt + Left Arrow)
 
+BidiFileNameBlocked
+  ja  ファイル名に文字の向きを変える特殊な文字が含まれているため、実行ファイルを作成できません。
+  en  An executable file cannot be created because the file name contains a special character that changes the text direction.
+
 Bullet
   ja  ・
   en  - 
@@ -3437,6 +3441,18 @@ SfxFailed (path: C:\Users\user\Desktop\資料.zip, reason: C:\Users\user\Desktop
 SfxFilter
   ja  自己解凍書庫 (*.exe)|*.exe
   en  Self-extracting archives (*.exe)|*.exe
+
+SfxNameOnlyBidi
+  ja  文字の向きを変える特殊な文字を除くとファイル名が空になるため、自己解凍書庫を作成できません。
+  en  The self-extracting archive cannot be created because removing the special characters that change the text direction leaves the file name empty.
+
+SfxNameStripped (name: 報告書.pdf)
+  ja  ファイル名から文字の向きを変える特殊な文字を除き、「⟦報告書.pdf⟧」として作成しました。
+  en  Removed the special characters that change the text direction from the file name and created "⟦報告書.pdf⟧".
+
+SfxNameTaken (name: 報告書.pdf)
+  ja  保存先に「⟦報告書.pdf⟧」という名前のファイルまたはフォルダーが既にあるため、自己解凍書庫を作成できません。
+  en  The self-extracting archive cannot be created because the destination already contains a file or folder named "⟦報告書.pdf⟧".
 
 SfxRejected (reason: NotZip)
   ja  自己解凍書庫にできるのは ZIP のみです。

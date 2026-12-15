@@ -5059,7 +5059,7 @@ public partial class MainWindow : Window
             Filter = Strings.SfxFilter,
             DefaultExt = SfxWriter.Extension,
             AddExtension = true,
-            FileName = Path.GetFileNameWithoutExtension(contents.FilePath) + SfxWriter.Extension,
+            FileName = SfxWriter.SuggestedName(contents.FilePath),
             OverwritePrompt = true,
         };
 
@@ -5075,12 +5075,33 @@ public partial class MainWindow : Window
             return;
         }
 
-        // 元の書庫そのものに書き込ませない。読みながら書くことになる
-        if (string.Equals(dialog.FileName, contents.FilePath, StringComparison.OrdinalIgnoreCase))
+        // 保存ウィンドウで選んだファイル名に向きを変える制御文字があれば除いて作成する (#380)
+        SfxDestination destination;
+        try
+        {
+            destination = SfxWriter.ResolveDestination(dialog.FileName);
+        }
+        catch (Exception ex) when (ex is SfxNameException or ReservedNameException or BidiFileNameException)
+        {
+            var message = ex is ReservedNameException reserved
+                ? Strings.SfxFailed(reserved.TargetPath, Strings.Reason(reserved))
+                : Strings.Reason(ex);
+            MessageBox.Show(
+                this,
+                message,
+                AppName, MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
+
+        // 元の書庫そのものに書き込ませない。読みながら書くことになる。向きを変える文字を除いたあとの名前で比べる (#380)
+        if (string.Equals(
+                Path.GetFullPath(destination.Path),
+                Path.GetFullPath(contents.FilePath),
+                StringComparison.OrdinalIgnoreCase))
         {
             MessageBox.Show(
                 this,
-                Strings.SfxFailed(dialog.FileName, Strings.SfxSameFile),
+                Strings.SfxFailed(destination.Path, Strings.SfxSameFile),
                 AppName, MessageBoxButton.OK, MessageBoxImage.Warning);
             return;
         }
@@ -5095,7 +5116,11 @@ public partial class MainWindow : Window
         try
         {
             await Task.Run(
-                () => SfxWriter.Create(archivePath, dialog.FileName, cancellation.Token),
+                () => SfxWriter.Create(
+                    archivePath,
+                    destination.Path,
+                    cancellation.Token,
+                    overwrite: !destination.Stripped),
                 cancellation.Token);
         }
         catch (OperationCanceledException)
@@ -5109,7 +5134,7 @@ public partial class MainWindow : Window
             ShowIdleStatus();
             MessageBox.Show(
                 this,
-                Strings.SfxFailed(dialog.FileName, Strings.Reason(ex)),
+                Strings.SfxFailed(destination.Path, Strings.Reason(ex)),
                 AppName, MessageBoxButton.OK, MessageBoxImage.Warning);
             return;
         }
@@ -5119,7 +5144,14 @@ public partial class MainWindow : Window
             SetBusy(false);
         }
 
-        StatusMessage.Text = Strings.SfxDone(dialog.FileName, TryGetLength(dialog.FileName));
+        StatusMessage.Text = Strings.SfxDone(destination.Path, TryGetLength(destination.Path));
+        if (destination.Stripped)
+        {
+            MessageBox.Show(
+                this,
+                Strings.SfxNameStripped(Path.GetFileName(destination.Path)),
+                AppName, MessageBoxButton.OK, MessageBoxImage.Information);
+        }
     }
 
     // ------------------------------------------------------------------ ドラッグアウト (#17)

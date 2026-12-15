@@ -169,7 +169,7 @@ internal static class FileSplitter
                 AtomicFile.CommitAll(written);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException
-                                       && !replaceJoiner && Occupied(joinerPath))
+                                       && !replaceJoiner && AtomicFile.Occupied(joinerPath))
             {
                 // 分割の間に、文字を除いた結合用のプログラムの名前に何かが置かれた。置き換えずに止まったので、その名前を挙げて知らせる (#373)
                 throw new JoinerNameException(Path.GetFileName(joinerPath));
@@ -237,22 +237,11 @@ internal static class FileSplitter
             throw new ReservedNameException(path);
         }
 
-        return Guard(path);
+        return Inspection.BidiControl.GuardExecutableName(path);
     }
 
     /// <summary>結合用のバッチファイルのパス。作れる名前 (<see cref="JoinBatch.CanMake"/>) のときだけ呼ぶ。</summary>
-    private static string BatchPath(string target) => Guard(target + ".cmd");
-
-    /// <summary>
-    /// 最後の守り。文字の向きを変える制御文字が残った名前の実行ファイルを作らない (#373)。
-    /// </summary>
-    /// <remarks>
-    /// 名前を決める処理があとで壊れても、アプリを使う人の PC にもテストを走らせる PC にも、偽装した名前の実行ファイルを作らない。
-    /// </remarks>
-    private static string Guard(string path)
-        => Inspection.BidiControl.Contains(Path.GetFileName(path))
-            ? throw new InvalidOperationException("結合用のファイルの名前に、文字の向きを変える文字が残っている")
-            : path;
+    private static string BatchPath(string target) => Inspection.BidiControl.GuardExecutableName(target + ".cmd");
 
     /// <summary>
     /// 結合用のプログラムの名前にあるものを置き換えてよいか。
@@ -274,7 +263,7 @@ internal static class FileSplitter
             return true;
         }
 
-        if (!Occupied(joinerPath))
+        if (!AtomicFile.Occupied(joinerPath))
         {
             return false;
         }
@@ -286,20 +275,6 @@ internal static class FileSplitter
         }
 
         throw new JoinerNameException(Path.GetFileName(joinerPath));
-    }
-
-    /// <summary>その名前に何かあるか。リンクはたどらず、フォルダーや壊れたリンクも「ある」とみなす。</summary>
-    private static bool Occupied(string path)
-    {
-        try
-        {
-            File.GetAttributes(path);
-            return true;
-        }
-        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
-        {
-            return false;
-        }
     }
 
     /// <summary>Expzip が、この元の名前から作った結合用のプログラムか。末尾の印と名前だけを読む。</summary>

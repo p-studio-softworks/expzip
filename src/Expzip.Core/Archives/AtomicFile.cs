@@ -308,22 +308,22 @@ internal sealed class AtomicFile : IDisposable
     /// 本来の名前には、どの時点でも古いか新しいかのファイルがある。強制終了や電源断では、組の一部だけが新しくなり、
     /// 一時的な名前が残ることがある。
     /// </remarks>
+    /// <summary>その名前に何かあるか。リンクはたどらず、フォルダーや壊れたリンクも「ある」とみなす (#373、#380)。</summary>
+    internal static bool Occupied(string path)
+    {
+        try
+        {
+            File.GetAttributes(path);
+            return true;
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return false;
+        }
+    }
+
     public static void CommitAll(IReadOnlyList<AtomicFile> files)
     {
-        static bool Occupied(string path)
-        {
-            try
-            {
-                // リンクはたどらない。壊れたリンクも「ある」とみなす
-                File.GetAttributes(path);
-                return true;
-            }
-            catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
-            {
-                return false;
-            }
-        }
-
         lock (Gate)
         {
             ThrowIfClosed();

@@ -35,6 +35,54 @@ internal static class SfxWriter
     /// <summary>スタブが扱える最大の件数。これを超えると ZIP64 になる。</summary>
     public const int CountLimit = 0xFFFF - 1;
 
+    /// <summary>
+    /// 保存ウィンドウに最初に入れる名前。書庫の名前の拡張子を <c>.exe</c> に変え、文字の向きを変える制御文字を除く (#380)。
+    /// </summary>
+    /// <remarks>
+    /// 書庫の名前に U+202E などがあると、そのままでは拡張子を偽装した名前の実行ファイルになる。
+    /// 除くと名前が空になるときは空を返し、保存ウィンドウの名前の欄を空にする。
+    /// </remarks>
+    public static string SuggestedName(string archivePath)
+    {
+        var name = Inspection.BidiControl.Strip(Path.GetFileNameWithoutExtension(archivePath));
+        return string.IsNullOrWhiteSpace(name) ? string.Empty : name + Extension;
+    }
+
+    /// <summary>
+    /// 保存ウィンドウで選んだパスから、実際に書き出すパスを決める (#380)。
+    /// ファイル名に文字の向きを変える制御文字があれば除き、名前を変えたことを返す。
+    /// </summary>
+    /// <remarks>
+    /// フォルダーの名前は見ず、ファイル名だけを確認する。
+    /// 向きを変える文字を除いた結果、拡張子の前の部分が空になる場合や、この Windows で装置を指す名前になる場合は作成しない。
+    /// </remarks>
+    /// <exception cref="SfxNameException">向きを変える文字を除くと名前が空になる場合。</exception>
+    /// <exception cref="ReservedNameException">向きを変える文字を除いた名前が、この Windows で装置を指す場合。</exception>
+    public static SfxDestination ResolveDestination(string chosenPath)
+    {
+        var fileName = Path.GetFileName(chosenPath);
+        var stripped = Inspection.BidiControl.Strip(fileName);
+        if (stripped == fileName)
+        {
+            return new SfxDestination(chosenPath, Stripped: false);
+        }
+
+        var stem = Path.GetFileNameWithoutExtension(stripped);
+        if (stripped.TrimEnd(' ', '.').Length == 0 || string.IsNullOrWhiteSpace(stem))
+        {
+            throw new SfxNameException(null);
+        }
+
+        var directory = Path.GetDirectoryName(chosenPath) ?? string.Empty;
+        var resolved = Path.Combine(directory, stripped);
+        if (ReservedNameException.IsReserved(resolved))
+        {
+            throw new ReservedNameException(resolved);
+        }
+
+        return new SfxDestination(Inspection.BidiControl.GuardExecutableName(resolved), Stripped: true);
+    }
+
     /// <summary>自己解凍書庫にできない理由。作れる場合は <see langword="null"/>。</summary>
     /// <remarks>
     /// 作ってから動かないと分かるのがいちばん困る。作る前に断る。
@@ -99,13 +147,25 @@ internal static class SfxWriter
     /// <param name="archivePath">元になる ZIP。</param>
     /// <param name="destinationPath">書き出す先。</param>
     /// <param name="cancellationToken">中断用。</param>
+    /// <param name="overwrite">同じ名前の既にあるファイルを置き換えてよいか。名前から文字を除いて変えたときは <see langword="false"/> (#380)。</param>
     /// <exception cref="IOException">読み書きに失敗した場合。</exception>
     /// <exception cref="OperationCanceledException">中断された場合。</exception>
     public static void Create(
         string archivePath,
         string destinationPath,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        bool overwrite = true)
     {
+        // 最後の守り。名前を決める処理があとで壊れても、偽装した名前の実行ファイルを作らない (#380)
+        Inspection.BidiControl.GuardExecutableName(destinationPath);
+
+        // 上書きしない指定のとき (向きを変える文字を除いて名前を変えたとき) は、書き始める前に確認する (#380)。
+        // 大きな書庫を書き終えてから作れないと分かるのを防ぐ
+        if (!overwrite && AtomicFile.Occupied(destinationPath))
+        {
+            throw new SfxNameException(Path.GetFileName(destinationPath));
+        }
+
         using var stub = typeof(SfxWriter).Assembly.GetManifestResourceStream(StubResource)
             ?? throw new InvalidOperationException(Strings.EmbeddedToolMissing(StubResource));
 
@@ -127,11 +187,56 @@ internal static class SfxWriter
         // 途中で止められても、書きかけは残らず、同じ名前の既にあるファイルも消えない (#320)。
         // 書庫に付いていた MotW は、書き出したものにも引き継ぐ (#12 と同じ考え方)。
         // 出所の分からないものから作った実行ファイルを、素性の確かなものに見せない
-        using var output = AtomicFile.Create(destinationPath, overwrite: true, MarkOfTheWeb.TryRead(archivePath));
-        stub.CopyTo(output.Stream);
-        CancellableCopy.Copy(source, output.Stream, cancellationToken);
-        output.Commit();
+        AtomicFile output;
+        try
+        {
+            output = AtomicFile.Create(destinationPath, overwrite, MarkOfTheWeb.TryRead(archivePath));
+        }
+        catch (Exception ex) when (!overwrite && ex is IOException or UnauthorizedAccessException
+                                   && AtomicFile.Occupied(destinationPath))
+        {
+            throw new SfxNameException(Path.GetFileName(destinationPath));
+        }
+
+        using (output)
+        {
+            stub.CopyTo(output.Stream);
+            CancellableCopy.Copy(source, output.Stream, cancellationToken);
+
+            bool committed;
+            try
+            {
+                committed = output.Commit();
+            }
+            catch (Exception ex) when (!overwrite && ex is IOException or UnauthorizedAccessException
+                                       && AtomicFile.Occupied(destinationPath))
+            {
+                // 書き出している間に、除いた名前にファイル・フォルダー・リンクが置かれた (#380)
+                throw new SfxNameException(Path.GetFileName(destinationPath));
+            }
+
+            if (!committed)
+            {
+                throw new SfxNameException(Path.GetFileName(destinationPath));
+            }
+        }
     }
+}
+
+/// <summary>自己解凍書庫の書き出し先 (#380)。</summary>
+/// <param name="Path">実際に書き出すパス。</param>
+/// <param name="Stripped">ファイル名から文字の向きを変える制御文字を除いたか。</param>
+internal readonly record struct SfxDestination(string Path, bool Stripped);
+
+/// <summary>
+/// 自己解凍書庫の名前を使えない (#380)。
+/// </summary>
+/// <param name="taken">その名前に既にある、置き換えられないものの名前。向きを変える文字を除くと名前が空になるときは <see langword="null"/>。</param>
+internal sealed class SfxNameException(string? taken)
+    : IOException(taken is null ? "The name of the self-extracting archive would be empty." : $"'{taken}' already exists.")
+{
+    /// <summary>その名前に既にある、置き換えられないものの名前。</summary>
+    public string? Taken { get; } = taken;
 }
 
 /// <summary>作り始めてから、自己解凍書庫にできないと分かった (#396)。</summary>

@@ -20,6 +20,9 @@ namespace Expzip.Archives;
 internal sealed class ReservedNameException(string path)
     : IOException($"'{path}' is a reserved device name.")
 {
+    /// <summary>装置を指す名前と判定されたパス。</summary>
+    public string TargetPath { get; } = path;
+
     /// <summary>この Windows で装置を指すパスか。ほかの OS では <see langword="false"/>。</summary>
     public static bool IsReserved(string fullPath)
         => OperatingSystem.IsWindows() && RtlIsDosDeviceName_U(fullPath) != 0;
