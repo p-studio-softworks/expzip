@@ -213,6 +213,14 @@ AllFilesFilter
   ja  すべてのファイル (*.*)|*.*
   en  All files (*.*)|*.*
 
+ApplyEditArchiveClosed (entryPath: 画像/2024/写真.jpg, archiveName: 資料.zip)
+  ja  ⟦画像/2024/写真.jpg⟧
+      | 
+      | ⟦資料.zip⟧ のタブが閉じられているため、書庫に反映できません。⟦資料.zip⟧ を開き直してから、もう一度保存するか、編集した内容を別の場所に保存してください。
+  en  ⟦画像/2024/写真.jpg⟧
+      | 
+      | The tab for ⟦資料.zip⟧ has been closed, so your edits cannot be put back into the archive. Open ⟦資料.zip⟧ again and save once more, or save your changes to another location.
+
 ApplyEditCancelled
   ja  反映を中断しました
   en  Putting it back was stopped
@@ -232,6 +240,14 @@ ApplyEditFailed (entryPath: 画像/2024/写真.jpg, reason: C:\Users\user\Deskto
 ApplyEditKeepElsewhere
   ja  編集した内容は、別の場所に保存してください。
   en  Save your changes to another location.
+
+ApplyEditReadOnly (entryPath: 画像/2024/写真.jpg, archiveName: 資料.zip)
+  ja  ⟦画像/2024/写真.jpg⟧
+      | 
+      | ⟦資料.zip⟧ は読み取りのみのため、書庫に反映できません。編集した内容は、別の場所に保存してください。
+  en  ⟦画像/2024/写真.jpg⟧
+      | 
+      | ⟦資料.zip⟧ is read-only, so your edits cannot be put back into the archive. Save your changes to another location.
 
 ApplyingEdit (name: 報告書.pdf)
   ja  ⟦報告書.pdf⟧ を書庫に反映しています…
@@ -2267,6 +2283,12 @@ Reason (error: Expzip.Archives.ReservedNameException: 'C:\Users\user\Desktop\CON
 Reason (error: Expzip.Archives.FileChangedWhileReadingException: The file was replaced while reading.)
   ja  読み込む直前に、このファイルの実際の場所が、選択した場所の外に変わりました。
   en  Just before it was read, the actual location of this file changed to somewhere outside what you selected.
+Reason (error: Expzip.Archives.FileShrunkWhileReadingException: The file became shorter while reading.)
+  ja  読み込み中にファイルが短くなりました。ほかのプログラムが書き換えている可能性があります。
+  en  The file became shorter while it was being read. Another program may be changing it.
+Reason (error: Expzip.Archives.EncryptedArchiveRequiresPasswordException: The archive is password-protected and cannot be modified without a password.)
+  ja  この書庫はパスワードで保護されているため、パスワードなしでは書き換えられません。
+  en  This archive is password-protected, so it cannot be changed without a password.
 Reason (error: Expzip.Archives.LinkedReadOnlyException: Access to the path 'C:\Users\user\Desktop\a.txt' is denied.)
   ja  この読み取り専用のファイルには、ほかの名前 (ハードリンク) があるか、ファイル自体がリンクのため、このドライブでは上書きできません。
   en  This read-only file has another name (a hard link) or is itself a link, so it cannot be overwritten on this drive.

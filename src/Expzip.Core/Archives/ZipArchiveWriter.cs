@@ -220,6 +220,12 @@ internal static class ZipArchiveWriter
         // 通っても、待たないのは作ったばかりの空の書庫だけ
         using var zip = ZipUpdate.Open(archivePath);
 
+        // 暗号化された項目を含む書庫へ、パスワード無しの道で平文のまま書き込まない (#463)
+        if (zip.Cast<ZipEntry>().Any(static e => !ZipEntryKind.IsFolder(e) && e.IsCrypted))
+        {
+            throw new EncryptedArchiveRequiresPasswordException();
+        }
+
         // リンクと、同じ名前のフォルダーの中の項目が並ぶ書庫を作らない (#366)
         plan = DropLinkConflicts(
             plan, zip.Cast<ZipEntry>().Select(static e => (e.Name, ZipLinks.IsLink(e))), failed);
@@ -1359,6 +1365,13 @@ internal sealed class LinkOverlapException() : IOException("A link would overlap
 /// <summary>読もうとしたファイルが、選んだフォルダーの外のものに変わっていた (#366)。</summary>
 internal sealed class FileChangedWhileReadingException() : IOException("The file was replaced while reading.");
 
+/// <summary>追加で足すファイルを読んでいる間に、開いた時点よりファイルが短くなった (#454)。</summary>
+internal sealed class FileShrunkWhileReadingException() : IOException("The file became shorter while reading.");
+
+/// <summary>暗号化された項目を含む書庫を、パスワード無しの道で書き換えようとした (#463)。</summary>
+internal sealed class EncryptedArchiveRequiresPasswordException()
+    : IOException("The archive is password-protected and cannot be modified without a password.");
+
 /// <summary>
 /// 追加で足すファイルを読めず、追加の全体を止めた (#450)。書庫は置き換えず、元のまま残る。
 /// </summary>
@@ -1385,13 +1398,47 @@ internal sealed class AddSourceReadException(string sourcePath, Exception inner)
 }
 
 /// <summary>
-/// 追加で足すファイルを読む流れ (#450)。読む側の失敗を <see cref="AddSourceReadException"/> にし、読むたびに中止を確かめる。
+/// 追加で足すファイルを読む流れ (#450、#454)。読む側の失敗を <see cref="AddSourceReadException"/> にし、
+/// 読むたびに中止を確かめる。開いた時点の大きさより早く読み終わったときは、途中までの中身が入らないよう止める。
 /// </summary>
 /// <remarks>
 /// 写す先 (書庫) の失敗と見分けるために、読む側だけを包む。
+/// 大きくなる側 (書き足されているログなど) は止めず、短くなったときだけ止める (#454)。
 /// </remarks>
-internal sealed class AddSourceStream(Stream inner, string sourcePath, CancellationToken cancellationToken) : Stream
+internal sealed class AddSourceStream : Stream
 {
+    private readonly Stream _inner;
+    private readonly string _sourcePath;
+    private readonly CancellationToken _cancellationToken;
+    private readonly long _expectedLength;
+    private long _read;
+
+    public AddSourceStream(Stream inner, string sourcePath, CancellationToken cancellationToken)
+    {
+        _inner = inner;
+        _sourcePath = sourcePath;
+        _cancellationToken = cancellationToken;
+        _expectedLength = ReadInitialLength(inner, sourcePath);
+    }
+
+    private static long ReadInitialLength(Stream inner, string sourcePath)
+    {
+        if (!inner.CanSeek)
+        {
+            return 0;
+        }
+
+        try
+        {
+            return Math.Max(0, inner.Length - inner.Position);
+        }
+        catch (Exception ex) when (AddSourceReadException.Wraps(ex))
+        {
+            inner.Dispose();
+            throw new AddSourceReadException(sourcePath, ex);
+        }
+    }
+
     public override bool CanRead => true;
 
     public override bool CanSeek => false;
@@ -1399,39 +1446,90 @@ internal sealed class AddSourceStream(Stream inner, string sourcePath, Cancellat
     public override bool CanWrite => false;
 
     // SharpZipLib (順の道) は大きさを尋ねる
-    public override long Length => inner.Length;
+    public override long Length
+    {
+        get
+        {
+            try
+            {
+                return _inner.Length;
+            }
+            catch (Exception ex) when (AddSourceReadException.Wraps(ex))
+            {
+                throw new AddSourceReadException(_sourcePath, ex);
+            }
+        }
+    }
 
     public override long Position
     {
-        get => inner.Position;
+        get
+        {
+            try
+            {
+                return _inner.Position;
+            }
+            catch (Exception ex) when (AddSourceReadException.Wraps(ex))
+            {
+                throw new AddSourceReadException(_sourcePath, ex);
+            }
+        }
         set => throw new NotSupportedException();
     }
 
     public override int Read(byte[] buffer, int offset, int count)
     {
-        cancellationToken.ThrowIfCancellationRequested();
+        _cancellationToken.ThrowIfCancellationRequested();
+        int read;
         try
         {
-            return inner.Read(buffer, offset, count);
+            read = _inner.Read(buffer, offset, count);
         }
         catch (Exception ex) when (AddSourceReadException.Wraps(ex))
         {
-            throw new AddSourceReadException(sourcePath, ex);
+            throw new AddSourceReadException(_sourcePath, ex);
         }
+
+        return Account(read, count);
     }
 
     // 大きな区切りで読む道 (ZipParallelWriter.PackInPieces) で、既定の作りのように写しを作らない
     public override int Read(Span<byte> buffer)
     {
-        cancellationToken.ThrowIfCancellationRequested();
+        _cancellationToken.ThrowIfCancellationRequested();
+        int read;
         try
         {
-            return inner.Read(buffer);
+            read = _inner.Read(buffer);
         }
         catch (Exception ex) when (AddSourceReadException.Wraps(ex))
         {
-            throw new AddSourceReadException(sourcePath, ex);
+            throw new AddSourceReadException(_sourcePath, ex);
         }
+
+        return Account(read, buffer.Length);
+    }
+
+    /// <summary>
+    /// テスト用フック (#454)。1 回以上の読み取り直後に呼ばれる。<c>TraceCollection</c> 内でのみ使用する。
+    /// </summary>
+    internal static Action<string, long>? OnReadForTest { get; set; }
+
+    private int Account(int read, int requested)
+    {
+        if (read > 0)
+        {
+            _read += read;
+            OnReadForTest?.Invoke(_sourcePath, _read);
+            return read;
+        }
+
+        if (requested > 0 && _read < _expectedLength)
+        {
+            throw new AddSourceReadException(_sourcePath, new FileShrunkWhileReadingException());
+        }
+
+        return 0;
     }
 
     public override void Flush()
@@ -1448,7 +1546,7 @@ internal sealed class AddSourceStream(Stream inner, string sourcePath, Cancellat
     {
         if (disposing)
         {
-            inner.Dispose();
+            _inner.Dispose();
         }
 
         base.Dispose(disposing);

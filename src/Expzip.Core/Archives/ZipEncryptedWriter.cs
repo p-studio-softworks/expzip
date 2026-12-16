@@ -58,7 +58,7 @@ internal static class ZipEncryptedWriter
         using (var existing = ZipUpdate.Open(archivePath, password))
         {
             var entries = existing.Cast<ZipEntry>().ToList();
-            existingNames.UnionWith(entries.Select(static e => e.Name));
+            existingNames.UnionWith(entries.Select(static e => ArchivePath.Normalize(e.Name)));
             plan = ZipArchiveWriter.DropLinkConflicts(
                 plan, entries.Select(static e => (e.Name, ZipLinks.IsLink(e))), failed);
         }
@@ -101,9 +101,10 @@ internal static class ZipEncryptedWriter
             archivePath, password, cancellationToken,
             keep: name =>
             {
-                // 同じ名前が来る場合、置き換えるなら古い方を落とす
+                // 同じ名前が来る場合、置き換えるなら古い方を落とす。DOS 時代の `\` 区切りも `/` に揃えて照合する (#459)
+                var normalized = ArchivePath.Normalize(name);
                 var collides = additions.Any(
-                    p => string.Equals(p.EntryName, name, StringComparison.OrdinalIgnoreCase));
+                    p => string.Equals(p.EntryName, normalized, StringComparison.OrdinalIgnoreCase));
 
                 if (!collides)
                 {
@@ -112,11 +113,11 @@ internal static class ZipEncryptedWriter
 
                 if (replaceExisting)
                 {
-                    taken.Add(name);
+                    taken.Add(normalized);
                     return null;
                 }
 
-                taken.Add(name);
+                taken.Add(normalized);
                 return name;
             },
             append: writer =>
@@ -397,6 +398,8 @@ internal static class ZipEncryptedWriter
                 }
 
                 var writer = new EncryptedZipWriter(output, encrypt: outgoing is not null);
+                var verifiedEncrypted = false;
+                ZipEntry? smallestDropped = null;
 
                 foreach (ZipEntry entry in source)
                 {
@@ -404,6 +407,11 @@ internal static class ZipEncryptedWriter
 
                     if (keep(entry.Name) is not { } name)
                     {
+                        if (!ZipEntryKind.IsFolder(entry) && entry.IsCrypted)
+                        {
+                            smallestDropped = BetterPasswordVerifier(smallestDropped, entry);
+                        }
+
                         continue;
                     }
 
@@ -417,12 +425,31 @@ internal static class ZipEncryptedWriter
 
                     // 残すエントリも一度復号して暗号化し直す。SharpZipLib には
                     // 暗号化されたままのデータを移す手立てが無い。
-                    // 圧縮するかどうかは元の書庫での扱いを引き継ぐ (#38)
-                    // リンクの印も写す。写さないと、リンク先のパスが書かれたふつうのファイルに変わる (#366)
+                    // 圧縮するかどうかは元の書庫での扱いを引き継ぐ (#38)。
+                    // ただし SharpZipLib が書き出せない方式 (BZip2 など) は Deflate で書き直す (#459)。
+                    // リンクは Stored で書き、リンクの印も写す (#366)
                     // 読めない項目、CRC や大きさが合わない項目があれば、作り直しを止める (#442)
                     using var content = KeptEntryStream.Open(source, entry, fallback, cancellationToken);
-                    writer.WriteFile(name, content, entry.DateTime, entry.CompressionMethod,
+                    var writeMethod = entry.CompressionMethod == CompressionMethod.Stored || ZipLinks.IsLink(entry)
+                        ? CompressionMethod.Stored
+                        : CompressionMethod.Deflated;
+                    writer.WriteFile(name, content, entry.DateTime, writeMethod,
                         written => ZipLinks.CopyMark(entry, written));
+
+                    // AES は 0 バイトでも認証の値で確かめられる。旧方式 (ZipCrypto) は中身がある項目だけ
+                    if (entry.IsCrypted && (entry.AESKeySize > 0 || entry.Size > 0))
+                    {
+                        verifiedEncrypted = true;
+                    }
+                }
+
+                // 暗号化された項目を 1 つも読まない書き換え (全削除・全置換) では、打ち間違えたパスワードが
+                // 確かめを偶然通ったときに残る項目を誤パスワードで暗号化し直すのを防ぐため、
+                // 落とす暗号化項目のうち最も小さいものを最後まで読んでパスワードを確かめる (#464)
+                if (!verifiedEncrypted && smallestDropped is not null)
+                {
+                    using var content = KeptEntryStream.Open(source, smallestDropped, fallback, cancellationToken);
+                    CancellableCopy.Copy(content, Stream.Null, cancellationToken);
                 }
 
                 append?.Invoke(writer);
@@ -443,12 +470,55 @@ internal static class ZipEncryptedWriter
         }
     }
 
+    /// <summary>SharpZipLib で復号・展開できる暗号化/圧縮の形式か。</summary>
+    private static bool IsSharpZipLibReadable(ZipEntry entry)
+        => (entry.Flags & (int)GeneralBitFlags.StrongEncryption) == 0
+           && entry.CanDecompress
+           && entry.AESKeySize is 0 or 128 or 256;
+
+    /// <summary>
+    /// 落とす暗号化項目のうち、パスワードの確かめに使う 1 件を選ぶ (#464)。
+    /// SharpZipLib で読める項目を最優先し、その中で検証力のある項目 (AES または中身あり)、さらに最も小さいものを選ぶ。
+    /// </summary>
+    private static ZipEntry BetterPasswordVerifier(ZipEntry? current, ZipEntry candidate)
+    {
+        if (current is null)
+        {
+            return candidate;
+        }
+
+        var currentReadable = IsSharpZipLibReadable(current);
+        var candidateReadable = IsSharpZipLibReadable(candidate);
+        if (candidateReadable != currentReadable)
+        {
+            return candidateReadable ? candidate : current;
+        }
+
+        var currentStrong = current.AESKeySize > 0 || current.Size > 0;
+        var candidateStrong = candidate.AESKeySize > 0 || candidate.Size > 0;
+        if (candidateStrong != currentStrong)
+        {
+            return candidateStrong ? candidate : current;
+        }
+
+        var currentSize = current.Size >= 0 ? current.Size : long.MaxValue;
+        var candidateSize = candidate.Size >= 0 ? candidate.Size : long.MaxValue;
+        if (candidateSize != currentSize)
+        {
+            return candidateSize < currentSize ? candidate : current;
+        }
+
+        var currentCompressed = current.CompressedSize >= 0 ? current.CompressedSize : long.MaxValue;
+        var candidateCompressed = candidate.CompressedSize >= 0 ? candidate.CompressedSize : long.MaxValue;
+        return candidateCompressed < currentCompressed ? candidate : current;
+    }
+
     /// <summary>書き出しの受け口。合言葉があるときは AES-256 で暗号化する。</summary>
     private sealed class EncryptedZipWriter(ZipOutputStream output, bool encrypt = true)
     {
         public void WriteFolder(string entryName)
         {
-            var name = entryName.TrimEnd('/') + "/";
+            var name = entryName.TrimEnd('/', '\\') + "/";
             output.PutNextEntry(new ZipEntry(name) { DateTime = DateTime.Now, IsUnicodeText = true });
             output.CloseEntry();
         }
@@ -602,9 +672,7 @@ internal static class ZipEncryptedWriter
         private static RewriteReadFailure KindOf(ZipEntry entry)
         {
             // 強い暗号化 (PKWARE の Strong Encryption)、SharpZipLib が読めない方式 (LZMA など) や鍵長 (AES-192)
-            if ((entry.Flags & (int)GeneralBitFlags.StrongEncryption) != 0
-                || !entry.CanDecompress
-                || entry.AESKeySize is not (0 or 128 or 256))
+            if (!IsSharpZipLibReadable(entry))
             {
                 return RewriteReadFailure.Unsupported;
             }

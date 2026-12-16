@@ -401,6 +401,7 @@ IEnumerable<object?> Alternates(ParameterInfo parameter)
         yield return new InvalidDataException("Found invalid data while decoding.");
         yield return new System.Net.Http.HttpRequestException("No such host is known.");
         yield return new NotSupportedException("Specified method is not supported.");
+        yield return new NotImplementedException("Compression method not supported.");
 
         // 中身を読んでいる途中で、データが壊れていると分かった (#167)。Expzip の中の型なので型の名前から作る
         yield return Activator.CreateInstance(
@@ -415,6 +416,14 @@ IEnumerable<object?> Alternates(ParameterInfo parameter)
         // 圧縮で読む直前に、選んだ場所の外のファイルに差し替えられていた (#366)
         yield return Activator.CreateInstance(
             assembly.GetType("Expzip.Archives.FileChangedWhileReadingException", throwOnError: true)!);
+
+        // 追加で足すファイルを読んでいる間に、開いた時点よりファイルが短くなった (#454)
+        yield return Activator.CreateInstance(
+            assembly.GetType("Expzip.Archives.FileShrunkWhileReadingException", throwOnError: true)!);
+
+        // パスワード付きの書庫をパスワード無しの道で書き換えようとした (#463)
+        yield return Activator.CreateInstance(
+            assembly.GetType("Expzip.Archives.EncryptedArchiveRequiresPasswordException", throwOnError: true)!);
 
         // ハードリンクやリンクのある読み取り専用のファイルは、外して置き換えられない (#372)
         yield return Activator.CreateInstance(

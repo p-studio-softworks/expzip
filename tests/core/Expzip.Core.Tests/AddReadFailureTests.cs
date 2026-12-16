@@ -237,4 +237,180 @@ public sealed class AddReadFailureTests
         Assert.Empty(result.Failed);
         Assert.Equal(1, Names(way, archive).Count(static n => n == "a.txt"));
     }
+
+    // ------------------------------------------------------------------ 読込中のファイル切り詰めと伸長 (#454)
+
+    [Theory]
+    [MemberData(nameof(WaysAndReplace))]
+    public void 読込中にファイルが短くなったら全体を止めて元の書庫を残す(Way way, bool replace)
+    {
+        using var log = new TraceLog();
+        var archive = Archive(log, way);
+        var source = Source(log, replace ? "a.txt" : "new.txt", 300_000);
+        var truncated = false;
+
+        using var writer = new FileStream(source, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite);
+        AddSourceStream.OnReadForTest = (path, _) =>
+        {
+            if (!truncated && string.Equals(path, source, StringComparison.OrdinalIgnoreCase))
+            {
+                truncated = true;
+                writer.SetLength(10_000);
+            }
+        };
+
+        try
+        {
+            var ex = Refused(archive, () => Add(way, archive, [source], replace));
+            Assert.Equal(source, ex.SourcePath);
+            Assert.IsType<FileShrunkWhileReadingException>(ex.InnerException);
+
+            var reason = Strings.Reason(ex);
+            Assert.Contains(source, reason);
+            Assert.Contains("短くなりました", reason);
+            Assert.DoesNotContain("shorter", reason, StringComparison.OrdinalIgnoreCase);
+        }
+        finally
+        {
+            AddSourceStream.OnReadForTest = null;
+        }
+    }
+
+    [Fact]
+    public void 並列の道で置き換えでなければ読込中の切り詰めはその1件だけにする()
+    {
+        using var log = new TraceLog();
+        var archive = Archive(log, Way.Parallel);
+        var source = Source(log, "new.txt", 300_000);
+        var other = Source(log, "other.txt", 1_000);
+        var truncated = false;
+
+        using var writer = new FileStream(source, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite);
+        AddSourceStream.OnReadForTest = (path, _) =>
+        {
+            if (!truncated && string.Equals(path, source, StringComparison.OrdinalIgnoreCase))
+            {
+                truncated = true;
+                writer.SetLength(10_000);
+            }
+        };
+
+        AddResult result;
+        try
+        {
+            result = Add(Way.Parallel, archive, [source, other], replace: false);
+        }
+        finally
+        {
+            AddSourceStream.OnReadForTest = null;
+        }
+
+        Assert.Equal(1, result.Added);
+        var (name, reason) = Assert.Single(result.Failed);
+        Assert.Equal(source, name);
+        Assert.Contains("短くなりました", reason);
+        Assert.DoesNotContain(source, reason, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(["a.txt", "b.txt", "other.txt"], Names(Way.Parallel, archive));
+    }
+
+    [Fact]
+    public void 並列の道で大きな格納のファイルが読込中に短くなったら全体を止める()
+    {
+        // 16 MB を超える圧縮しないファイルは項目を書き始めてから読むため、新規追加でも全体を止める
+        using var log = new TraceLog();
+        var archive = Archive(log, Way.Parallel);
+        var source = Source(log, "big.bin", 17 * 1024 * 1024);
+        var truncated = false;
+
+        using var writer = new FileStream(source, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite);
+        AddSourceStream.OnReadForTest = (path, _) =>
+        {
+            if (!truncated && string.Equals(path, source, StringComparison.OrdinalIgnoreCase))
+            {
+                truncated = true;
+                writer.SetLength(100_000);
+            }
+        };
+
+        try
+        {
+            var ex = Refused(archive, () => ZipParallelWriter.TryAdd(
+                archive, ZipArchiveWriter.BuildPlan([source], ""), false, null, CancellationToken.None, archiveIsNew: false));
+            Assert.Equal(source, ex.SourcePath);
+            Assert.IsType<FileShrunkWhileReadingException>(ex.InnerException);
+        }
+        finally
+        {
+            AddSourceStream.OnReadForTest = null;
+        }
+    }
+
+    [Theory]
+    [MemberData(nameof(Ways))]
+    public void 読込中にファイルが大きくなったときは止めずに追加できる(Way way)
+    {
+        using var log = new TraceLog();
+        var archive = Archive(log, way);
+        var source = Source(log, "growing.log", 200_000);
+        var appended = false;
+
+        using var writer = new FileStream(source, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite);
+        AddSourceStream.OnReadForTest = (path, _) =>
+        {
+            if (!appended && string.Equals(path, source, StringComparison.OrdinalIgnoreCase))
+            {
+                appended = true;
+                writer.Seek(0, SeekOrigin.End);
+                writer.Write(Encoding.UTF8.GetBytes(new string('G', 50_000)));
+                writer.Flush();
+            }
+        };
+
+        AddResult result;
+        try
+        {
+            result = Add(way, archive, [source], replace: false);
+        }
+        finally
+        {
+            AddSourceStream.OnReadForTest = null;
+        }
+
+        Assert.True(appended);
+        Assert.Equal(1, result.Added);
+        Assert.Empty(result.Failed);
+        Assert.Contains("growing.log", Names(way, archive));
+    }
+
+    [Fact]
+    public void AddSourceStreamは0バイトを許しLengthとPositionの失敗も包む()
+    {
+        using var empty = new AddSourceStream(new MemoryStream([]), "empty.txt", CancellationToken.None);
+        Assert.Equal(0, empty.Read(new byte[16], 0, 16));
+        Assert.Equal(0, empty.Read(new byte[16].AsSpan()));
+
+        // Length / Position の失敗も AddSourceReadException に包む
+        using var broken = new AddSourceStream(new FailingMetaStream(), "meta.txt", CancellationToken.None);
+        Assert.Throws<AddSourceReadException>(() => _ = broken.Length);
+        Assert.Throws<AddSourceReadException>(() => _ = broken.Position);
+    }
+
+    private sealed class FailingMetaStream : Stream
+    {
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new IOException("length failed");
+        public override long Position
+        {
+            get => throw new IOException("position failed");
+            set => throw new NotSupportedException();
+        }
+
+        public override void Flush() { }
+        public override int Read(byte[] buffer, int offset, int count) => 0;
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    }
 }

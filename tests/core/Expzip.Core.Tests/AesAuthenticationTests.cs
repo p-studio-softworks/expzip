@@ -328,12 +328,7 @@ public sealed class AesAuthenticationTests : IDisposable
         var report = ArchiveInspector.Inspect(Open(archive), Password);
         Assert.Equal("big.bin", Assert.Single(report.Findings, static f => f.Issue == InspectionIssue.Unreadable).Target);
 
-        // BZip2 の項目がある書庫は、SharpZipLib が BZip2 を書けず、中身を読む前に書き換えが止まる。読む側の確かめは通らない
-        if (bzip2)
-        {
-            return;
-        }
-
+        // BZip2 の項目がある書庫でも、Deflate で暗号化し直すため読む側の認証コード確かめを通る (#459)
         var ex = RewritePasswordTests.Refused(archive,
             () => ZipEncryptedWriter.ChangePassword(archive, Password, "new", null, CancellationToken.None));
         Assert.Equal("big.bin", ex.EntryName);
@@ -638,6 +633,169 @@ public sealed class AesAuthenticationTests : IDisposable
         var change = RewritePasswordTests.Refused(archive,
             () => ZipEncryptedWriter.ChangePassword(archive, null, "new", null, CancellationToken.None));
         Assert.Equal(RewriteReadFailure.Password, change.Kind);
+    }
+
+    // ------------------------------------------------------------------ 見出しが壊れた AES 項目でのパスワード確かめ (#465)
+
+    /// <summary>
+    /// 指定した項目のローカル見出しを壊す。version > 0 なら「展開に必要なバージョン」をその値にし、
+    /// corruptAesStrength なら AES 拡張領域の強さバイトをありえない値 (0x09) にする。
+    /// </summary>
+    private static void CorruptLocalHeader(string path, int entryIndex, int version = 0, bool corruptAesStrength = false)
+    {
+        long offset;
+        using (var zip = new ICSharpCode.SharpZipLib.Zip.ZipFile(path))
+        {
+            offset = zip[entryIndex].Offset;
+        }
+
+        var bytes = File.ReadAllBytes(path);
+        var at = (int)offset;
+        Assert.Equal(0x04034B50, BitConverter.ToInt32(bytes, at));
+        if (version > 0)
+        {
+            bytes[at + 4] = (byte)version;
+        }
+
+        if (corruptAesStrength)
+        {
+            var nameLen = BitConverter.ToUInt16(bytes, at + 26);
+            var extraLen = BitConverter.ToUInt16(bytes, at + 28);
+            var extraStart = at + 30 + nameLen;
+            var aesPos = IndexOf(bytes[extraStart..(extraStart + extraLen)], [0x01, 0x99, 0x07, 0x00]);
+            Assert.True(aesPos >= 0);
+            bytes[extraStart + aesPos + 8] = 0x09;
+        }
+
+        File.WriteAllBytes(path, bytes);
+    }
+
+    private string BuildAesEntries(params (string Name, string Password, byte[]? Extra)[] items)
+    {
+        var path = _place.PathOf("check465-" + Guid.NewGuid().ToString("N")[..8] + ".zip");
+        using var output = new ZipOutputStream(File.Create(path));
+        foreach (var (name, password, extra) in items)
+        {
+            output.Password = password;
+            var entry = new ZipEntry(name)
+            {
+                CompressionMethod = CompressionMethod.Deflated,
+                DateTime = new DateTime(2026, 1, 1),
+                AESKeySize = 256,
+            };
+            if (extra is not null)
+            {
+                entry.ExtraData = extra;
+            }
+
+            output.PutNextEntry(entry);
+            output.Write(Encoding.UTF8.GetBytes("content of " + name));
+            output.CloseEntry();
+        }
+
+        return path;
+    }
+
+    private static byte[] UnicodePathExtra(string rawName, string unicodeName)
+    {
+        var unicode = Encoding.UTF8.GetBytes(unicodeName);
+        var crc = new ICSharpCode.SharpZipLib.Checksum.Crc32();
+        crc.Update(Encoding.ASCII.GetBytes(rawName));
+        var field = new List<byte>();
+        field.AddRange(BitConverter.GetBytes((ushort)0x7075));
+        field.AddRange(BitConverter.GetBytes((ushort)(1 + 4 + unicode.Length)));
+        field.Add(1);
+        field.AddRange(BitConverter.GetBytes((uint)crc.Value));
+        field.AddRange(unicode);
+        return [.. field];
+    }
+
+    [Theory]
+    [InlineData(30, false)]
+    [InlineData(0, true)]
+    public void 先頭のAES項目の見出しが壊れていても次の項目でパスワードを確かめられる(int version, bool corruptStrength)
+    {
+        var archive = BuildAesEntries(("bad.bin", Password, null), ("ok.txt", Password, null));
+        CorruptLocalHeader(archive, 0, version, corruptStrength);
+
+        Assert.Equal(PasswordCheck.Correct,
+            ZipEncryption.CheckPassword(archive, Password, NameReading.Default, null).Outcome);
+        Assert.Equal(PasswordCheck.Wrong,
+            ZipEncryption.CheckPassword(archive, "wrong", NameReading.Default, null).Outcome);
+    }
+
+    [Fact]
+    public void 見出しが壊れた項目だけを選んだとき正しいパスワードなら尋ね続けない()
+    {
+        // 同パスワード書庫で壊れた 2 つ目だけ選択: 書庫全体の正常項目で Correct になる
+        var same = MismatchedSecond(30, Password);
+        var bigScope = new EntrySelection(["big.bin"]);
+        Assert.Equal(PasswordCheck.Correct,
+            ZipEncryption.CheckPassword(same, Password, NameReading.Default, bigScope).Outcome);
+        Assert.Equal(PasswordCheck.Wrong,
+            ZipEncryption.CheckPassword(same, "wrong", NameReading.Default, bigScope).Outcome);
+
+        // 別パスワード書庫で壊れた 2 つ目 (two) だけ選択: 書庫全体の 1 つ目 (one) に引っ張られて Wrong にならず Unverified で進む
+        var mixed = MismatchedSecond(30, "two");
+        Assert.Equal(PasswordCheck.Unverified,
+            ZipEncryption.CheckPassword(mixed, "two", NameReading.Default, bigScope).Outcome);
+        Assert.Equal(PasswordCheck.Wrong,
+            ZipEncryption.CheckPassword(mixed, "wrong", NameReading.Default, bigScope).Outcome);
+
+        // 書庫全体が見出し壊れ項目だけ: 正しいパスワードは Unverified で進み、誤パスワードは Wrong
+        var onlyVersion = BuildAesEntries(("bad.bin", Password, null));
+        CorruptLocalHeader(onlyVersion, 0, version: 30);
+        Assert.Equal(PasswordCheck.Unverified,
+            ZipEncryption.CheckPassword(onlyVersion, Password, NameReading.Default, null).Outcome);
+        Assert.Equal(PasswordCheck.Wrong,
+            ZipEncryption.CheckPassword(onlyVersion, "wrong", NameReading.Default, null).Outcome);
+
+        // SharpCompress も開けない見出し壊れ (version 30 + 強さ 0x09) だけ: 検証できないので Unverified で進む
+        var onlyStrength = BuildAesEntries(("bad.bin", Password, null));
+        CorruptLocalHeader(onlyStrength, 0, version: 30, corruptAesStrength: true);
+        Assert.Equal(PasswordCheck.Unverified,
+            ZipEncryption.CheckPassword(onlyStrength, Password, NameReading.Default, null).Outcome);
+    }
+
+    [Fact]
+    public void Unicodeのパスの欄が付いたAES項目でも誤パスワードを素通りさせず後続の正常項目も救える()
+    {
+        // 1 項目だけの正常書庫 (0x7075 付き) に誤パスワード: Unavailable だが安全側で Wrong
+        var single = BuildAesEntries(("big.bin", "two", UnicodePathExtra("big.bin", "大きい.bin")));
+        Assert.Equal(PasswordCheck.Wrong,
+            ZipEncryption.CheckPassword(single, Password, NameReading.Default, null).Outcome);
+        Assert.Equal(PasswordCheck.Correct,
+            ZipEncryption.CheckPassword(single, "two", NameReading.Default, null).Outcome);
+
+        // 先頭が 0x7075 + 見出し壊れ、2 つ目が正常: 1 つ目 Unavailable で即打ち切りせず 2 つ目で Correct
+        var withGood = BuildAesEntries(
+            ("bad.bin", Password, UnicodePathExtra("bad.bin", "壊れ.bin")),
+            ("ok.txt", Password, null));
+        CorruptLocalHeader(withGood, 0, version: 30);
+        Assert.Equal(PasswordCheck.Correct,
+            ZipEncryption.CheckPassword(withGood, Password, NameReading.Default, null).Outcome);
+        Assert.Equal(PasswordCheck.Wrong,
+            ZipEncryption.CheckPassword(withGood, "wrong", NameReading.Default, null).Outcome);
+    }
+
+    [Fact]
+    public void 見出しが壊れたAES項目が大量にあっても上限で打ち切ってUnverifiedになる()
+    {
+        var count = ZipEncryption.MaxCheckAttempts + 4;
+        var items = Enumerable.Range(0, count).Select(i => ($"bad{i:D2}.bin", Password, (byte[]?)null))
+            .Append(("ok.txt", Password, (byte[]?)null))
+            .ToArray();
+        var archive = BuildAesEntries(items);
+        for (var i = 0; i < count; i++)
+        {
+            CorruptLocalHeader(archive, i, version: 30);
+        }
+
+        // 上限 (16 件) に達して打ち切るため ok.txt まで届かず Unverified。誤パスワードは 1 件目で即 Wrong
+        Assert.Equal(PasswordCheck.Unverified,
+            ZipEncryption.CheckPassword(archive, Password, NameReading.Default, null).Outcome);
+        Assert.Equal(PasswordCheck.Wrong,
+            ZipEncryption.CheckPassword(archive, "wrong", NameReading.Default, null).Outcome);
     }
 
     // ------------------------------------------------------------------ SharpZipLib の作りに頼っているところ

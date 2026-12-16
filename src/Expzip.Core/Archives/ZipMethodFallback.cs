@@ -34,6 +34,7 @@ internal sealed class ZipMethodFallback(string archivePath, NameReading names, s
     private IArchive? _archive;
     private Dictionary<string, IArchiveEntry>? _entries;
     private bool _unavailable;
+    private Exception? _unreadable;
 
     /// <summary>
     /// まず標準の道で開き、扱えなかった場合だけ開き直す。
@@ -124,9 +125,56 @@ internal sealed class ZipMethodFallback(string archivePath, NameReading names, s
     /// <returns>開き直しで開けたか (パスワードの確かめの値は合っている)。</returns>
     public bool Recheck(string entryName, out Exception? wrongPassword)
     {
-        using var source = TryOpen(entryName, out var failure);
-        wrongPassword = failure is not null && IsWrongPassword(failure) ? failure : null;
-        return source is not null;
+        var outcome = RecheckDetailed(entryName, out var failure);
+        wrongPassword = outcome == RecheckOutcome.WrongPassword ? failure : null;
+        return outcome == RecheckOutcome.Opened;
+    }
+
+    /// <summary>
+    /// SharpZipLib で開けなかった AES の項目を開き直し、開けたか・パスワード不一致か・見出し等の壊れか・
+    /// 引き当てられないか・書庫自体を読めないかを区別して返す (#465)。
+    /// </summary>
+    /// <remarks>
+    /// 開き直した流れは読まずにすぐ閉じ、中身は使わない。
+    /// </remarks>
+    public RecheckOutcome RecheckDetailed(string entryName, out Exception? failure)
+    {
+        failure = null;
+
+        if (!TryLoad())
+        {
+            if (_unreadable is not null)
+            {
+                failure = _unreadable;
+                return RecheckOutcome.ArchiveUnreadable;
+            }
+
+            return RecheckOutcome.Unavailable;
+        }
+
+        if (!_entries!.TryGetValue(entryName, out var entry))
+        {
+            return RecheckOutcome.Unavailable;
+        }
+
+        try
+        {
+            using var source = entry.OpenEntryStream();
+            return RecheckOutcome.Opened;
+        }
+        catch (Exception ex) when (ex is UnauthorizedAccessException || ex.GetType() == typeof(IOException))
+        {
+            failure = ex;
+            return RecheckOutcome.ArchiveUnreadable;
+        }
+        catch (Exception ex) when (ex is IOException or InvalidOperationException
+                                   or NotSupportedException or InvalidDataException
+                                   or SharpCompress.Common.SharpCompressException
+                                   || CancellableCopy.IsLibraryFailure(ex))
+        {
+            failure = ex;
+            return IsWrongPassword(ex) ? RecheckOutcome.WrongPassword : RecheckOutcome.Damaged;
+        }
     }
 
     /// <summary>
@@ -285,8 +333,16 @@ internal sealed class ZipMethodFallback(string archivePath, NameReading names, s
 
             return true;
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException
-                                   or InvalidOperationException or NotSupportedException
+        catch (Exception ex) when (ex is UnauthorizedAccessException || ex.GetType() == typeof(IOException))
+        {
+            // 書庫ファイルそのものを読めない (使用中・アクセス拒否など)。Unavailable と区別して保持する (#465)
+            _unreadable = ex;
+            _unavailable = true;
+            _archive?.Dispose();
+            _archive = null;
+            return false;
+        }
+        catch (Exception ex) when (ex is IOException or InvalidOperationException or NotSupportedException
                                    or InvalidDataException or SharpCompress.Common.SharpCompressException
                                    || CancellableCopy.IsLibraryFailure(ex))
         {
@@ -304,6 +360,25 @@ internal sealed class ZipMethodFallback(string archivePath, NameReading names, s
         _archive = null;
         _entries = null;
     }
+}
+
+/// <summary>SharpZipLib で開けなかった AES の項目を SharpCompress で開き直した結果 (#465)。</summary>
+internal enum RecheckOutcome
+{
+    /// <summary>開けた (パスワードの確かめの値は合っている)。</summary>
+    Opened,
+
+    /// <summary>渡したパスワードが合わないと分かった。</summary>
+    WrongPassword,
+
+    /// <summary>項目は引き当てたが、見出しや形式の壊れなどで開けなかった。</summary>
+    Damaged,
+
+    /// <summary>書庫を読めない、または項目を引き当てられなかった。</summary>
+    Unavailable,
+
+    /// <summary>書庫ファイルそのものを読めなかった (使用中・アクセス拒否など)。</summary>
+    ArchiveUnreadable,
 }
 
 /// <summary>項目に渡したパスワードが合わなかった (#438)。項目ごとに別のパスワードが付いた ZIP で起きる。</summary>

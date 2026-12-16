@@ -1339,7 +1339,8 @@ public partial class MainWindow : Window
                     archivePath, [new PathChange(oldPath, newPath, isFolder)], password,
                     progress, cancellation.Token));
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException
+                                   or NotSupportedException or NotImplementedException)
         {
             ForgetPasswordAfterRewrite(ex, archivePath);
             ShowIdleStatus();
@@ -1489,7 +1490,7 @@ public partial class MainWindow : Window
                 : ZipEncryptedWriter.CreateFolder(archivePath, path, password));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException
-                                   or InvalidDataException)
+                                   or InvalidDataException or NotSupportedException or NotImplementedException)
         {
             ForgetPasswordAfterRewrite(ex, archivePath);
             ShowIdleStatus();
@@ -1666,7 +1667,8 @@ public partial class MainWindow : Window
             done = await Task.Run(() => ZipEncryptedWriter.ChangePassword(
                 archivePath, current, next, progress, cancellation.Token));
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException
+                                   or NotSupportedException or NotImplementedException)
         {
             ForgetPasswordAfterRewrite(ex, archivePath);
             ShowIdleStatus();
@@ -2855,13 +2857,13 @@ public partial class MainWindow : Window
 
     /// <summary>取り出しに使うパスワード。要らない書庫では null。</summary>
     /// <param name="scope">この操作で読む項目 (#438)。書庫全体と書き換えでは <see langword="null"/>。</param>
-    /// <returns>取り消された場合は false。</returns>
+    /// <returns>書庫を開いていない場合や、取り消された場合は false。</returns>
     private bool TryGetPassword(out string? password, EntrySelection? scope = null)
     {
         if (Contents is null)
         {
             password = null;
-            return true;
+            return false;
         }
 
         return TryGetPassword(Contents.FilePath, out password, scope);
@@ -2870,7 +2872,7 @@ public partial class MainWindow : Window
     /// <summary>書庫を指定して、書き込みに使うパスワードを引く。</summary>
     /// <remarks>
     /// 要否は開いているタブから見る。閉じている書庫については分からないため、
-    /// パスワードが要るかどうかも確かめずに書き込むことはしない (#30)。
+    /// パスワードが要るかどうかも確かめずに書き込むことはしない (#30、#463)。
     /// 覚えているものも、<paramref name="scope"/> の範囲で確かめ直してから使う (#438)。書き換えでは書庫全体で確かめる。
     /// </remarks>
     private bool TryGetPassword(string archivePath, out string? password, EntrySelection? scope = null)
@@ -2880,15 +2882,20 @@ public partial class MainWindow : Window
         var open = _tabs.FirstOrDefault(
             t => string.Equals(t.FilePath, archivePath, StringComparison.OrdinalIgnoreCase));
 
-        // 「新規作成」で決めたもの。タブが無いか、まだ暗号化された項目が無い書庫では、確かめるものが無い
-        if (_passwords.TryGetValue(archivePath, out var known) && open is not { Contents.RequiresPassword: true })
+        if (open is null)
+        {
+            return false;
+        }
+
+        // 「新規作成」で決めたもの。まだ暗号化された項目が無い書庫では、確かめるものが無い
+        if (_passwords.TryGetValue(archivePath, out var known) && !open.Contents.RequiresPassword)
         {
             password = known;
             return true;
         }
 
         // パスワードを扱えるのは ZIP だけ。パスワード付きの RAR などは尋ねず、展開で「対応していません」と知らせる (#365)
-        if (open is null || !open.Contents.RequiresPassword || !ArchiveFormats.IsZipBased(open.Contents.Format))
+        if (!open.Contents.RequiresPassword || !ArchiveFormats.IsZipBased(open.Contents.Format))
         {
             return true;
         }
@@ -3039,7 +3046,8 @@ public partial class MainWindow : Window
                 StatusMessage.Text = done;
             }
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException
+                                   or NotSupportedException or NotImplementedException)
         {
             ForgetPasswordAfterRewrite(ex, archivePath);
             MessageBox.Show(
@@ -4283,7 +4291,8 @@ public partial class MainWindow : Window
 
             ShowAddResult(result);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException
+                                   or NotSupportedException or NotImplementedException)
         {
             ForgetPasswordAfterRewrite(ex, archivePath);
             MessageBox.Show(
@@ -4798,6 +4807,11 @@ public partial class MainWindow : Window
         _askingAboutEdit = true;
         try
         {
+            if (!TryEnsureArchiveOpenForEdit(changed, out _))
+            {
+                return;
+            }
+
             var answer = MessageBox.Show(
                 this,
                 Strings.ConfirmApplyEdit(changed.EntryPath),
@@ -4814,6 +4828,85 @@ public partial class MainWindow : Window
         }
     }
 
+    /// <summary>
+    /// 書き戻す先の書庫のタブが開いていて書き換え可能かを確かめる (#463)。
+    /// タブが閉じられている、名前の読み方を選び直している、または読み取りのみなら理由を案内して false を返す。
+    /// </summary>
+    private bool TryEnsureArchiveOpenForEdit(EditSession session, out ArchiveTab? open)
+    {
+        open = _tabs.FirstOrDefault(
+            t => string.Equals(t.FilePath, session.ArchivePath, StringComparison.OrdinalIgnoreCase));
+
+        if (open is null)
+        {
+            MessageBox.Show(
+                this,
+                Strings.ApplyEditArchiveClosed(session.EntryPath, Path.GetFileName(session.ArchivePath)),
+                AppName, MessageBoxButton.OK, MessageBoxImage.Warning);
+            return false;
+        }
+
+        if (!open.Contents.Names.IsDefault)
+        {
+            MessageBox.Show(this, Strings.NamesChosenReadOnly, AppName, MessageBoxButton.OK, MessageBoxImage.Information);
+            return false;
+        }
+
+        if (!open.Contents.IsEditable)
+        {
+            MessageBox.Show(
+                this,
+                Strings.ApplyEditReadOnly(session.EntryPath, Path.GetFileName(session.ArchivePath)),
+                AppName, MessageBoxButton.OK, MessageBoxImage.Warning);
+            return false;
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    /// 外で書き換えられたまま未再読込の背景タブを、書き戻し前に最新状態へ読み直す (#463)。
+    /// 無暗号だった書庫が外で暗号化された場合に、古い状態のまま平文で書き戻すのを防ぐ。
+    /// </summary>
+    private async Task<bool> RefreshTabBeforeWriteBackAsync(ArchiveTab tab, EditSession session)
+    {
+        using var cancellation = new CancellationTokenSource();
+        _cancellation = cancellation;
+        SetBusy(true);
+        try
+        {
+            var stamp = FileStamp.Read(tab.FilePath);
+            var refreshed = await Task.Run(
+                () => ArchiveReader.Open(tab.FilePath, tab.Contents.Names, null, cancellation.Token),
+                cancellation.Token);
+            tab.Contents = refreshed;
+            tab.CurrentFolder = FindFolder(refreshed.Root, tab.CurrentFolder.FullPath) ?? refreshed.Root;
+            tab.MarkRead(stamp);
+            tab.ReloadFromNest = false;
+            return true;
+        }
+        catch (OperationCanceledException)
+        {
+            StatusMessage.Text = Strings.ApplyEditCancelled;
+            return false;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException
+                                   or NotSupportedException or NotImplementedException)
+        {
+            ShowIdleStatus();
+            MessageBox.Show(
+                this,
+                Strings.ApplyEditFailed(session.EntryPath, Strings.Reason(ex)),
+                AppName, MessageBoxButton.OK, MessageBoxImage.Warning);
+            return false;
+        }
+        finally
+        {
+            _cancellation = null;
+            SetBusy(false);
+        }
+    }
+
     /// <summary>編集した一時ファイルを書庫へ書き戻す。</summary>
     /// <returns>書き戻せた場合は true。</returns>
     /// <remarks>
@@ -4822,9 +4915,29 @@ public partial class MainWindow : Window
     /// </remarks>
     private async Task<bool> ApplyEditAsync(EditSession session)
     {
+        if (IsBusy || !TryEnsureArchiveOpenForEdit(session, out var open))
+        {
+            return false;
+        }
+
+        // 再読込印が付いているか、確認ダイアログ表示中など監視停止中にファイルが変わっていれば読み直す (#463)
+        var currentStamp = await Task.Run(() => FileStamp.Read(open!.FilePath));
+        if (open!.NeedsReload || open.HasFileStampChanged(currentStamp))
+        {
+            if (!await RefreshTabBeforeWriteBackAsync(open, session))
+            {
+                return false;
+            }
+
+            if (!TryEnsureArchiveOpenForEdit(session, out _))
+            {
+                return false;
+            }
+        }
+
         // 見ているタブではなく、書き戻す先の書庫から引く。開いたときと違うタブを
         // 見ている状態で保存されることがあり、そのときに取り違える (#16, #30)
-        if (IsBusy || !TryGetPassword(session.ArchivePath, out var password))
+        if (!TryGetPassword(session.ArchivePath, out var password))
         {
             return false;
         }
@@ -4892,7 +5005,8 @@ public partial class MainWindow : Window
                     session.ArchivePath, [session.TempPath], session.DestinationFolder,
                     replaceExisting: true, password, progress, cancellationToken));
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException
+                                   or NotSupportedException or NotImplementedException)
         {
             ForgetPasswordAfterRewrite(ex, session.ArchivePath);
 
@@ -4946,12 +5060,17 @@ public partial class MainWindow : Window
             try
             {
                 var stale = session.SourceName;
-                await Task.Run(() => ZipArchiveWriter.Delete(
-                    session.ArchivePath, new HashSet<string>(StringComparer.Ordinal) { stale },
-                    [], CancellationToken.None));
+                await Task.Run(() => password is null
+                    ? ZipArchiveWriter.Delete(
+                        session.ArchivePath, new HashSet<string>(StringComparer.Ordinal) { stale },
+                        [], CancellationToken.None)
+                    : ZipEncryptedWriter.Delete(
+                        session.ArchivePath, new HashSet<string>(StringComparer.Ordinal) { stale },
+                        [], password, CancellationToken.None));
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException
-                                       or InvalidDataException)
+                                       or InvalidDataException or ArgumentException
+                                       or NotSupportedException or NotImplementedException)
             {
                 // 消せなくても書き戻し自体は済んでいる。二重に見えるだけで中身は無事
             }
@@ -6725,7 +6844,8 @@ public partial class MainWindow : Window
                     : ZipEncryptedWriter.Move(
                         archivePath, changes, password, progress, cancellation.Token));
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException
+                                       or NotSupportedException or NotImplementedException)
             {
                 ForgetPasswordAfterRewrite(ex, archivePath);
                 ShowIdleStatus();

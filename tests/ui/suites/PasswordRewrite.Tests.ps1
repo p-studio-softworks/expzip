@@ -164,6 +164,87 @@ Check 'パスワードのせいにしない' ($text -notmatch 'パスワード')
 if ($box) { Close-MessageBox $box 'OK' }
 Wait-Idle $app
 Check '書庫は元のまま' (Test-SameBytes $before $archive)
+
+Section '見出しが食い違う AES: big.bin だけを選んでハッシュ値を計算しても尋ね続けない (#465)'
+Select-Row $app 'big.bin' | Out-Null
+Check 'ハッシュ値を押せる' (Invoke-Menu $app 'ハッシュ値を計算')
+$prompt = Enter-Password $app 'one'
+Check 'パスワードを尋ねる' ($prompt -match 'はパスワードで保護されています。') $prompt
+Check '正しいパスワードで尋ね直さない' (Test-NoPasswordAsked $app)
+$window = Find-Window $app 'ハッシュ値 - header-mismatch-aes.zip' 30000
+Check 'ハッシュ値のウィンドウが開く' ($null -ne $window)
+if ($window) {
+    Wait-Until { (ById $window 'Headline').Current.Name -match '計算しました$' } 30000 | Out-Null
+    $rows = @((ById $window 'HashList').FindAll($script:Scope::Children,
+        (Condition $script:Automation::ControlTypeProperty $script:ControlType::DataItem)) | ForEach-Object { $_.Current.Name })
+    Check 'big.bin は壊れていると出る' (($rows -join ' / ') -match ('big\.bin.*' + [regex]::Escape('書庫のデータが壊れています。'))) ($rows -join ' / ')
+    Push (ById $window 'CloseButton')
+}
+Stop-Expzip $app -Force
+
+Section 'タブを閉じたあとの編集ファイル書き戻しは平文で書き込まず案内する (#463)'
+$closed463 = New-TestZip (Join-Path $script:Work 'closed-463.zip') ([ordered]@{
+    'a.txt' = 'original A content'
+    'b.txt' = 'original B content'
+})
+$secret463 = 'Kagi-2026'
+$app = Start-Expzip @($closed463)
+Push (ById $app.Window 'PasswordButton')
+Enter-Password $app $secret463 | Out-Null
+Wait-Idle $app
+Stop-Expzip $app
+
+$before463 = [System.IO.File]::ReadAllBytes($closed463)
+$app = Start-Expzip @($closed463)
+$notepads = @(Get-Process notepad -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
+Select-Row $app 'a.txt' | Out-Null
+Check 'a.txt を開く' (Invoke-Menu $app '開く')
+Enter-Password $app $secret463 | Out-Null
+Wait-Idle $app
+Stop-NewNotepads $notepads
+$temp463 = Find-Temp 'a.txt'
+Check '一時ファイルがある' ($null -ne $temp463)
+
+Send-Keys $app '^w'
+Start-Sleep -Milliseconds 1000
+Check 'タブが 0 個になる' ((Get-Tabs $app).Count -eq 0) ((Get-Tabs $app).Count)
+
+if ($temp463) {
+    $marker463 = 'EDITED-SECRET-463-MUST-BE-ENCRYPTED'
+    Set-Content -LiteralPath $temp463.FullName -Value $marker463 -Encoding UTF8 -NoNewline
+    $box = Find-MessageBox $app 10000
+    Check 'タブ閉鎖の案内が出る' ($null -ne $box)
+    if ($box) {
+        Check 'タブが閉じられている理由と対処が出る' (
+            ($box.Text -match 'closed-463\.zip のタブが閉じられているため、書庫に反映できません。') -and
+            ($box.Text -match '開き直してから、もう一度保存するか')) $box.Text
+        Close-MessageBox $box 'OK'
+    }
+    Check '書庫はバイト単位で元のまま' (Test-SameBytes $before463 $closed463)
+    $rawClosed = [System.Text.Encoding]::ASCII.GetString([System.IO.File]::ReadAllBytes($closed463))
+    Check '平文が書庫に入っていない' (-not $rawClosed.Contains($marker463))
+
+    # 書庫を開き直してから再保存すると、暗号化されたまま反映される
+    Push (ById $app.Window 'RecentButton') 900
+    $recentMenu = Find-DropDown $app
+    $reopenItem = if ($recentMenu) {
+        ByType $recentMenu $script:ControlType::MenuItem | Where-Object { $_.Current.Name -match 'closed-463\.zip' } | Select-Object -First 1
+    }
+    Check '最近開いた書庫から開き直せる' ($null -ne $reopenItem)
+    if ($reopenItem) { Push $reopenItem 1200 }
+    Wait-Idle $app
+    Check 'タブが 1 個に戻る' ((Get-Tabs $app).Count -eq 1) ((Get-Tabs $app).Count)
+    Set-Content -LiteralPath $temp463.FullName -Value ($marker463 + '-V2') -Encoding UTF8 -NoNewline
+    $box = Find-MessageBox $app 10000
+    Check '開き直した後は反映確認が出る' ($box -and $box.Text -match '変更されました。書庫に反映しますか') $(if ($box) { $box.Text })
+    if ($box) { Close-MessageBox $box 'はい(Y)' }
+    $prompt = Enter-Password $app $secret463
+    Check '書き戻しでパスワードを尋ねる' ($prompt -match 'はパスワードで保護されています。') $prompt
+    Wait-Idle $app
+    $rawAfter = [System.Text.Encoding]::ASCII.GetString([System.IO.File]::ReadAllBytes($closed463))
+    Check '再保存後も平文が書庫に出ない (暗号化されている)' (-not $rawAfter.Contains($marker463))
+    Check '書庫が更新されている' (-not (Test-SameBytes $before463 $closed463))
+}
 Stop-Expzip $app -Force
 
 Complete-Suite

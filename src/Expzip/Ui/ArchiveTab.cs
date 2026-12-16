@@ -161,6 +161,13 @@ internal sealed class ArchiveTab(ArchiveContents contents) : INotifyPropertyChan
     /// </summary>
     public void MarkAttempted() => _read = _seen;
 
+    /// <summary>
+    /// 最後に読み込んだ時点から書庫ファイルが変わっているか (#463)。
+    /// 書き戻し直前の安全確認に使い、2 回一致の監視を待たずに変化を検出する。
+    /// </summary>
+    public bool HasFileStampChanged(FileStamp current)
+        => current != default && current != _read;
+
     /// <summary>書庫ファイルが外で書き換えられ、書き込みが落ち着いたなら true。</summary>
     /// <param name="current">いまのファイルの状態。読めなかった場合はデフォルト値。</param>
     /// <remarks>

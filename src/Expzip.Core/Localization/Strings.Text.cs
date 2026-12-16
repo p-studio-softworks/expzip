@@ -2091,6 +2091,23 @@ internal static partial class Strings
         $"{entryPath} を書庫に反映できませんでした。{Environment.NewLine}{Environment.NewLine}{reason}",
         $"Could not put {entryPath} back into the archive.{Environment.NewLine}{Environment.NewLine}{reason}");
 
+    /// <summary>開いたファイルを書き戻そうとしたとき、書庫のタブが閉じられていた (#463)。</summary>
+    public static string ApplyEditArchiveClosed(string entryPath, string archiveName) => Pick(
+        $"{entryPath}{Environment.NewLine}{Environment.NewLine}"
+        + $"{archiveName} のタブが閉じられているため、書庫に反映できません。"
+        + $"{archiveName} を開き直してから、もう一度保存するか、編集した内容を別の場所に保存してください。",
+        $"{entryPath}{Environment.NewLine}{Environment.NewLine}"
+        + $"The tab for {archiveName} has been closed, so your edits cannot be put back into the archive. "
+        + $"Open {archiveName} again and save once more, or save your changes to another location.");
+
+    /// <summary>開いたファイルを書き戻そうとしたとき、書庫が読み取りのみに変わっていた (#463)。</summary>
+    public static string ApplyEditReadOnly(string entryPath, string archiveName) => Pick(
+        $"{entryPath}{Environment.NewLine}{Environment.NewLine}"
+        + $"{archiveName} は読み取りのみのため、書庫に反映できません。編集した内容は、別の場所に保存してください。",
+        $"{entryPath}{Environment.NewLine}{Environment.NewLine}"
+        + $"{archiveName} is read-only, so your edits cannot be put back into the archive. "
+        + "Save your changes to another location.");
+
     public static string ApplyEditCancelled => Pick("反映を中断しました", "Putting it back was stopped");
 
     public static string ApplyEditDone(string name) => Pick(
@@ -3599,6 +3616,16 @@ internal static partial class Strings
                 "読み込む直前に、このファイルの実際の場所が、選択した場所の外に変わりました。",
                 "Just before it was read, the actual location of this file changed to somewhere outside what you selected."),
 
+            // 追加で足すファイルを読んでいる間に、開いた時点よりファイルが短くなった (#454)
+            Expzip.Archives.FileShrunkWhileReadingException => Pick(
+                "読み込み中にファイルが短くなりました。ほかのプログラムが書き換えている可能性があります。",
+                "The file became shorter while it was being read. Another program may be changing it."),
+
+            // パスワード付きの書庫をパスワード無しの道で書き換えようとした (#463)
+            Expzip.Archives.EncryptedArchiveRequiresPasswordException => Pick(
+                "この書庫はパスワードで保護されているため、パスワードなしでは書き換えられません。",
+                "This archive is password-protected, so it cannot be changed without a password."),
+
             Expzip.Archives.LinkOverlapException => LinkOverlapsFolder,
 
             // IOException の HResult で選ぶ行より前に置く (#438)
@@ -3705,8 +3732,8 @@ internal static partial class Strings
                 "接続先に接続できませんでした。URL とネットワークを確認してください。",
                 "Could not connect. Check the URL and your network."),
 
-            // ライブラリの文は英語のまま出てしまう (#294)
-            NotSupportedException => UnsupportedCompressionMethod,
+            // ライブラリの文は英語のまま出てしまう (#294、#459)
+            NotSupportedException or NotImplementedException => UnsupportedCompressionMethod,
 
             ArgumentException => Pick(
                 "名前に使えない文字が含まれています。", "The name contains characters that cannot be used."),

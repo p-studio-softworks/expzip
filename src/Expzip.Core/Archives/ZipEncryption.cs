@@ -177,59 +177,218 @@ internal static class ZipEncryption
 
             using var fallback = new ZipMethodFallback(path, names, password);
 
+            var state = new CheckState();
+            var anySawOpened = false;
+            var anySawUnavailable = false;
+            var selectedSawOpened = false;
+
             var selected = scope is null ? [] : encrypted.Where(e => EntrySelection.WantsFile(scope, e.Name)).ToList();
             if (selected.Count > 0)
             {
-                var inScope = Check(zip, fallback, selected);
-                if (inScope != PasswordCheck.Unverified)
+                var (inScope, sawOpened, sawUnavailable) = Check(zip, fallback, selected, state);
+                anySawOpened |= sawOpened;
+                anySawUnavailable |= sawUnavailable;
+                selectedSawOpened = sawOpened;
+                if (inScope.Outcome != PasswordCheck.Unverified)
                 {
-                    return new PasswordCheckResult(inScope);
+                    return inScope;
                 }
             }
 
-            return new PasswordCheckResult(Check(zip, fallback, encrypted));
+            var (whole, wholeSawOpened, wholeSawUnavailable) = Check(zip, fallback, encrypted, state);
+            anySawOpened |= wholeSawOpened;
+            anySawUnavailable |= wholeSawUnavailable;
+
+            if (whole.Outcome is PasswordCheck.Correct or PasswordCheck.Unreadable)
+            {
+                return whole;
+            }
+
+            if (whole.Outcome == PasswordCheck.Wrong)
+            {
+                // 選んだ項目自体は AES の 2 バイト検証を通っていたが、書庫全体の別項目で合わなかった
+                // (項目ごとに別パスワードの書庫で見出し壊れ項目を選んだ場合)。尋ね続けないよう Unverified にする (#465)
+                return selectedSawOpened
+                    ? new PasswordCheckResult(PasswordCheck.Unverified)
+                    : whole;
+            }
+
+            // どの項目でも確かめられなかったとき、Unicode パス欄などで見分けられず一度も開けなかったなら安全側で Wrong にする
+            return !anySawOpened && anySawUnavailable
+                ? new PasswordCheckResult(PasswordCheck.Wrong)
+                : new PasswordCheckResult(PasswordCheck.Unverified);
         }
     }
 
-    /// <summary>候補の 1 つで確かめる。</summary>
-    private static PasswordCheck Check(SharpZipFile zip, ZipMethodFallback fallback, List<ZipEntry> candidates)
+    /// <summary>パスワードの確かめで試す暗号化項目の上限 (#465)。見出し壊れ項目を大量に並べた書庫での固まりを防ぐ。</summary>
+    internal const int MaxCheckAttempts = 16;
+
+    /// <summary><see cref="CheckPassword"/> の 1 回の呼び出しで共有する試行状態。</summary>
+    private sealed class CheckState
     {
-        try
+        public HashSet<ZipEntry> Tried { get; } = new(ReferenceEqualityComparer.Instance);
+
+        public int Attempts { get; set; }
+
+        public bool Exhausted => Attempts >= MaxCheckAttempts;
+    }
+
+    private static bool IsArchiveUnreadable(Exception ex)
+        => ex is UnauthorizedAccessException || ex.GetType() == typeof(IOException);
+
+    private static bool IsSharpZipLibReadable(ZipEntry entry)
+        => (entry.Flags & (int)GeneralBitFlags.StrongEncryption) == 0
+           && entry.CanDecompress
+           && entry.AESKeySize is 0 or 128 or 256;
+
+    /// <summary>候補を順に試してパスワードを確かめる (#465)。</summary>
+    private static (PasswordCheckResult Result, bool SawOpened, bool SawUnavailable) Check(
+        SharpZipFile zip, ZipMethodFallback fallback, List<ZipEntry> candidates, CheckState state)
+    {
+        var sawOpened = false;
+        var sawUnavailable = false;
+
+        // SharpZipLib が読める項目を先に試す。SharpCompress は旧方式の照合に 2 通りの値を試すため誤通過しやすい (#438)
+        foreach (var entry in candidates.Where(IsSharpZipLibReadable))
         {
-            // AES は復号の前に検査用の値を照合するため、開けた時点で合っている。
-            // 旧方式 (ZipCrypto) は1バイト読むまで分からないので、実際に読む
-            if (candidates.FirstOrDefault(static e => e.CanDecompress && e.AESKeySize is 0 or 128 or 256) is { } readable)
+            if (state.Exhausted)
             {
-                using var stream = zip.GetInputStream(readable);
-                return stream.ReadByte() >= 0 ? PasswordCheck.Correct : PasswordCheck.Wrong;
+                break;
+            }
+
+            if (!state.Tried.Add(entry))
+            {
+                continue;
+            }
+
+            state.Attempts++;
+
+            Stream stream;
+            try
+            {
+                stream = zip.GetInputStream(entry);
+            }
+            catch (Exception ex) when (IsArchiveUnreadable(ex))
+            {
+                return (new PasswordCheckResult(PasswordCheck.Unreadable, Strings.Reason(ex)), sawOpened, sawUnavailable);
+            }
+            catch (Exception ex) when (ex is ZipException or IOException or InvalidDataException
+                                       or NotSupportedException or ICSharpCode.SharpZipLib.SharpZipBaseException
+                                       || CancellableCopy.IsLibraryFailure(ex))
+            {
+                // AES 項目を開けなかったときは、見出しの食い違い等でパスワード検証前に止まった可能性がある (#465)。
+                // SharpCompress で見分け、パスワード不一致と分からなければ次の暗号化項目で確かめ直す
+                if (entry.AESKeySize > 0)
+                {
+                    switch (fallback.RecheckDetailed(entry.Name, out var failure))
+                    {
+                        case RecheckOutcome.ArchiveUnreadable:
+                            return (new PasswordCheckResult(PasswordCheck.Unreadable, Strings.Reason(failure!)), sawOpened, sawUnavailable);
+                        case RecheckOutcome.WrongPassword:
+                            return (new PasswordCheckResult(PasswordCheck.Wrong), sawOpened, sawUnavailable);
+                        case RecheckOutcome.Opened:
+                            sawOpened = true;
+                            continue;
+                        case RecheckOutcome.Damaged:
+                            continue;
+                        case RecheckOutcome.Unavailable:
+                            sawUnavailable = true;
+                            continue;
+                    }
+                }
+
+                // 違うパスワードで復号した中身は、Deflate として読めずに SharpZipLib の例外や範囲外の例外になることがある (#438)
+                return (new PasswordCheckResult(PasswordCheck.Wrong), sawOpened, sawUnavailable);
+            }
+
+            using (stream)
+            {
+                if (entry.AESKeySize > 0)
+                {
+                    // AES は開く時点で 2 バイト検証値を通過している
+                    sawOpened = true;
+                }
+
+                try
+                {
+                    if (stream.ReadByte() >= 0)
+                    {
+                        return (new PasswordCheckResult(PasswordCheck.Correct), sawOpened, sawUnavailable);
+                    }
+
+                    if (entry.AESKeySize == 0)
+                    {
+                        return (new PasswordCheckResult(PasswordCheck.Wrong), sawOpened, sawUnavailable);
+                    }
+                }
+                catch (Exception ex) when (IsArchiveUnreadable(ex))
+                {
+                    return (new PasswordCheckResult(PasswordCheck.Unreadable, Strings.Reason(ex)), sawOpened, sawUnavailable);
+                }
+                catch (Exception ex) when (ex is ZipException or IOException or InvalidDataException
+                                           or NotSupportedException or ICSharpCode.SharpZipLib.SharpZipBaseException
+                                           || CancellableCopy.IsLibraryFailure(ex))
+                {
+                    if (entry.AESKeySize == 0)
+                    {
+                        return (new PasswordCheckResult(PasswordCheck.Wrong), sawOpened, sawUnavailable);
+                    }
+
+                    // AES は開く時点で検証を通過しており、中身破損の可能性があるため次の項目で確かめ直す
+                }
             }
         }
-        catch (Exception ex) when (ex is ZipException or IOException or InvalidDataException
-                                   or NotSupportedException or ICSharpCode.SharpZipLib.SharpZipBaseException
-                                   || CancellableCopy.IsLibraryFailure(ex))
+
+        // SharpZipLib が扱えない鍵長 (AES-192) や方式は、展開と同じく開き直して順に確かめる (#67、#438、#465)
+        foreach (var entry in candidates.Where(static e => !IsSharpZipLibReadable(e)))
         {
-            // 違うパスワードで復号した中身は、Deflate として読めずに SharpZipLib の例外や範囲外の例外になることがある (#438)
-            return PasswordCheck.Wrong;
+            if (state.Exhausted)
+            {
+                break;
+            }
+
+            if (!state.Tried.Add(entry))
+            {
+                continue;
+            }
+
+            state.Attempts++;
+
+            try
+            {
+                using var stream = fallback.Open(entry.Name, () => zip.GetInputStream(entry));
+                if (entry.AESKeySize > 0)
+                {
+                    sawOpened = true;
+                }
+
+                if (stream.ReadByte() >= 0)
+                {
+                    return (new PasswordCheckResult(PasswordCheck.Correct), sawOpened, sawUnavailable);
+                }
+
+                if (entry.AESKeySize == 0)
+                {
+                    return (new PasswordCheckResult(PasswordCheck.Wrong), sawOpened, sawUnavailable);
+                }
+            }
+            catch (WrongPasswordException)
+            {
+                return (new PasswordCheckResult(PasswordCheck.Wrong), sawOpened, sawUnavailable);
+            }
+            catch (Exception ex) when (IsArchiveUnreadable(ex))
+            {
+                return (new PasswordCheckResult(PasswordCheck.Unreadable, Strings.Reason(ex)), sawOpened, sawUnavailable);
+            }
+            catch (Exception ex) when (ex is ZipException or IOException or InvalidDataException
+                                       or NotSupportedException or ICSharpCode.SharpZipLib.SharpZipBaseException
+                                       || CancellableCopy.IsLibraryFailure(ex))
+            {
+                // 確かめられない。次の項目を試し、どれも確かめられなければ展開の項目ごとの確かめに任せる
+            }
         }
 
-        // SharpZipLib が扱えない鍵長 (AES-192) や方式は、展開と同じく開き直して確かめる (#67、#438)
-        var entry = candidates[0];
-        try
-        {
-            using var stream = fallback.Open(entry.Name, () => zip.GetInputStream(entry));
-            return stream.ReadByte() >= 0 ? PasswordCheck.Correct : PasswordCheck.Wrong;
-        }
-        catch (WrongPasswordException)
-        {
-            return PasswordCheck.Wrong;
-        }
-        catch (Exception ex) when (ex is ZipException or IOException or InvalidDataException
-                                   or NotSupportedException or ICSharpCode.SharpZipLib.SharpZipBaseException
-                                   || CancellableCopy.IsLibraryFailure(ex))
-        {
-            // 確かめられない。展開の項目ごとの確かめに任せる
-            return PasswordCheck.Unverified;
-        }
+        return (new PasswordCheckResult(PasswordCheck.Unverified), sawOpened, sawUnavailable);
     }
 
     /// <summary>
