@@ -58,8 +58,8 @@
       },
       "SharpCompress": {
         "type": "Transitive",
-        "resolved": "0.50.8",
-        "contentHash": "Loy3gexDEO3smsiokv3553wNDAhWfa6y4f2B8q6Bstc9Xdnmw9nbZtOrlw6YvSbJy6O2yyMgWFINgCazRPZejA=="
+        "resolved": "0.50.12",
+        "contentHash": "mWQN8nU4VTF0LMJSQsKLpMScgWzVuF9OE17r9y/kiXb6ssW2JIgWaCjWeNmD1Jt6N5u6Hs1aksJoRdLbb7jTcw=="
       },
       "SharpZipLib": {
         "type": "Transitive",
@@ -142,7 +142,7 @@
       "expzip.core": {
         "type": "Project",
         "dependencies": {
-          "SharpCompress": "[0.50.8, )",
+          "SharpCompress": "[0.50.12, )",
           "SharpZipLib": "[1.4.2, )"
         }
       }
