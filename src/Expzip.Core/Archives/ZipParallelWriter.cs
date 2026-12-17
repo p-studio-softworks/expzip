@@ -162,6 +162,12 @@ internal static class ZipParallelWriter
                     incoming.Add((item, old is not null));
                 }
 
+                if (incoming.Count == 0)
+                {
+                    // 追加・置き換えする項目が無いときは書庫を書き直さず元のまま残す (#462)
+                    return new AddResult(0, 0, skipped, failed, Cancelled: false);
+                }
+
                 cancellationToken.ThrowIfCancellationRequested();
 
                 using var raw = new FileStream(archivePath, FileMode.Open, FileAccess.Read, FileShare.Read);

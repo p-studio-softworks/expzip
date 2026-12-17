@@ -35,34 +35,52 @@ internal static class NsisExtractor
         var state = new ExtractState(
             Path.GetFullPath(destinationDirectory), overwrite, zoneIdentifier, basePath, progress);
 
-        var layout = NsisReader.ReadLayout(archivePath, cancellationToken);
-
-        var targets = layout.Files
-            .Where(f => sourceNames is null || sourceNames.Contains(NsisReader.ToArchivePath(f.Name)))
-            .ToList();
-
-        // 塊ごとの圧縮なら塊の大きさが分かっているので、進捗はそれで測れる。
-        // まとめ圧縮では、読み進めながら足していく
-        if (!layout.IsSolid)
+        if (cancellationToken.IsCancellationRequested)
         {
-            state.TotalBytes = targets.Sum(static f => f.StoredLength);
+            state.Cancel();
+            return state.ToResult();
         }
 
-        Visit(archivePath, layout, targets, (file, size, open) =>
+        try
         {
-            if (layout.IsSolid)
+            var layout = NsisReader.ReadLayout(archivePath, cancellationToken);
+
+            var targets = layout.Files
+                .Where(f => sourceNames is null || sourceNames.Contains(NsisReader.ToArchivePath(f.Name)))
+                .ToList();
+
+            // 塊ごとの圧縮なら塊の大きさが分かっているので、進捗はそれで測れる。
+            // まとめ圧縮では、読み進めながら足していく
+            if (!layout.IsSolid)
             {
-                state.TotalBytes += size;
+                state.TotalBytes = targets.Sum(static f => f.StoredLength);
             }
 
-            state.Write(
-                NsisReader.ToArchivePath(file.Name),
-                size >= 0 ? size : file.StoredLength,
-                lastWriteTime: null,
-                open,
-                cancellationToken,
-                sizeIsExact: size >= 0);
-        }, cancellationToken);
+            Visit(archivePath, layout, targets, (file, size, open) =>
+            {
+                if (layout.IsSolid)
+                {
+                    state.TotalBytes += size;
+                }
+
+                state.Write(
+                    NsisReader.ToArchivePath(file.Name),
+                    size >= 0 ? size : file.StoredLength,
+                    lastWriteTime: null,
+                    open,
+                    cancellationToken,
+                    sizeIsExact: size >= 0);
+            }, cancellationToken);
+        }
+        catch (OperationCanceledException)
+        {
+            state.Cancel();
+        }
+
+        if (cancellationToken.IsCancellationRequested)
+        {
+            state.Cancel();
+        }
 
         return state.ToResult();
     }
@@ -92,10 +110,7 @@ internal static class NsisExtractor
 
         foreach (var file in targets)
         {
-            if (cancellationToken.IsCancellationRequested)
-            {
-                break;
-            }
+            cancellationToken.ThrowIfCancellationRequested();
 
             visit(file, -1, () => layout.OpenFile(source, file));
         }
@@ -134,10 +149,7 @@ internal static class NsisExtractor
 
         foreach (var group in groups)
         {
-            if (cancellationToken.IsCancellationRequested)
-            {
-                break;
-            }
+            cancellationToken.ThrowIfCancellationRequested();
 
             // 前の中身の途中を指している。壊れた並びで、前から順にしか読めないので戻れない
             if (group.Key < position)
@@ -161,6 +173,7 @@ internal static class NsisExtractor
 
                 foreach (var file in files)
                 {
+                    cancellationToken.ThrowIfCancellationRequested();
                     visit(file, size, () => new MemoryStream(content, writable: false));
                 }
             }
@@ -182,6 +195,7 @@ internal static class NsisExtractor
                 var offset = group.Key;
                 foreach (var file in files.Skip(1))
                 {
+                    cancellationToken.ThrowIfCancellationRequested();
                     visit(file, size, () => ReadAgain(archivePath, layout, offset, size));
                 }
             }

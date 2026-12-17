@@ -28,6 +28,11 @@ internal static class ArchivePath
     /// </remarks>
     public static bool IsEscaping(string entryName)
     {
+        if (entryName.Contains('\0'))
+        {
+            return true;
+        }
+
         var normalized = Normalize(entryName).TrimStart('/');
 
         if (normalized.Length == 0)

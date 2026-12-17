@@ -134,7 +134,7 @@ $prompt = Enter-Password $app 'one'
 Check 'パスワードを尋ね直す' ($prompt -match 'はパスワードで保護されています。') $prompt
 $box = Find-MessageBox $app 30000
 $text = if ($box) { $box.Text } else { '' }
-Check '名前を変更できないと知らせる' ($text.StartsWith('名前を変更できませんでした。')) $text
+Check '名前を変更できないと知らせる' ($text.StartsWith('名前を変更できませんでした。書庫の変更はありません。')) $text
 Check '理由はデータが壊れていること' ($text -match [regex]::Escape($damaged)) $text
 if ($box) { Close-MessageBox $box 'OK' }
 Wait-Idle $app

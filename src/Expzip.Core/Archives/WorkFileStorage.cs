@@ -31,6 +31,12 @@ internal sealed class WorkFileStorage(string archivePath, string workPath, bool 
         return _work;
     }
 
+    /// <summary>差し替え後に再オープンできなかったとき、SharpZipLib に空の書庫として閉じさせるための最小終端レコード (#462)。</summary>
+    private static readonly byte[] EmptyZip =
+    [
+        0x50, 0x4B, 0x05, 0x06, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    ];
+
     public override Stream ConvertTemporaryToFinal()
     {
         if (_work is null)
@@ -50,7 +56,16 @@ internal sealed class WorkFileStorage(string archivePath, string workPath, bool 
             AtomicFile.Replace(workPath, archivePath);
         }
 
-        return new FileStream(archivePath, FileMode.Open, FileAccess.Read, FileShare.Read);
+        // 差し替えは完了している。直後にウイルス対策ソフト等が書庫を掴んで開き直せなくても、
+        // 書き換え失敗（「書庫の変更はありません」）と誤って案内しないよう空の流れで CommitUpdate を終える (#462)
+        try
+        {
+            return new FileStream(archivePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return new MemoryStream(EmptyZip, writable: false);
+        }
     }
 
     public override Stream MakeTemporaryCopy(Stream stream)

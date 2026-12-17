@@ -82,7 +82,7 @@ internal static class LinkExtractor
             var later = new List<LinkRequest>();
             foreach (var link in pending)
             {
-                if (cancellationToken.IsCancellationRequested)
+                if (state.Cancelled || cancellationToken.IsCancellationRequested)
                 {
                     state.Cancel();
                     return;
@@ -99,6 +99,11 @@ internal static class LinkExtractor
                     waiting[link] = waitFor;
                     later.Add(link);
                 }
+
+                if (state.Cancelled)
+                {
+                    return;
+                }
             }
 
             if (later.Count == pending.Count)
@@ -111,13 +116,17 @@ internal static class LinkExtractor
 
         foreach (var link in pending)
         {
-            if (cancellationToken.IsCancellationRequested)
+            if (state.Cancelled || cancellationToken.IsCancellationRequested)
             {
                 state.Cancel();
                 return;
             }
 
             Run(link, final: true);
+            if (state.Cancelled)
+            {
+                return;
+            }
         }
 
         // 1 個を展開する。指す先のフォルダーがまだ無くて後回しにしたときは、待っている指す先のパス
@@ -135,6 +144,10 @@ internal static class LinkExtractor
                 {
                     state.FailLink(link.Name, reason);
                 }
+            }
+            catch (OperationCanceledException)
+            {
+                state.Cancel();
             }
             catch (Exception ex) when (ExtractOverwrite.IsNotReplaced(ex, ArchiveExtractor.TargetFor(state.Root, link.Name, state.BasePath) ?? string.Empty))
             {
@@ -165,7 +178,8 @@ internal static class LinkExtractor
         var linkInArchive = ArchiveLinks.Canonical(link.Name);
         if (path is null || linkInArchive is null)
         {
-            return Strings.LinkUnsafeName;
+            state.Reject(link.Name);
+            return null;
         }
 
         var options = state.Links;

@@ -407,6 +407,11 @@ internal static class ZipEncryption
         string? basePath = null,
         LinkOptions? links = null)
     {
+        if (cancellationToken.IsCancellationRequested)
+        {
+            return new ExtractResult(0, 0, [], [], Cancelled: true);
+        }
+
         var destinationRoot = Path.GetFullPath(destinationDirectory);
 
         var extracted = 0;
@@ -557,6 +562,11 @@ internal static class ZipEncryption
             progress?.Report(new ExtractProgress(doneBytes, totalBytes, entry.Name));
         }
 
+        if (cancellationToken.IsCancellationRequested)
+        {
+            cancelled = true;
+        }
+
         var result = new ExtractResult(extracted, skipped.Count, rejected, failed, cancelled, marks.Lost, skipped)
         {
             NotReplaced = notReplaced,
@@ -577,6 +587,17 @@ internal static class ZipEncryption
                 return result.With(state.ToResult());
             }
 
+            // 展開先の外を指すフォルダー・フォルダー印リンクは IsShadowed より先に拒否する (#440)
+            if (ArchiveExtractor.TargetFor(destinationRoot, entry.Name, basePath) is null)
+            {
+                if (!ArchiveExtractor.IsDestinationItself(destinationRoot, entry.Name, basePath))
+                {
+                    state.Reject(entry.Name);
+                }
+
+                continue;
+            }
+
             if (EmptyFolders.IsShadowed(entry.Name, nonFolders))
             {
                 // 同じ名前のファイルやリンクを展開する
@@ -590,6 +611,12 @@ internal static class ZipEncryption
             {
                 state.CreateFolder(entry.Name);
             }
+        }
+
+        if (cancellationToken.IsCancellationRequested)
+        {
+            state.Cancel();
+            return result.With(state.ToResult());
         }
 
         if (linkEntries.Count == 0)

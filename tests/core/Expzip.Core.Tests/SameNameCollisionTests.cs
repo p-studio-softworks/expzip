@@ -1,4 +1,5 @@
 ﻿using Expzip.Archives;
+using Expzip.Localization;
 
 namespace Expzip.Tests;
 
@@ -246,30 +247,81 @@ public sealed class SameNameCollisionTests : IDisposable
     }
 
     [Theory]
-    [InlineData(nameof(ArchiveFormat.Zip), true)]
-    [InlineData(nameof(ArchiveFormat.Tar), false)]
-    [InlineData(nameof(ArchiveFormat.SevenZip), false)]
-    public void 名前が安全でないリンクで止まるかは形式で違う(string formatName, bool rejected)
+    [InlineData("Zip", true)]
+    [InlineData("Zip", false)]
+    [InlineData("ZipPassword", true)]
+    [InlineData("ZipPassword", false)]
+    [InlineData("Tar", true)]
+    [InlineData("Tar", false)]
+    [InlineData("SevenZip", true)]
+    [InlineData("SevenZip", false)]
+    [InlineData("Rar", true)]
+    [InlineData("Rar", false)]
+    public void 名前が安全でないリンクはどの形式でも拒否した項目になる(string formatName, bool drag)
     {
-        // ZIP は名前を確かめる所で拒否し (ドラッグは止まる)、7z と tar は取り出さなかったリンクになる (止まらず、落としたあとに知らせる)。
-        // どちらも安全な側。そろえるかは決めていない (#427 の設計の確認の指摘 4)
-        var format = Enum.Parse<ArchiveFormat>(formatName);
-        var path = _place.PathOf("evil-link." + Extension(format));
+        // 名前が展開先の外に出るリンクは、どの形式でも「拒否した項目」に揃える (#440)。
+        // ドラッグでは止まり、通常展開でも取り出さなかったリンクではなく拒否に入る
+        var (format, password) = Parse(formatName);
+        var path = _place.PathOf($"evil-link-{formatName}-{drag}." + Extension(format));
         var archive = format switch
         {
-            ArchiveFormat.Zip => new ZipSample().File("ok.txt", "OK").Symlink("../l", "ok.txt").Save(path),
+            ArchiveFormat.Zip => new ZipSample().File("ok.txt", "OK").Symlink("../l", "ok.txt").Save(path, password),
             ArchiveFormat.Tar => new TarSample().File("ok.txt", "OK").Symlink("../l", "ok.txt").Save(path),
-            _ => new SevenZipSample().File("ok.txt", "OK").Symlink("../l", "ok.txt").Save(path),
+            ArchiveFormat.SevenZip => new SevenZipSample().File("ok.txt", "OK").Symlink("../l", "ok.txt").Save(path),
+            _ => new RarSample().File("ok.txt", "OK").File("../l", redirect: (1, "ok.txt", false)).Save(path),
         };
 
-        var result = Take(archive, format, null, null, new LinkOptions { Roots = [], JunctionsNotAllowed = true });
+        var result = ArchiveExtractor.Extract(
+            archive, format, NameReading.Default, null, _place.Output,
+            overwrite: false, progress: null, cancellationToken: CancellationToken.None, password: password,
+            links: drag ? new LinkOptions { Roots = [], JunctionsNotAllowed = true } : null);
 
-        Assert.Equal(rejected, result.Rejected.Count > 0);
-        if (!rejected)
-        {
-            Assert.NotEmpty(result.LinkFailures);
-            Assert.Empty(result.FailedExceptLinks());
-        }
+        Assert.Contains(result.Rejected, static r => ArchivePath.Normalize(r) == "../l");
+        Assert.Empty(result.LinkFailures);
+        Assert.Empty(result.Failed);
+    }
+
+    [Fact]
+    public void 名前が安全でないリンクは指す先不正や非対応種類でも拒否した項目になる()
+    {
+        // tar: 指す先が空のリンクでも、名前が外なら LinkFailures ではなく Rejected (#440)
+        var tar = new TarSample().File("ok.txt", "OK").Symlink("../empty-target", "").Save(_place.PathOf("bad-tar.tar"));
+        var tarResult = ArchiveExtractor.Extract(
+            tar, ArchiveFormat.Tar, NameReading.Default, null, _place.PathOf("out-tar"),
+            overwrite: false, progress: null, cancellationToken: CancellationToken.None);
+        Assert.Contains("../empty-target", tarResult.Rejected);
+        Assert.Empty(tarResult.LinkFailures);
+
+        // 7z: -snl (WindowsReparse) や中身空のシンボリックリンクでも、名前が外なら Rejected (#440)
+        var seven = new SevenZipSample()
+            .File("ok.txt", "OK")
+            .File("../reparse", "data", SevenZipSample.ReparsePoint)
+            .Symlink("../empty-sym", "")
+            .Save(_place.PathOf("bad-7z.7z"));
+        var sevenResult = ArchiveExtractor.Extract(
+            seven, ArchiveFormat.SevenZip, NameReading.Default, null, _place.PathOf("out-7z"),
+            overwrite: false, progress: null, cancellationToken: CancellationToken.None);
+        Assert.Contains("../reparse", sevenResult.Rejected);
+        Assert.Contains("../empty-sym", sevenResult.Rejected);
+        Assert.Empty(sevenResult.LinkFailures);
+
+        // RAR: フォルダー印付きリンク (リダイレクト) でも、名前が外なら Rejected (#440)
+        var rar = new RarSample()
+            .File("ok.txt", "OK")
+            .File("../dir-link", directory: true, redirect: (1, "ok.txt", true))
+            .Save(_place.PathOf("bad-rar.rar"));
+        var rarResult = ArchiveExtractor.Extract(
+            rar, ArchiveFormat.Rar, NameReading.Default, null, _place.PathOf("out-rar"),
+            overwrite: false, progress: null, cancellationToken: CancellationToken.None);
+        Assert.Contains(rarResult.Rejected, static r => ArchivePath.Normalize(r) == "../dir-link");
+        Assert.Empty(rarResult.LinkFailures);
+    }
+
+    [Fact]
+    public void ヌル文字を含む名前でも例外にならず拒否した項目になる()
+    {
+        Assert.Null(ArchiveExtractor.TargetFor(_place.Output, "a\0b.txt", null));
+        Assert.True(ArchivePath.IsEscaping("a\0b.txt"));
     }
 
     [Theory]
@@ -302,6 +354,107 @@ public sealed class SameNameCollisionTests : IDisposable
         if (collides)
         {
             Assert.Equal(1, ArchiveExtractor.CountLanes(archive, _place.Output, targets));
+        }
+    }
+
+    [Theory]
+    [InlineData(new[] { "a /x.txt", "a/x.txt" }, true)]
+    [InlineData(new[] { "a./x.txt", "a/x.txt" }, true)]
+    [InlineData(new[] { "が/x.txt", "か\u3099/x.txt" }, true)]
+    [InlineData(new[] { "σ/x.txt", "ς/x.txt" }, true)]
+    [InlineData(new[] { "\u212A/x.txt", "k/x.txt" }, true)]
+    [InlineData(new[] { "日本語/資料1.txt", "日本語/資料2.txt" }, false)]
+    public void 並列展開で同じ場所になりうる組は1本にし通常の日本語は並べる(string[] names, bool collides)
+    {
+        SeekPenalty.Override = static _ => false;
+        var zip = new ZipSample();
+        foreach (var name in names)
+        {
+            zip.File(name, name);
+        }
+
+        var archive = zip.Save(_place.PathOf("parallel-collision.zip"));
+        var targets = names.Select(n => ArchiveExtractor.TargetFor(_place.Output, n, null)!).ToList();
+
+        Assert.Equal(collides, ArchiveExtractor.HasParallelCollision(_place.Output, targets));
+        var lanes = ArchiveExtractor.CountLanes(archive, _place.Output, targets);
+        if (collides)
+        {
+            Assert.Equal(1, lanes);
+        }
+        else if (Environment.ProcessorCount >= 2)
+        {
+            Assert.True(lanes >= 2);
+        }
+    }
+
+    [Fact]
+    public void ドライブ直下の展開先でも並列衝突判定が先頭文字を削らない()
+    {
+        // C:\ のようなドライブ根でも Path.GetRelativePath により正しく相対キーを得る (#436)
+        var root = Path.GetPathRoot(_place.Output)!;
+        var fileA = Path.Combine(root, "alpha");
+        var nested = Path.Combine(root, "alpha", "child.txt");
+        var other = Path.Combine(root, "beta", "child.txt");
+
+        Assert.Equal("alpha", ArchiveExtractor.ParallelCollisionKey(root, fileA));
+        Assert.True(ArchiveExtractor.FileInPlaceOfFolder(root, [fileA, nested]));
+        Assert.False(ArchiveExtractor.FileInPlaceOfFolder(root, [fileA, other]));
+
+        // ドライブ直下で展開先自身に戻る名前は内側とみなさず拒否する (#440)
+        Assert.Null(ArchiveExtractor.TargetFor(root, "sub/..", null));
+        Assert.Null(ArchiveExtractor.TargetFor(root, " ", null));
+    }
+
+    [Fact]
+    public void 途中のフォルダー名の末尾空白はWindowsで正しく正規化して展開できる()
+    {
+        // a /x.txt の途中フォルダー末尾空白を TargetFor で落とすため一時ファイル作成が失敗しない (#436)
+        var zip = new ZipSample()
+            .File("a /x.txt", "OK")
+            .File("... /bad.txt", "BAD")
+            .Save(_place.PathOf("trailing-space-folder.zip"));
+        var outDir = _place.PathOf("out-trailing");
+
+        var result = ArchiveExtractor.Extract(
+            zip, ArchiveFormat.Zip, NameReading.Default, null, outDir,
+            overwrite: false, progress: null, cancellationToken: CancellationToken.None);
+
+        Assert.Equal(1, result.Extracted);
+        Assert.Empty(result.Failed);
+        Assert.Contains("... /bad.txt", result.Rejected);
+        Assert.Equal("OK", File.ReadAllText(Path.Combine(outDir, "a", "x.txt")));
+    }
+
+    [Fact]
+    public void 同名ファイルやフォルダーの存在によるIOExceptionを日本語化する()
+    {
+        var previous = Strings.Language;
+        try
+        {
+            Strings.Language = UiLanguage.Japanese;
+
+            // 実際の Directory.CreateDirectory 失敗 (同名ファイルあり)
+            var existing = _place.In("same");
+            File.WriteAllText(existing, "FILE");
+            var actual = Assert.Throws<IOException>(() => Directory.CreateDirectory(existing));
+            var actualReason = Strings.Reason(actual);
+            Assert.Contains("同じ名前のファイルまたはフォルダーが既に存在する", actualReason);
+            Assert.DoesNotContain("already exists", actualReason, StringComparison.OrdinalIgnoreCase);
+
+            // パスなし・FILE_EXISTS (0x80070050)
+            var noPath = Strings.Reason(new IOException("The file exists.", unchecked((int)0x80070050)));
+            Assert.Equal("同じ名前のファイルまたはフォルダーが既に存在します。", noPath);
+
+            // 英語表示
+            Strings.Language = UiLanguage.English;
+            Assert.Contains("already exists", Strings.Reason(actual), StringComparison.OrdinalIgnoreCase);
+            Assert.Equal("A file or folder with the same name already exists.",
+                Strings.Reason(new IOException("The file exists.", unchecked((int)0x80070050))));
+        }
+        finally
+        {
+            Strings.Language = previous;
         }
     }
 

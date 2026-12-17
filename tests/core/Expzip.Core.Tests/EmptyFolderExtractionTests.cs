@@ -554,14 +554,8 @@ public sealed class EmptyFolderExtractionTests : IDisposable
         using var cancellation = new CancellationTokenSource();
         cancellation.Cancel();
 
-        // 7z は、展開を始める前の見出しの確かめで中止の例外になる (前からの動き)。どちらでも、フォルダーは作らない
-        try
-        {
-            Assert.True(Extract(archive, format, cancellationToken: cancellation.Token).Cancelled);
-        }
-        catch (OperationCanceledException)
-        {
-        }
+        // どの形式でも例外を投げず Cancelled = true を返し、フォルダーは作らない (#445)
+        Assert.True(Extract(archive, format, cancellationToken: cancellation.Token).Cancelled);
 
         Assert.False(Path.Exists(_place.In("empty")));
         Assert.False(Path.Exists(_place.In("a")));

@@ -38,6 +38,12 @@ internal static class SharpArchiveExtractor
         var state = new ExtractState(
             Path.GetFullPath(destinationDirectory), overwrite, zoneIdentifier, basePath, progress) { Links = links };
 
+        if (cancellationToken.IsCancellationRequested)
+        {
+            state.Cancel();
+            return state.ToResult();
+        }
+
         try
         {
             if (format == ArchiveFormat.SevenZip)
@@ -49,10 +55,19 @@ internal static class SharpArchiveExtractor
                 ExtractTar(archivePath, names, selection, state, zoneIdentifier, cancellationToken);
             }
         }
+        catch (OperationCanceledException)
+        {
+            state.Cancel();
+        }
         catch (Exception ex) when (CancellableCopy.IsLibraryFailure(ex))
         {
             // 開く時点で壊れに気付くと、ライブラリの英語の文のまま画面に出る (#294)
             state.Fail(Path.GetFileName(archivePath), Strings.Reason(new DamagedDataException(ex)));
+        }
+
+        if (cancellationToken.IsCancellationRequested)
+        {
+            state.Cancel();
         }
 
         return state.ToResult();
@@ -100,6 +115,13 @@ internal static class SharpArchiveExtractor
                 continue;
             }
 
+            if (kinds[i] != SevenZipLink.None && ArchiveExtractor.TargetFor(state.Root, key, state.BasePath) is null)
+            {
+                // 展開先の外を指す名前のリンクは、種類や上書き関係によらず拒否した項目に揃える (#440)
+                state.Reject(key);
+                continue;
+            }
+
             switch (kinds[i])
             {
                 case SevenZipLink.WindowsReparse:
@@ -125,6 +147,12 @@ internal static class SharpArchiveExtractor
 
         void Take(int index, IEntry entry, Func<Stream> open)
         {
+            if (cancellationToken.IsCancellationRequested)
+            {
+                state.Cancel();
+                return;
+            }
+
             if (kinds[index] == SevenZipLink.None)
             {
                 state.Write(
@@ -137,7 +165,11 @@ internal static class SharpArchiveExtractor
             {
                 linkTargets[index] = target;
             }
-            else if (!cancellationToken.IsCancellationRequested)
+            else if (cancellationToken.IsCancellationRequested)
+            {
+                state.Cancel();
+            }
+            else
             {
                 state.FailLink(entry.Key!, reason);
             }
@@ -173,8 +205,9 @@ internal static class SharpArchiveExtractor
             {
                 while (reader.MoveToNextEntry())
                 {
-                    if (state.Cancelled)
+                    if (state.Cancelled || cancellationToken.IsCancellationRequested)
                     {
+                        state.Cancel();
                         return;
                     }
 
@@ -209,6 +242,7 @@ internal static class SharpArchiveExtractor
 
         if (state.Cancelled || cancellationToken.IsCancellationRequested)
         {
+            state.Cancel();
             return;
         }
 
@@ -221,6 +255,17 @@ internal static class SharpArchiveExtractor
             }
 
             var key = entries[i].Key!;
+            // 展開先の外を指すフォルダー・フォルダー印リンクは IsShadowed より先に拒否する (#440)
+            if (ArchiveExtractor.TargetFor(state.Root, key, state.BasePath) is null)
+            {
+                if (!ArchiveExtractor.IsDestinationItself(state.Root, key, state.BasePath))
+                {
+                    state.Reject(key);
+                }
+
+                continue;
+            }
+
             if (EmptyFolders.IsShadowed(key, nonFolders))
             {
                 // 同じ名前のファイルやリンクを展開する
@@ -234,6 +279,12 @@ internal static class SharpArchiveExtractor
             {
                 state.CreateFolder(key);
             }
+        }
+
+        if (cancellationToken.IsCancellationRequested)
+        {
+            state.Cancel();
+            return;
         }
 
         if (linkTargets.Count == 0)
@@ -262,7 +313,7 @@ internal static class SharpArchiveExtractor
 
         var all = new List<LinkScopeEntry>();
         var requests = new List<LinkRequest>();
-        var folders = new List<string>();
+        var folders = new List<(string Key, bool IsLink)>();
 
         var readable = true;
         try
@@ -277,13 +328,14 @@ internal static class SharpArchiveExtractor
 
         if (state.Cancelled || cancellationToken.IsCancellationRequested)
         {
+            state.Cancel();
             return;
         }
 
         // 中身の無いフォルダーも作る (#397)。順に読むので、読みながら覚えたものを、ファイルを読み終えたあと、リンクの前に作る。
         // 途中で読めなくなったときも、そこまでに読んだフォルダーは作る (そこまでに書いたファイルが残るのと同じ)
         var nonFolders = EmptyFolders.NonFolderNames(all.Select(static e => (e.Name, e.IsFolder)));
-        foreach (var key in folders)
+        foreach (var (key, isLink) in folders)
         {
             if (cancellationToken.IsCancellationRequested)
             {
@@ -291,10 +343,34 @@ internal static class SharpArchiveExtractor
                 return;
             }
 
-            if (!EmptyFolders.IsShadowed(key, nonFolders))
+            if (ArchiveExtractor.TargetFor(state.Root, key, state.BasePath) is null)
+            {
+                if (!ArchiveExtractor.IsDestinationItself(state.Root, key, state.BasePath))
+                {
+                    state.Reject(key);
+                }
+
+                continue;
+            }
+
+            if (EmptyFolders.IsShadowed(key, nonFolders))
+            {
+                // 同じ名前のファイルやリンクを展開する
+            }
+            else if (isLink)
+            {
+                state.FailLink(key, Strings.LinkKindNotExtracted);
+            }
+            else
             {
                 state.CreateFolder(key);
             }
+        }
+
+        if (cancellationToken.IsCancellationRequested)
+        {
+            state.Cancel();
+            return;
         }
 
         if (!readable || requests.Count == 0)
@@ -307,12 +383,19 @@ internal static class SharpArchiveExtractor
 
     private static void TarLoop(
         IReader reader, EntrySelection? selection, ExtractState state,
-        List<LinkScopeEntry> all, List<LinkRequest> requests, List<string> folders, CancellationToken cancellationToken)
+        List<LinkScopeEntry> all, List<LinkRequest> requests, List<(string Key, bool IsLink)> folders, CancellationToken cancellationToken)
     {
+        if (state.Cancelled || cancellationToken.IsCancellationRequested)
+        {
+            state.Cancel();
+            return;
+        }
+
         while (reader.MoveToNextEntry())
         {
-            if (state.Cancelled)
+            if (state.Cancelled || cancellationToken.IsCancellationRequested)
             {
+                state.Cancel();
                 return;
             }
 
@@ -325,12 +408,24 @@ internal static class SharpArchiveExtractor
                 continue;
             }
 
+            var kind = ArchiveLinks.TarKind(entry);
+
             // フォルダーの項目とファイルの項目は、選んだものを分けて引く。末尾に / の無いフォルダーの項目は、同じ名前のファイルと同じ文字列になる (#401)
             if (entry.IsDirectory)
             {
+                if (kind != RarLinkKind.None)
+                {
+                    if (EntrySelection.WantsFolder(selection, key) || EntrySelection.WantsFile(selection, key))
+                    {
+                        folders.Add((key, true));
+                    }
+
+                    continue;
+                }
+
                 if (EntrySelection.WantsFolder(selection, key))
                 {
-                    folders.Add(key);
+                    folders.Add((key, false));
                 }
 
                 continue;
@@ -342,10 +437,14 @@ internal static class SharpArchiveExtractor
             }
 
             // リンクは、ファイルを全部書き出したあとに展開する (#367)。種類は SharpCompress の中の値で決める
-            var kind = ArchiveLinks.TarKind(entry);
             if (kind != RarLinkKind.None)
             {
-                if (kind == RarLinkKind.LegacyUnixSymbolicLink)
+                if (ArchiveExtractor.TargetFor(state.Root, key, state.BasePath) is null)
+                {
+                    // 展開先の外を指す名前のリンクは、種類や指す先の状態によらず拒否した項目に揃える (#440)
+                    state.Reject(key);
+                }
+                else if (kind == RarLinkKind.LegacyUnixSymbolicLink)
                 {
                     // 種類を読めなかった。シンボリックリンクかハードリンクか分からないので展開しない
                     state.FailLink(key, Strings.LinkKindNotExtracted);

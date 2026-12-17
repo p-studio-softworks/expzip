@@ -230,10 +230,10 @@ ApplyEditDone (name: 報告書.pdf)
   en  Put ⟦報告書.pdf⟧ back into the archive
 
 ApplyEditFailed (entryPath: 画像/2024/写真.jpg, reason: C:\Users\user\Desktop\資料.zip へのアクセスが拒否されました。)
-  ja  ⟦画像/2024/写真.jpg⟧ を書庫に反映できませんでした。
+  ja  ⟦画像/2024/写真.jpg⟧ を書庫に反映できませんでした。書庫の変更はありません。
       | 
       | ⟦C:\Users\user\Desktop\資料.zip へのアクセスが拒否されました。⟧
-  en  Could not put ⟦画像/2024/写真.jpg⟧ back into the archive.
+  en  Could not put ⟦画像/2024/写真.jpg⟧ back into the archive. The archive was left untouched.
       | 
       | ⟦Access to C:\Users\user\Desktop\資料.zip was denied.⟧
 
@@ -918,10 +918,10 @@ CreateArchiveFailed (path: C:\Users\user\Desktop\資料.zip, reason: C:\Users\us
       | ⟦Access to C:\Users\user\Desktop\資料.zip was denied.⟧
 
 CreateFolderFailed (reason: C:\Users\user\Desktop\資料.zip へのアクセスが拒否されました。)
-  ja  フォルダーを作成できませんでした。
+  ja  フォルダーを作成できませんでした。書庫の変更はありません。
       | 
       | ⟦C:\Users\user\Desktop\資料.zip へのアクセスが拒否されました。⟧
-  en  The folder could not be created.
+  en  The folder could not be created. The archive was left untouched.
       | 
       | ⟦Access to C:\Users\user\Desktop\資料.zip was denied.⟧
 
@@ -1831,10 +1831,6 @@ LinkThroughLink
   ja  展開先で、このリンクを置くフォルダーまでの途中にリンクがあるため、展開しませんでした。
   en  In the destination, a folder on the path to this link is itself a link, so this link was not extracted.
 
-LinkUnsafeName
-  ja  このリンクは、名前のとおりに置くと展開先の外になるため、展開しませんでした。
-  en  This link's name would place it outside the destination, so it was not extracted.
-
 LinksAddedLine (count: 3)
   ja  リンクとして追加した項目: 3 個
   en  Items added as links: 3
@@ -2260,6 +2256,12 @@ Reason (error: System.IO.IOException: The process cannot access the file 'C:\Use
 Reason (error: System.IO.IOException: There is not enough space on the disk.)
   ja  ディスクの空き容量が足りません。
   en  There is not enough free disk space.
+Reason (error: System.IO.IOException: The file already exists.)
+  ja  同じ名前のファイルまたはフォルダーが既に存在します。
+  en  A file or folder with the same name already exists.
+Reason (error: System.IO.IOException: Cannot create 'C:\Users\user\Desktop\資料' because a file or directory with the same name already exists.)
+  ja  C:\Users\user\Desktop\資料 は、同じ名前のファイルまたはフォルダーが既に存在するため作成できません。
+  en  C:\Users\user\Desktop\資料 cannot be created because a file or folder with the same name already exists.
 Reason (error: System.IO.PathTooLongException: The path is too long.)
   ja  パスが長すぎます。
   en  The path is too long.
@@ -2397,10 +2399,10 @@ RenameDuplicate (name: 報告書.pdf)
   en  This folder already contains "⟦報告書.pdf⟧".
 
 RenameFailed (reason: C:\Users\user\Desktop\資料.zip へのアクセスが拒否されました。)
-  ja  名前を変更できませんでした。
+  ja  名前を変更できませんでした。書庫の変更はありません。
       | 
       | ⟦C:\Users\user\Desktop\資料.zip へのアクセスが拒否されました。⟧
-  en  The item could not be renamed.
+  en  The item could not be renamed. The archive was left untouched.
       | 
       | ⟦Access to C:\Users\user\Desktop\資料.zip was denied.⟧
 

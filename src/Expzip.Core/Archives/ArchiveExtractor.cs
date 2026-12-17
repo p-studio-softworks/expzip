@@ -190,6 +190,11 @@ internal static class ArchiveExtractor
         string? password = null,
         LinkOptions? links = null)
     {
+        if (cancellationToken.IsCancellationRequested)
+        {
+            return new ExtractResult(0, 0, [], [], Cancelled: true);
+        }
+
         var sourceNames = selection?.Files;
         return format == ArchiveFormat.Nsis
             ? NsisExtractor.Extract(archivePath, sourceNames, destinationDirectory,
@@ -238,6 +243,11 @@ internal static class ArchiveExtractor
         string? basePath,
         LinkOptions? links)
     {
+        if (cancellationToken.IsCancellationRequested)
+        {
+            return new ExtractResult(0, 0, [], [], Cancelled: true);
+        }
+
         // 展開先の正規化。これを基準に、書庫外へ書き出そうとするエントリを弾く
         var destinationRoot = Path.GetFullPath(destinationDirectory);
 
@@ -263,26 +273,20 @@ internal static class ArchiveExtractor
         var nonFolders = EmptyFolders.NonFolderNames(all.Select(static t => (t.Name, ZipEntryKind.IsFolder(t.Name))));
 
         // リンクは、ファイルを全部書き出したあとに展開する (#367)。見分けは外部属性だけで行う (一覧と同じ)
-        var linkEntries = targets.Where(static t => ZipLinks.IsLink(t.Entry.ExternalAttributes)).ToList();
         // フォルダーの項目は、リンクの属性が付いていてもリンクとしては扱わない (一覧と同じ)。
         // 同じ名前の項目のどれを展開するかも、フォルダーの項目は数えない。同じ名前のリンクが前にあっても、リンクを展開する (#397)
         var kinds = all.Select(static t => ZipEntryKind.IsFolder(t.Name)
             ? (string.Empty, false)
             : (t.Name, ZipLinks.IsLink(t.Entry.ExternalAttributes))).ToList();
-
-        // リンクの指す先が、今回展開したファイルかを確かめられるように、書いたファイルを覚える (#367)
-        if (linkEntries.Count > 0)
-        {
-            overwrite.RecordCreated = true;
-        }
         var laterLink = LaterLinks(kinds);
         var superseded = Superseded(kinds);
 
         var tally = new ExtractTally(
             targets.Where(static t => !ZipLinks.IsLink(t.Entry.ExternalAttributes)).Sum(static t => t.Entry.Length), progress);
 
-        // 書き出し先を先に決める。書庫の外へ出るものはここで弾く
+        // 書き出し先を先に決める。書庫の外へ出るものはここで弾く (#440: 安全でない名前のリンクは linkEntries へ入れない)
         var work = new List<(int Index, string Name, long Length, string Target)>();
+        var linkEntries = new List<(int Index, ZipArchiveEntry Entry, string Name)>();
 
         foreach (var (index, entry, name) in targets)
         {
@@ -293,13 +297,25 @@ internal static class ArchiveExtractor
                 continue;
             }
 
+            if (ZipLinks.IsLink(entry.ExternalAttributes))
+            {
+                linkEntries.Add((index, entry, name));
+                continue;
+            }
+
             // 同じ名前のリンクが後ろにあれば、そちらが残る。先に書くと、リンクを置けなかったときに前のファイルが残る
-            if (ZipLinks.IsLink(entry.ExternalAttributes) || laterLink.Contains(index))
+            if (laterLink.Contains(index))
             {
                 continue;
             }
 
             work.Add((index, name, entry.Length, target));
+        }
+
+        // リンクの指す先が、今回展開したファイルかを確かめられるように、書いたファイルを覚える (#367)
+        if (linkEntries.Count > 0)
+        {
+            overwrite.RecordCreated = true;
         }
 
         var lanes = CountLanes(archivePath, destinationRoot, work.Select(static w => w.Target).ToList());
@@ -340,6 +356,11 @@ internal static class ArchiveExtractor
                 return result;
             }
 
+            if (cancellationToken.IsCancellationRequested)
+            {
+                return result with { Cancelled = true };
+            }
+
             var state = new ExtractState(destinationRoot, overwrite, zoneIdentifier, basePath, null) { Links = links };
             foreach (var (_, entry, name) in folderEntries)
             {
@@ -347,6 +368,17 @@ internal static class ArchiveExtractor
                 {
                     state.Cancel();
                     return result.With(state.ToResult());
+                }
+
+                // 展開先の外を指すフォルダー・フォルダー印リンクは IsShadowed より先に拒否する (#440)
+                if (TargetFor(destinationRoot, name, basePath) is null)
+                {
+                    if (!IsDestinationItself(destinationRoot, name, basePath))
+                    {
+                        state.Reject(name);
+                    }
+
+                    continue;
                 }
 
                 if (EmptyFolders.IsShadowed(name, nonFolders))
@@ -362,6 +394,12 @@ internal static class ArchiveExtractor
                 {
                     state.CreateFolder(name);
                 }
+            }
+
+            if (cancellationToken.IsCancellationRequested)
+            {
+                state.Cancel();
+                return result.With(state.ToResult());
             }
 
             if (linkEntries.Count == 0)
@@ -520,7 +558,7 @@ internal static class ArchiveExtractor
             return 1;
         }
 
-        if (targets.Distinct(StringComparer.OrdinalIgnoreCase).Count() != targets.Count)
+        if (HasParallelCollision(destinationRoot, targets))
         {
             return 1;
         }
@@ -563,7 +601,66 @@ internal static class ArchiveExtractor
     }
 
     /// <summary>
-    /// あるファイルの書き出す先が、別のファイルの書き出す先の途中のフォルダーと同じか (#427)。大文字と小文字は区別しない。
+    /// 並列展開で同じ場所へ書き出すおそれがある項目を比べるための正規化キー (#436)。
+    /// 途中のフォルダー名を含む各要素の末尾のピリオド・空白を落とし、Unicode を合成形 (FormC) に揃える。
+    /// 展開先そのもの・外を指すパス・正規化で空になる要素を含む場合は <see langword="null"/> を返す。
+    /// </summary>
+    internal static string? ParallelCollisionKey(string destinationRoot, string path)
+    {
+        var root = Path.GetFullPath(destinationRoot);
+        var full = Path.GetFullPath(path);
+        var relative = Path.GetRelativePath(root, full);
+        if (relative.Length == 0 || relative == "." || relative == ".."
+            || relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal)
+            || relative.StartsWith(".." + Path.AltDirectorySeparatorChar, StringComparison.Ordinal)
+            || Path.IsPathRooted(relative))
+        {
+            return null;
+        }
+
+        var parts = relative.Split([Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar]);
+        for (var i = 0; i < parts.Length; i++)
+        {
+            var trimmed = parts[i].TrimEnd('.', ' ').Normalize(System.Text.NormalizationForm.FormC);
+            if (trimmed.Length == 0)
+            {
+                return null;
+            }
+
+            parts[i] = trimmed;
+        }
+
+        return string.Join(Path.DirectorySeparatorChar, parts);
+    }
+
+    /// <summary>
+    /// 並列展開で同じ書き出し先を取り合う組があるか (#436)。
+    /// 途中フォルダーの末尾ピリオド・空白、Unicode の合成/分解形 (FormC/FormD)、および
+    /// <see cref="StringComparer.OrdinalIgnoreCase"/> と <see cref="StringComparer.InvariantCultureIgnoreCase"/> の
+    /// 解釈差を安全側 (1 本) へ倒す。キーを作れない境界パスがある場合も 1 本にする。
+    /// </summary>
+    internal static bool HasParallelCollision(string destinationRoot, IReadOnlyList<string> targets)
+    {
+        var ordinal = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var invariant = new HashSet<string>(StringComparer.InvariantCultureIgnoreCase);
+        foreach (var target in targets)
+        {
+            if (ParallelCollisionKey(destinationRoot, target) is not { } key)
+            {
+                return true;
+            }
+
+            if (!ordinal.Add(key) || !invariant.Add(key))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// あるファイルの書き出す先が、別のファイルの書き出す先の途中のフォルダーと同じか (#427、#436)。大文字と小文字は区別しない。
     /// ディスクは見ない。すべての途中のフォルダーを集めてから比べる (ファイルがフォルダーの中身より前に来ることがある)。
     /// </summary>
     /// <remarks>
@@ -573,30 +670,41 @@ internal static class ArchiveExtractor
     internal static bool FileInPlaceOfFolder(string destinationRoot, IReadOnlyList<string> targets)
     {
         var root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(destinationRoot));
-        var folders = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-
-        string? Key(string path)
-        {
-            if (path.Length <= root.Length)
-            {
-                return null;
-            }
-
-            var parts = path[(root.Length + 1)..].Split(Path.DirectorySeparatorChar)
-                .Select(static p => p.TrimEnd('.', ' '));
-            return string.Join(Path.DirectorySeparatorChar, parts);
-        }
+        var ordinalFolders = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var invariantFolders = new HashSet<string>(StringComparer.InvariantCultureIgnoreCase);
 
         foreach (var target in targets)
         {
-            var folder = Path.GetDirectoryName(target);
-            while (folder is not null && folder.Length > root.Length && Key(folder) is { } key && folders.Add(key))
+            var folder = Path.GetDirectoryName(Path.GetFullPath(target));
+            while (folder is not null
+                   && !string.Equals(Path.TrimEndingDirectorySeparator(folder), root, StringComparison.OrdinalIgnoreCase)
+                   && ParallelCollisionKey(destinationRoot, folder) is { } key)
             {
+                var added = ordinalFolders.Add(key);
+                invariantFolders.Add(key);
+                if (!added)
+                {
+                    break;
+                }
+
                 folder = Path.GetDirectoryName(folder);
             }
         }
 
-        return targets.Any(t => Key(t) is { } key && folders.Contains(key));
+        foreach (var target in targets)
+        {
+            if (ParallelCollisionKey(destinationRoot, target) is not { } key)
+            {
+                return true;
+            }
+
+            if (ordinalFolders.Contains(key) || invariantFolders.Contains(key))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /// <summary>
@@ -653,8 +761,39 @@ internal static class ArchiveExtractor
             return null;
         }
 
-        var target = Path.GetFullPath(Path.Combine(destinationRoot, relative));
-        return IsInside(destinationRoot, target) ? target : null;
+        if (OperatingSystem.IsWindows())
+        {
+            // Windows の Path.GetFullPath は末尾要素の空白・ピリオドしか落とさず、途中のフォルダーの末尾空白を残す。
+            // Directory.CreateDirectory との食い違いによる一時ファイル作成失敗を防ぐため、要素ごとに正規化する (#436)
+            var parts = relative.Split(Path.DirectorySeparatorChar);
+            for (var i = 0; i < parts.Length; i++)
+            {
+                if (parts[i] is "" or "." or "..")
+                {
+                    continue;
+                }
+
+                var trimmed = parts[i].TrimEnd('.', ' ');
+                if (trimmed.Length == 0)
+                {
+                    return null;
+                }
+
+                parts[i] = trimmed;
+            }
+
+            relative = string.Join(Path.DirectorySeparatorChar, parts);
+        }
+
+        try
+        {
+            var target = Path.GetFullPath(Path.Combine(destinationRoot, relative));
+            return IsInside(destinationRoot, target) ? target : null;
+        }
+        catch (ArgumentException)
+        {
+            return null;
+        }
     }
 
     /// <summary>
@@ -1093,7 +1232,8 @@ internal static class ArchiveExtractor
             ? root
             : root + Path.DirectorySeparatorChar;
 
-        return candidate.StartsWith(prefix, StringComparison.OrdinalIgnoreCase);
+        return candidate.Length > prefix.Length
+               && candidate.StartsWith(prefix, StringComparison.OrdinalIgnoreCase);
     }
 
 }

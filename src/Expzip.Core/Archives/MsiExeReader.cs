@@ -281,20 +281,39 @@ internal static class MsiExeReader
         var state = new ExtractState(
             Path.GetFullPath(destinationDirectory), overwrite, zoneIdentifier, basePath, progress);
 
-        var targets = Find(archivePath, cancellationToken: cancellationToken)
-            .Where(i => sourceNames is null || sourceNames.Contains(i.Name))
-            .ToList();
-        state.TotalBytes = targets.Sum(static i => i.Length);
-
-        using var source = ArchiveFile.OpenRead(archivePath);
-        foreach (var item in targets)
+        if (cancellationToken.IsCancellationRequested)
         {
-            if (cancellationToken.IsCancellationRequested)
-            {
-                break;
-            }
+            state.Cancel();
+            return state.ToResult();
+        }
 
-            state.Write(item.Name, item.Length, lastWriteTime: null, () => Slice(source, item), cancellationToken, sizeIsExact: true);
+        try
+        {
+            var targets = Find(archivePath, cancellationToken: cancellationToken)
+                .Where(i => sourceNames is null || sourceNames.Contains(i.Name))
+                .ToList();
+            state.TotalBytes = targets.Sum(static i => i.Length);
+
+            using var source = ArchiveFile.OpenRead(archivePath);
+            foreach (var item in targets)
+            {
+                if (cancellationToken.IsCancellationRequested)
+                {
+                    state.Cancel();
+                    break;
+                }
+
+                state.Write(item.Name, item.Length, lastWriteTime: null, () => Slice(source, item), cancellationToken, sizeIsExact: true);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            state.Cancel();
+        }
+
+        if (cancellationToken.IsCancellationRequested)
+        {
+            state.Cancel();
         }
 
         return state.ToResult();

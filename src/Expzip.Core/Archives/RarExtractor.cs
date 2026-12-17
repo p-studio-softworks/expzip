@@ -42,6 +42,12 @@ internal static class RarExtractor
         var state = new ExtractState(
             Path.GetFullPath(destinationDirectory), overwrite, zoneIdentifier, basePath, progress) { Links = links };
 
+        if (cancellationToken.IsCancellationRequested)
+        {
+            state.Cancel();
+            return state.ToResult();
+        }
+
         try
         {
             using var session = RarAccess.Open(archivePath, names, null, cancellationToken);
@@ -61,6 +67,11 @@ internal static class RarExtractor
                                        or IOException or UnauthorizedAccessException)
         {
             state.Fail(Path.GetFileName(archivePath), Strings.Reason(ex));
+        }
+
+        if (cancellationToken.IsCancellationRequested)
+        {
+            state.Cancel();
         }
 
         return state.ToResult();
@@ -83,7 +94,19 @@ internal static class RarExtractor
                 continue;
             }
 
-            (session.ItemAt(i).Link == RarLinkKind.None ? files : links).Add(i);
+            if (session.ItemAt(i).Link == RarLinkKind.None)
+            {
+                files.Add(i);
+            }
+            else if (ArchiveExtractor.TargetFor(state.Root, entries[i].Key!, state.BasePath) is null)
+            {
+                // 展開先の外を指す名前のリンクは、ソリッド書庫の後ろ側除外や指す先読み取りより前に拒否へ揃える (#440)
+                state.Reject(entries[i].Key!);
+            }
+            else
+            {
+                links.Add(i);
+            }
         }
 
         // 同じ名前のリンクが後ろにあるファイルは書かない。同じ名前の項目は、書庫でいちばん後ろのものだけを展開する (#367)。
@@ -135,8 +158,9 @@ internal static class RarExtractor
         {
             foreach (var i in files)
             {
-                if (state.Cancelled)
+                if (state.Cancelled || cancellationToken.IsCancellationRequested)
                 {
+                    state.Cancel();
                     return;
                 }
 
@@ -146,15 +170,27 @@ internal static class RarExtractor
 
             foreach (var i in legacyWanted)
             {
+                if (state.Cancelled || cancellationToken.IsCancellationRequested)
+                {
+                    state.Cancel();
+                    return;
+                }
+
                 if (ReadLegacyTarget(entries[i].OpenEntryStream, entries[i].Size, cancellationToken) is { } target)
                 {
                     legacyTargets[i] = target;
                 }
+                else if (cancellationToken.IsCancellationRequested)
+                {
+                    state.Cancel();
+                    return;
+                }
             }
         }
 
-        if (state.Cancelled)
+        if (state.Cancelled || cancellationToken.IsCancellationRequested)
         {
+            state.Cancel();
             return;
         }
 
@@ -169,6 +205,17 @@ internal static class RarExtractor
             }
 
             var key = entries[i].Key!;
+            // 展開先の外を指すフォルダー・フォルダー印リンクは IsShadowed より先に拒否する (#440)
+            if (ArchiveExtractor.TargetFor(state.Root, key, state.BasePath) is null)
+            {
+                if (!ArchiveExtractor.IsDestinationItself(state.Root, key, state.BasePath))
+                {
+                    state.Reject(key);
+                }
+
+                continue;
+            }
+
             if (EmptyFolders.IsShadowed(key, nonFolders))
             {
                 // 同じ名前のファイルやリンクを展開する
@@ -182,6 +229,12 @@ internal static class RarExtractor
             {
                 state.CreateFolder(key);
             }
+        }
+
+        if (cancellationToken.IsCancellationRequested)
+        {
+            state.Cancel();
+            return;
         }
 
         if (links.Count == 0)
@@ -228,8 +281,9 @@ internal static class RarExtractor
             while (reader.MoveToNextEntry())
             {
                 index++;
-                if (state.Cancelled)
+                if (state.Cancelled || cancellationToken.IsCancellationRequested)
                 {
+                    state.Cancel();
                     return;
                 }
 
@@ -249,6 +303,11 @@ internal static class RarExtractor
                     if (ReadLegacyTarget(reader.OpenEntryStream, entry.Size, cancellationToken) is { } target)
                     {
                         legacyTargets[index] = target;
+                    }
+                    else if (cancellationToken.IsCancellationRequested)
+                    {
+                        state.Cancel();
+                        return;
                     }
                 }
 

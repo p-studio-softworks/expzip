@@ -92,6 +92,12 @@ internal static class CabReader
         var state = new ExtractState(
             Path.GetFullPath(destinationDirectory), overwrite, zoneIdentifier, basePath, progress);
 
+        if (cancellationToken.IsCancellationRequested)
+        {
+            state.Cancel();
+            return state.ToResult();
+        }
+
         try
         {
             Visit(archivePath, sourceNames, (entry, open) =>
@@ -103,6 +109,11 @@ internal static class CabReader
         catch (OperationCanceledException)
         {
             // 1 個目を書く前に中止されると、ExtractState は中止を数えていない。中止したことを結果で知らせる (#390)
+            state.Cancel();
+        }
+
+        if (cancellationToken.IsCancellationRequested)
+        {
             state.Cancel();
         }
 

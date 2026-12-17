@@ -244,6 +244,9 @@ internal sealed class ExtractState(
     /// <summary>書庫ごと読めなかったことを記録する。</summary>
     public void Fail(string name, string reason) => _failed.Add((name, reason));
 
+    /// <summary>安全でない名前として展開を拒否したことを記録する (#440)。</summary>
+    public void Reject(string name) => _rejected.Add(name);
+
     /// <summary>リンクを上書きできなかったことを記録する (#372、#427)。</summary>
     public void NotReplaceLink(string name, string reason) => NotReplaceAs(name, reason, ItemKind.Link);
 

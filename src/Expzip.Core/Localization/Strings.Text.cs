@@ -787,8 +787,8 @@ internal static partial class Strings
         $"Renaming… ({done:N0})");
 
     public static string RenameFailed(string reason) => Pick(
-        $"名前を変更できませんでした。{Environment.NewLine}{Environment.NewLine}{reason}",
-        $"The item could not be renamed.{Environment.NewLine}{Environment.NewLine}{reason}");
+        $"名前を変更できませんでした。書庫の変更はありません。{Environment.NewLine}{Environment.NewLine}{reason}",
+        $"The item could not be renamed. The archive was left untouched.{Environment.NewLine}{Environment.NewLine}{reason}");
 
     public static string RenameCancelled => Pick("名前の変更を中断しました", "Renaming was stopped");
 
@@ -804,8 +804,8 @@ internal static partial class Strings
     public static string CreatingFolder => Pick("フォルダーを作成しています…", "Creating the folder…");
 
     public static string CreateFolderFailed(string reason) => Pick(
-        $"フォルダーを作成できませんでした。{Environment.NewLine}{Environment.NewLine}{reason}",
-        $"The folder could not be created.{Environment.NewLine}{Environment.NewLine}{reason}");
+        $"フォルダーを作成できませんでした。書庫の変更はありません。{Environment.NewLine}{Environment.NewLine}{reason}",
+        $"The folder could not be created. The archive was left untouched.{Environment.NewLine}{Environment.NewLine}{reason}");
 
     public static string FolderCreated(string name) => Pick(
         $"「{name}」を作成しました", $"Created \"{name}\"");
@@ -2088,8 +2088,8 @@ internal static partial class Strings
         $"{name} を書庫に反映しています…", $"Putting {name} back into the archive…");
 
     public static string ApplyEditFailed(string entryPath, string reason) => Pick(
-        $"{entryPath} を書庫に反映できませんでした。{Environment.NewLine}{Environment.NewLine}{reason}",
-        $"Could not put {entryPath} back into the archive.{Environment.NewLine}{Environment.NewLine}{reason}");
+        $"{entryPath} を書庫に反映できませんでした。書庫の変更はありません。{Environment.NewLine}{Environment.NewLine}{reason}",
+        $"Could not put {entryPath} back into the archive. The archive was left untouched.{Environment.NewLine}{Environment.NewLine}{reason}");
 
     /// <summary>開いたファイルを書き戻そうとしたとき、書庫のタブが閉じられていた (#463)。</summary>
     public static string ApplyEditArchiveClosed(string entryPath, string archiveName) => Pick(
@@ -2376,11 +2376,6 @@ internal static partial class Strings
             "A file in the destination has the same name as the folder this item goes into, "
             + "and it cannot be overwritten, so this item was not extracted."),
     };
-
-    /// <summary>リンクの名前が、展開先に書けない名前のとき (#336)。</summary>
-    public static string LinkUnsafeName => Pick(
-        "このリンクは、名前のとおりに置くと展開先の外になるため、展開しませんでした。",
-        "This link's name would place it outside the destination, so it was not extracted.");
 
     /// <summary>リンクを置く場所までの途中にリンクがあるとき (#336)。それを通って展開先の外に置かれることがある。</summary>
     public static string LinkThroughLink => Pick(
@@ -3579,7 +3574,9 @@ internal static partial class Strings
         const int SharingViolation = unchecked((int)0x80070020);
         const int LockViolation = unchecked((int)0x80070021);
         const int HandleDiskFull = unchecked((int)0x80070027);
+        const int FileExists = unchecked((int)0x80070050);
         const int DiskFull = unchecked((int)0x80070070);
+        const int AlreadyExists = unchecked((int)0x800700B7);
 
         // 例外の文に 'C:\...' の形でパスが入っていれば、それを使う
         var quoted = System.Text.RegularExpressions.Regex.Match(error.Message, "'([^']+)'");
@@ -3645,6 +3642,13 @@ internal static partial class Strings
 
             IOException { HResult: DiskFull or HandleDiskFull } => Pick(
                 "ディスクの空き容量が足りません。", "There is not enough free disk space."),
+
+            // 同じ名前のファイルまたはフォルダーが既にあって作れなかった (#436)
+            IOException { HResult: FileExists or AlreadyExists } => path is null
+                ? Pick("同じ名前のファイルまたはフォルダーが既に存在します。",
+                    "A file or folder with the same name already exists.")
+                : Pick($"{path} は、同じ名前のファイルまたはフォルダーが既に存在するため作成できません。",
+                    $"{path} cannot be created because a file or folder with the same name already exists."),
 
             // 壊れているのではないので、そうは言わない (#294)
             Expzip.Archives.ArchiveTooLargeException { Limit: Expzip.Archives.ArchiveLimit.Depth } => Pick(

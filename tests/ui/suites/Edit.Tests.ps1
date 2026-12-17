@@ -91,7 +91,7 @@ try {
     $box = Find-MessageBox $app
     Check '失敗を知らせる' ($null -ne $box)
     if ($box) {
-        Check '何が失敗したか' ($box.Text -match '^名前を変更できませんでした。') $box.Text
+        Check '何が失敗したか' ($box.Text -match '^名前を変更できませんでした。書庫の変更はありません。') $box.Text
         # 英語の例外文ではなく、日本語の理由が出る
         Check '理由が日本語' ($box.Text -match '使用中' -and $box.Text -notmatch 'process') $box.Text
         Close-MessageBox $box 'OK'

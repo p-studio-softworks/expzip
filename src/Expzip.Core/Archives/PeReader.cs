@@ -173,23 +173,42 @@ internal static class PeReader
         var state = new ExtractState(
             Path.GetFullPath(destinationDirectory), overwrite, zoneIdentifier, basePath, progress);
 
-        var targets = ReadLayout(archivePath, cancellationToken)
-            .Where(i => sourceNames is null || sourceNames.Contains(i.Path))
-            .ToList();
-
-        state.TotalBytes = targets.Sum(static i => i.Length);
-
-        using var source = ArchiveFile.OpenRead(archivePath);
-
-        foreach (var item in targets)
+        if (cancellationToken.IsCancellationRequested)
         {
-            if (cancellationToken.IsCancellationRequested)
-            {
-                break;
-            }
+            state.Cancel();
+            return state.ToResult();
+        }
 
-            state.Write(item.Path, item.Length, lastWriteTime: null,
-                () => item.Open(source), cancellationToken);
+        try
+        {
+            var targets = ReadLayout(archivePath, cancellationToken)
+                .Where(i => sourceNames is null || sourceNames.Contains(i.Path))
+                .ToList();
+
+            state.TotalBytes = targets.Sum(static i => i.Length);
+
+            using var source = ArchiveFile.OpenRead(archivePath);
+
+            foreach (var item in targets)
+            {
+                if (cancellationToken.IsCancellationRequested)
+                {
+                    state.Cancel();
+                    break;
+                }
+
+                state.Write(item.Path, item.Length, lastWriteTime: null,
+                    () => item.Open(source), cancellationToken);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            state.Cancel();
+        }
+
+        if (cancellationToken.IsCancellationRequested)
+        {
+            state.Cancel();
         }
 
         return state.ToResult();
@@ -199,6 +218,7 @@ internal static class PeReader
     /// <exception cref="InvalidDataException">exe / dll として読めない場合。</exception>
     public static IReadOnlyList<PeItem> ReadLayout(string path, CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         using var stream = ArchiveFile.OpenRead(path);
 
         var headers = ReadHeaders(stream) ?? throw new InvalidDataException();

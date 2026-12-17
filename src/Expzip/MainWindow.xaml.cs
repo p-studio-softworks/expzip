@@ -6456,6 +6456,12 @@ public partial class MainWindow : Window
                 return new AsyncDragMaterializeResult(false, []);
             }
 
+            // パスワードが違う項目があれば、中止された場合も含めて次の操作で尋ね直す (#438、#445)
+            if (extracted is { PasswordMismatch: true })
+            {
+                RunOnUiAsync(() => ForgetPasswordIf(true, contents.FilePath));
+            }
+
             if (extracted is null || extracted.Cancelled)
             {
                 CleanupActualDirectory();
@@ -6468,10 +6474,6 @@ public partial class MainWindow : Window
                 });
                 return new AsyncDragMaterializeResult(false, []);
             }
-
-            // パスワードが違う項目があれば、次の操作で尋ね直す (#438)
-            var mismatch = extracted.PasswordMismatch;
-            RunOnUiAsync(() => ForgetPasswordIf(mismatch, contents.FilePath));
 
             // 毎回新しい空の一時フォルダーなので、SkippedItems / NotReplaced は書庫内の同名衝突 (#427、#435)
             var collided = CollidedItems(extracted, withSkipped: true);

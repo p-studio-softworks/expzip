@@ -155,6 +155,7 @@ internal static class NsisReader
     /// <exception cref="InvalidDataException">NSIS として読めない場合。</exception>
     public static NsisLayout ReadLayout(string path, CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         var head = FindHeader(path);
 
         if (head < 0)

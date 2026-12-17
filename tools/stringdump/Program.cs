@@ -397,6 +397,10 @@ IEnumerable<object?> Alternates(ParameterInfo parameter)
             @"The process cannot access the file 'C:\Users\user\Desktop\資料.zip' because it is being used by another process.",
             unchecked((int)0x80070020));
         yield return new IOException("There is not enough space on the disk.", unchecked((int)0x80070070));
+        yield return new IOException("The file already exists.", unchecked((int)0x800700B7));
+        yield return new IOException(
+            @"Cannot create 'C:\Users\user\Desktop\資料' because a file or directory with the same name already exists.",
+            unchecked((int)0x800700B7));
         yield return new PathTooLongException("The path is too long.");
         yield return new InvalidDataException("Found invalid data while decoding.");
         yield return new System.Net.Http.HttpRequestException("No such host is known.");

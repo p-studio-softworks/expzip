@@ -109,14 +109,32 @@ internal static class CompressedFile
         var state = new ExtractState(
             Path.GetFullPath(destinationDirectory), overwrite, zoneIdentifier, basePath, progress);
 
-        var header = ReadHeader(archivePath, format);
-
-        if (sourceNames is null || sourceNames.Contains(header.Name))
+        if (cancellationToken.IsCancellationRequested)
         {
-            // 進み具合は 1 件ごとにしか出ない。中身は 1 個なので、終わったときに 100% になるだけ
-            state.Write(
-                header.Name, 0, header.LastWriteTime,
-                () => OpenContent(archivePath, format), cancellationToken);
+            state.Cancel();
+            return state.ToResult();
+        }
+
+        try
+        {
+            var header = ReadHeader(archivePath, format);
+
+            if (sourceNames is null || sourceNames.Contains(header.Name))
+            {
+                // 進み具合は 1 件ごとにしか出ない。中身は 1 個なので、終わったときに 100% になるだけ
+                state.Write(
+                    header.Name, 0, header.LastWriteTime,
+                    () => OpenContent(archivePath, format), cancellationToken);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            state.Cancel();
+        }
+
+        if (cancellationToken.IsCancellationRequested)
+        {
+            state.Cancel();
         }
 
         return state.ToResult();
