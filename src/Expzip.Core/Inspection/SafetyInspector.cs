@@ -161,7 +161,7 @@ internal static class SafetyInspector
 
             if (leaf.Length > 0 && RiskyFileTypes.IsExecutable(leaf))
             {
-                var ext = Path.GetExtension(leaf);
+                var ext = RiskyFileTypes.Extension(leaf);
                 if (!string.Equals(ext, skipExecutableExtension, StringComparison.OrdinalIgnoreCase))
                 {
                     AddOnce(InspectionIssue.ExecutableExtension, LinkInspector.Visible(ext));
@@ -240,7 +240,7 @@ internal static class SafetyInspector
         if (RiskyFileTypes.IsExecutable(file.Name))
         {
             context.Findings.Add(
-                InspectionIssue.ExecutableExtension, file.FullPath, Path.GetExtension(file.Name));
+                InspectionIssue.ExecutableExtension, file.FullPath, RiskyFileTypes.Extension(file.Name));
         }
 
         // 7z のように、エントリごとの圧縮後サイズを持たない形式では比べようがない

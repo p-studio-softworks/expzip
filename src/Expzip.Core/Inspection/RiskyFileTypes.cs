@@ -32,9 +32,19 @@ internal static class RiskyFileTypes
     internal static void Add(params string[] extensions) => Executable.UnionWith(extensions);
 
     /// <summary>開くと実行されうる種類のファイルか。</summary>
+    /// <remarks>
+    /// 名前の末尾の「.」と空白は、Windows と同じく落としてから比べる (#502)。
+    /// <c>x.exe.</c> や <c>x.exe </c> は、展開すると <c>x.exe</c> になる。
+    /// </remarks>
     public static bool IsExecutable(string fileName)
     {
-        var extension = Path.GetExtension(fileName);
+        var extension = Extension(fileName);
         return extension.Length > 0 && Executable.Contains(extension);
     }
+
+    /// <summary>
+    /// 名前の末尾の「.」と空白を Windows と同じく落としたあとの拡張子 (#502)。
+    /// 実行されうる種類かを報告するときは、この拡張子を見せる。
+    /// </summary>
+    public static string Extension(string fileName) => Path.GetExtension(fileName.TrimEnd('.', ' '));
 }

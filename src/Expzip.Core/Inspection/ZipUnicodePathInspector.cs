@@ -406,7 +406,7 @@ internal static class ZipUnicodePathInspector
         var normalized = ArchivePath.Normalize(normalName).TrimEnd('/');
         var slash = normalized.LastIndexOf('/');
         var leaf = slash >= 0 ? normalized[(slash + 1)..] : normalized;
-        return leaf.Length > 0 && RiskyFileTypes.IsExecutable(leaf) ? Path.GetExtension(leaf) : null;
+        return leaf.Length > 0 && RiskyFileTypes.IsExecutable(leaf) ? RiskyFileTypes.Extension(leaf) : null;
     }
 
     private static uint ComputeCrc32(byte[] bytes)
