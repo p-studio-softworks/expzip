@@ -343,10 +343,10 @@ ChangePasswordFailed (reason: C:\Users\user\Desktop\資料.zip へのアクセ�
 ChangePasswordPrompt (archiveName: 資料.zip)
   ja  「⟦資料.zip⟧」の新しいパスワードを入力してください。
       | 
-      | 空欄のままにすると、パスワードを削除します。
+      | 空欄のままにすると、パスワードを削除します。パスワードの変更は、元に戻せません。
   en  Enter the new password for "⟦資料.zip⟧".
       | 
-      | Leave it empty to remove the password.
+      | Leave it empty to remove the password. Changing the password cannot be undone.
 
 ChooseAppPrompt (fileName: 資料.zip)
   ja  ⟦資料.zip⟧ を開くアプリを選択してください
@@ -3376,10 +3376,10 @@ SelectionNone
 SetPasswordPrompt (archiveName: 資料.zip)
   ja  「⟦資料.zip⟧」に設定するパスワードを入力してください。
       | 
-      | パスワードを忘れると、中身を展開できなくなります。
+      | パスワードを忘れると、中身を展開できなくなります。パスワードの設定は、元に戻せません。
   en  Enter the password to set on "⟦資料.zip⟧".
       | 
-      | If you forget the password, the contents cannot be extracted.
+      | If you forget the password, the contents cannot be extracted. Setting a password cannot be undone.
 
 SettingsUnreadable (path: C:\Users\user\Desktop\資料.zip, kept: 見本, failure: Damaged)
   ja  設定ファイルを読み込めませんでした。今回は既定の設定で動作し、設定の変更は保存しません。

@@ -1619,8 +1619,10 @@ public partial class MainWindow : Window
 
         // 中身が無ければ暗号化するものが無い。合言葉だけ覚えておき、
         // 最初に何かを入れるときから暗号化する
+        // パスワードの変更は戻せない (#509)。それまでの履歴も捨てる。前に削除した平文の中身を戻せないように
         if (contents.FileCount == 0)
         {
+            _undoHistory.Clear(contents.FilePath);
             RememberPassword(contents.FilePath, next);
             StatusMessage.Text = next is null ? Strings.PasswordRemoved : Strings.PasswordSet;
             return;
@@ -3719,6 +3721,13 @@ public partial class MainWindow : Window
     /// </remarks>
     private async Task<UndoHistory.Pending?> BeginUndoAsync(string archivePath, UndoKind kind)
     {
+        // 戻せない書き換え (#509) では書庫を取っておかないので、置き場は要らない。
+        // 置き場を用意できなくても、書き換わったら前の履歴を捨てられるように必ず受け取る
+        if (UndoHistory.IsIrreversible(kind))
+        {
+            return _undoHistory.Begin(archivePath, kind, string.Empty);
+        }
+
         if (EnsureWorkspace() is not { } workspace)
         {
             return null;
@@ -3800,12 +3809,6 @@ public partial class MainWindow : Window
                 Strings.UndoChangedOutside,
                 AppName, MessageBoxButton.OK, MessageBoxImage.Information);
             return;
-        }
-
-        // パスワードの変更を戻すと、覚えている合言葉と書庫が食い違う。次に要るときに尋ね直す
-        if (kind == UndoKind.Password)
-        {
-            _passwords.Remove(archivePath);
         }
 
         await OpenArchiveAsync(archivePath, restore);

@@ -834,15 +834,20 @@ internal static partial class Strings
 
     public static string SetPasswordPrompt(string archiveName) => Pick(
         $"「{archiveName}」に設定するパスワードを入力してください。{Environment.NewLine}{Environment.NewLine}"
-        + "パスワードを忘れると、中身を展開できなくなります。",
+        + "パスワードを忘れると、中身を展開できなくなります。"
+        + "パスワードの設定は、元に戻せません。",
         $"Enter the password to set on \"{archiveName}\".{Environment.NewLine}{Environment.NewLine}"
-        + "If you forget the password, the contents cannot be extracted.");
+        + "If you forget the password, the contents cannot be extracted. "
+        + "Setting a password cannot be undone.");
 
+    // パスワードの変更は戻せない (#509)。取っておくと、平文の書庫が残る
     public static string ChangePasswordPrompt(string archiveName) => Pick(
         $"「{archiveName}」の新しいパスワードを入力してください。{Environment.NewLine}{Environment.NewLine}"
-        + "空欄のままにすると、パスワードを削除します。",
+        + "空欄のままにすると、パスワードを削除します。"
+        + "パスワードの変更は、元に戻せません。",
         $"Enter the new password for \"{archiveName}\".{Environment.NewLine}{Environment.NewLine}"
-        + "Leave it empty to remove the password.");
+        + "Leave it empty to remove the password. "
+        + "Changing the password cannot be undone.");
 
     public static string NoPasswordSet => Pick(
         "この書庫にはパスワードが設定されていません", "This archive has no password");

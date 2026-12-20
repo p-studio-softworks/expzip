@@ -5,6 +5,7 @@ Set-Settings
 $archive = New-TestZip (Join-Path $script:Work '資料.zip') ([ordered]@{
     'report.txt' = 'report'
     'notes.txt'  = 'notes'
+    'extra.txt'  = 'extra'
 })
 $secret = 'Kagi-2026'
 
@@ -43,6 +44,9 @@ Section 'パスワードを設定する'
 $app = Start-Expzip @($archive)
 Check '保護されていなければ錠前は無い' ((Get-LockMarks (Find-Row $app 'report.txt')).Count -eq 0)
 $plainLeft = Get-NameLeft $app 'report.txt'
+# 平文のうちに書き換えておく。パスワードを設定したら、この書き換えも戻せない (#509)
+Rename-Row $app 'extra.txt' 'extra2.txt' | Out-Null
+Wait-Idle $app
 Push (ById $app.Window 'PasswordButton')
 $prompt = Enter-Password $app $secret
 Check '窓が開く' ($null -ne $prompt)
@@ -50,10 +54,22 @@ Check 'ボタンの字が切れない高さ' ($script:ShortButtons.Count -eq 0) 
 Check '尋ね方' ($prompt -match '^「資料\.zip」に設定するパスワードを入力してください。') $prompt
 # 忘れたときに何が起きるかは、消さずに伝える
 Check '忘れたときの注意' ($prompt -match 'パスワードを忘れると、中身を展開できなくなります。')
+Check '元に戻せないと伝える' ($prompt -match 'パスワードの設定は、元に戻せません。') $prompt
 Wait-Idle $app
 Check 'ステータスバーに結果' ((Get-Status $app) -eq 'パスワードを設定しました (AES-256)') (Get-Status $app)
 $flags = Get-FirstEntryFlags $archive
 Check '中身が暗号化される' ($flags.Encrypted -and $flags.Method -eq 99) "印 $($flags.Encrypted) / 方式 $($flags.Method)"
+
+# 戻すと、パスワードを設定する前の平文の書庫が残っていたことになる (#509)
+Focus-App $app
+(ById $app.Window 'EntryList').SetFocus()
+Send-Keys $app '^z'
+Wait-Idle $app
+Check '設定のあとは戻せるものが無い' ((Get-Status $app) -eq '元に戻せる操作がありません') (Get-Status $app)
+$names = Get-ZipNames $archive
+Check '前の名前の変更も戻らない' ($names -contains 'extra2.txt') ($names -join ', ')
+$flags = Get-FirstEntryFlags $archive
+Check '暗号化されたまま' ($flags.Encrypted -and $flags.Method -eq 99) "印 $($flags.Encrypted) / 方式 $($flags.Method)"
 Stop-Expzip $app
 
 Section '開き直して書き換えるとき'
@@ -88,6 +104,7 @@ Push (ById $app.Window 'PasswordButton')
 $prompt = Enter-Password $app ''
 Check '尋ね方' ($prompt -match '^「資料\.zip」の新しいパスワードを入力してください。') $prompt
 Check '空欄の意味を伝える' ($prompt -match '空欄のままにすると、パスワードを削除します。')
+Check '変更も元に戻せないと伝える' ($prompt -match 'パスワードの変更は、元に戻せません。') $prompt
 Wait-Idle $app
 Check 'ステータスバーに結果' ((Get-Status $app) -eq 'パスワードを削除しました') (Get-Status $app)
 $flags = Get-FirstEntryFlags $archive

@@ -52,6 +52,11 @@ internal enum UndoOutcome
 /// コメント (#258) だけは書庫をその場で書き換えるので、ハードリンクでは元の中身が残らない。
 /// 書き換える末尾の部分だけを取っておく。
 /// </para>
+/// <para>
+/// <b>パスワードの変更は戻せない</b> (#509)。取っておくと、パスワードを設定する前の平文の書庫が
+/// Expzip を閉じるまで一時フォルダーの置き場に残る。パスワードの変更では書庫を取っておかず、
+/// 書き換わったらその書庫の履歴をすべて捨てる。それより前の書き換えで取っておいた書庫も平文のため。
+/// </para>
 /// </remarks>
 internal sealed class UndoHistory
 {
@@ -64,18 +69,28 @@ internal sealed class UndoHistory
     private readonly Dictionary<string, List<Step>> _steps = new(StringComparer.OrdinalIgnoreCase);
     private int _issued;
 
+    /// <summary>戻せない書き換えか (#509)。書庫を取っておかず、書き換わったらその書庫の履歴を捨てる。</summary>
+    public static bool IsIrreversible(UndoKind kind) => kind == UndoKind.Password;
+
     /// <summary>
     /// 書き換える前に呼ぶ。いまの書庫を取っておく。取っておけなかったら <see langword="null"/>
     /// (その書き換えは戻せない)。
     /// </summary>
     /// <param name="archivePath">書き換える書庫。</param>
-    /// <param name="kind">書き換えの種類。</param>
+    /// <param name="kind">書き換えの種類。戻せない種類 (<see cref="IsIrreversible"/>) では書庫を取っておかない。</param>
     /// <param name="storeDirectory">取っておく場所。一時フォルダーの置き場の中。</param>
     public Pending? Begin(string archivePath, UndoKind kind, string storeDirectory)
     {
         try
         {
             var before = FileStamp.Read(archivePath);
+
+            // 戻せない書き換えでは、書き換わったかだけを見る。読めなくても、書き換えのあとで履歴を捨てられるように返す
+            if (IsIrreversible(kind))
+            {
+                return new Pending(archivePath, kind, before, null);
+            }
+
             if (before == default)
             {
                 return null;
@@ -104,6 +119,19 @@ internal sealed class UndoHistory
         }
 
         var after = FileStamp.Read(pending.ArchivePath);
+
+        // 戻せない書き換え (#509)。書き換わっていたら、それより前の書き換えで取っておいた書庫も消す。
+        // 書き換わったか分からない (読めない) ときも消す。残すと平文の書庫が残るかもしれない
+        if (pending.Snapshot is null)
+        {
+            if (after == default || after != pending.Before)
+            {
+                Clear(pending.ArchivePath);
+            }
+
+            return;
+        }
+
         if (after == default || after == pending.Before)
         {
             pending.Snapshot.Discard();
@@ -175,7 +203,7 @@ internal sealed class UndoHistory
     }
 
     /// <summary>書き換える前の状態。<see cref="Begin"/> が返し、<see cref="Complete"/> に渡す。</summary>
-    internal sealed class Pending(string archivePath, UndoKind kind, FileStamp before, Snapshot snapshot)
+    internal sealed class Pending(string archivePath, UndoKind kind, FileStamp before, Snapshot? snapshot)
     {
         public string ArchivePath { get; } = archivePath;
 
@@ -183,7 +211,8 @@ internal sealed class UndoHistory
 
         public FileStamp Before { get; } = before;
 
-        public Snapshot Snapshot { get; } = snapshot;
+        /// <summary>取っておいた書庫。戻せない書き換え (#509) では <see langword="null"/>。</summary>
+        public Snapshot? Snapshot { get; } = snapshot;
     }
 
     private sealed record Step(UndoKind Kind, Snapshot Snapshot, FileStamp After);
