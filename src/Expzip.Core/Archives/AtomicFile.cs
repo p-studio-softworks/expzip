@@ -1225,8 +1225,10 @@ internal sealed class AtomicFile : IDisposable
     /// 持ち主の書き込みの権利は必ず付ける。Unix の権限は、Windows の読み取り専用の属性も兼ねる。置き換えたファイルに元の属性は
     /// 付け直さない (#372) ので、「はい」と答えて置き換えた書き込み禁止 (<c>0444</c> など) のファイルを、また読み取り専用にしない。
     /// 読み取り専用のままだと、同じ名前の 2 つ目の項目や、次の上書きで置き換えられない。
+    /// setuid・setgid・sticky は写さない。新しい中身 (書庫から届いたものなど) が、元のファイルの特別な権限で動かないように。
     /// </summary>
-    internal static UnixFileMode ModeForReplacement(UnixFileMode original) => original | UnixFileMode.UserWrite;
+    internal static UnixFileMode ModeForReplacement(UnixFileMode original)
+        => (original | UnixFileMode.UserWrite) & ~(UnixFileMode.SetUser | UnixFileMode.SetGroup | UnixFileMode.StickyBit);
 
     /// <summary>
     /// 既にあるファイルに個別に付けられたアクセス権。フォルダーから受け継いだだけのもの、アクセス権の無いドライブ (exFAT など)、

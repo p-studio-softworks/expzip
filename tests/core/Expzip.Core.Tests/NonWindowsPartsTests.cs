@@ -68,9 +68,13 @@ public sealed class NonWindowsPartsTests
     [InlineData("640", "640")]
     [InlineData("755", "755")]
     [InlineData("555", "755")]
+    [InlineData("4755", "755")]
+    [InlineData("2644", "644")]
+    [InlineData("1777", "777")]
+    [InlineData("6555", "755")]
     public void 置き換えたファイルは持ち主が書き込めるようにする(string original, string expected)
     {
-        // 「はい」と答えて置き換えた書き込み禁止のファイルを、また読み取り専用にしない。ほかの権限はそのまま写す
+        // 「はい」と答えて置き換えた書き込み禁止のファイルを、また読み取り専用にしない。setuid・setgid・sticky は写さず、ほかの権限はそのまま写す
         var mode = (UnixFileMode)Convert.ToInt32(original, 8);
 
         Assert.Equal((UnixFileMode)Convert.ToInt32(expected, 8), AtomicFile.ModeForReplacement(mode));
