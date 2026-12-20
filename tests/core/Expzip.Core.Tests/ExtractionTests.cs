@@ -602,6 +602,31 @@ public sealed class ExtractionTests
         Assert.Equal("NEW VERSION", File.ReadAllText(Path.Combine(destination, "a.txt")));
     }
 
+    [Theory]
+    [InlineData("zip")]
+    [InlineData("zippass")]
+    [InlineData("tar")]
+    public void いいえと答えたファイルは同じ名前の2項目でも置き換えない(string kind)
+    {
+        // 1 つ目を飛ばしたのに「この展開で作った」と覚えると、2 つ目が「いいえ」と答えたファイルを置き換える。
+        // 作ったと覚えるのは、置き換えたあと (#418)。ZIP、パスワード付きの ZIP、そのほかの形式の 3 か所で確かめる
+        using var log = new TraceLog();
+        var archive = kind == "tar"
+            ? new TarSample().File("a.txt", "FIRST").File("a.txt", "SECOND").Save(log.PathOf("twice.tar"))
+            : new ZipSample().File("a.txt", "FIRST").File("a.txt", "SECOND")
+                .Save(log.PathOf("twice.zip"), kind == "zippass" ? "pass" : null);
+        var destination = Directory.CreateDirectory(log.PathOf("out")).FullName;
+        File.WriteAllText(Path.Combine(destination, "a.txt"), "USER DATA");
+
+        var result = ArchiveExtractor.Extract(archive, kind == "tar" ? ArchiveFormat.Tar : ArchiveFormat.Zip, NameReading.Default,
+            null, destination, ExtractOverwrite.Only([]), null, CancellationToken.None,
+            password: kind == "zippass" ? "pass" : null);
+
+        Assert.Equal(0, result.Extracted);
+        Assert.Equal(["a.txt", "a.txt"], result.SkippedNames);
+        Assert.Equal("USER DATA", File.ReadAllText(Path.Combine(destination, "a.txt")));
+    }
+
     [Fact]
     public void 長い名前と短い名前の2項目は後ろの項目が置き換える()
     {

@@ -55,7 +55,7 @@ internal readonly record struct ExtractDecision(ExtractAction Action, ExtractBlo
 /// <para>
 /// 同じファイルかは、名前ではなく、Windows がファイルごとに付ける番号 (ドライブの番号とファイルの番号) で比べる。
 /// 短い名前で指していても同じと分かり、濁点などの形や大文字小文字だけが違う別のファイル (NTFS は別のものとして持てる) を
-/// 取り違えない。番号を読めなければ同じとみなさない (置き換えずに飛ばす)。ほかの OS では、名前をそのまま比べる。
+/// 取り違えない。番号を読めなければ同じとみなさない (置き換えずに飛ばす)。ほかの OS では、装置の番号と inode の番号で比べる (#418)。
 /// </para>
 /// </remarks>
 internal sealed class ExtractOverwrite
@@ -286,7 +286,7 @@ internal sealed class ExtractOverwrite
         var full = Path.GetFullPath(path);
         if (!OperatingSystem.IsWindows())
         {
-            return full;
+            return UnixKey(full);
         }
 
         // 属性を読む権利だけで開く。中身は読まず、ほかのプログラムの邪魔もしない。
@@ -319,6 +319,57 @@ internal sealed class ExtractOverwrite
             ? null
             : $"{info.VolumeSerialNumber:X8}:{info.IndexHigh:X8}{info.IndexLow:X8}";
     }
+
+    /// <summary>
+    /// Windows でないときに、同じファイルかを比べるための値。装置の番号と inode の番号で、リンクはたどらない (<c>lstat</c>、#418)。
+    /// 読めなければ <see langword="null"/>。
+    /// </summary>
+    /// <remarks>
+    /// 名前で比べると、確認を出してから書き換えるまでの間に差し替えられたファイルも置き換えてしまう。
+    /// macOS の大文字と小文字、濁点の書き方 (NFC と NFD) の違いでも取り違える。
+    /// </remarks>
+    private static string? UnixKey(string full)
+    {
+        if (IntPtr.Size != 8)
+        {
+            return null;
+        }
+
+        var stat = new byte[StatBufferSize];
+        try
+        {
+            var result = OperatingSystem.IsMacOS() && RuntimeInformation.ProcessArchitecture == Architecture.X64
+                ? LStatMacX64(full, stat)
+                : LStat(full, stat);
+            return result == 0 ? UnixKeyFrom(stat, OperatingSystem.IsMacOS()) : null;
+        }
+        catch (Exception ex) when (ex is EntryPointNotFoundException or DllNotFoundException)
+        {
+            // lstat を名前で呼べない C ライブラリ (glibc 2.33 より前など)。同じとみなさない (置き換えずに飛ばす)
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// <c>lstat</c> の結果から、比べる値を作る (#418)。64 ビットの <c>struct stat</c> では、装置の番号は先頭
+    /// (macOS は 4 バイト、Linux は 8 バイト)、inode の番号はどちらも 8 バイト目からの 8 バイト。
+    /// </summary>
+    internal static string? UnixKeyFrom(ReadOnlySpan<byte> stat, bool macOS)
+    {
+        var device = macOS ? BitConverter.ToUInt32(stat[..4]) : BitConverter.ToUInt64(stat[..8]);
+        var inode = BitConverter.ToUInt64(stat.Slice(8, 8));
+        return inode == 0 ? null : $"{device:X}:{inode:X16}";
+    }
+
+    /// <summary><c>struct stat</c> より大きい領域 (macOS は 144 バイト、Linux は 128 から 144 バイト)。</summary>
+    private const int StatBufferSize = 256;
+
+    [DllImport("libc", EntryPoint = "lstat", SetLastError = true)]
+    private static extern int LStat(string path, byte[] stat);
+
+    /// <summary>Intel の Mac では、64 ビットの inode の番号を返すのはこちら。</summary>
+    [DllImport("libc", EntryPoint = "lstat$INODE64", SetLastError = true)]
+    private static extern int LStatMacX64(string path, byte[] stat);
 
     private const int FileIdInfo = 18;
     private const uint FileFlagOpenReparsePoint = 0x00200000;

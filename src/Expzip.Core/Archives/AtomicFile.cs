@@ -1193,7 +1193,7 @@ internal sealed class AtomicFile : IDisposable
         {
             try
             {
-                File.SetUnixFileMode(temporary, File.GetUnixFileMode(target));
+                File.SetUnixFileMode(temporary, ModeForReplacement(File.GetUnixFileMode(target)));
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
@@ -1219,6 +1219,14 @@ internal sealed class AtomicFile : IDisposable
             file.SetAccessControl(copy);
         }
     }
+
+    /// <summary>
+    /// Windows でないときに、置き換える先の権限から、新しいファイルに付ける権限を決める (#418)。
+    /// 持ち主の書き込みの権利は必ず付ける。Unix の権限は、Windows の読み取り専用の属性も兼ねる。置き換えたファイルに元の属性は
+    /// 付け直さない (#372) ので、「はい」と答えて置き換えた書き込み禁止 (<c>0444</c> など) のファイルを、また読み取り専用にしない。
+    /// 読み取り専用のままだと、同じ名前の 2 つ目の項目や、次の上書きで置き換えられない。
+    /// </summary>
+    internal static UnixFileMode ModeForReplacement(UnixFileMode original) => original | UnixFileMode.UserWrite;
 
     /// <summary>
     /// 既にあるファイルに個別に付けられたアクセス権。フォルダーから受け継いだだけのもの、アクセス権の無いドライブ (exFAT など)、
