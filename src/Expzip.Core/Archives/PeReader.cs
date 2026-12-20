@@ -59,6 +59,31 @@ internal static class PeReader
     /// <summary>使える形に直す部品の大きさの上限。これより大きいものはそのまま出す。</summary>
     private const int MaxConverted = 64 * 1024 * 1024;
 
+    /// <summary>
+    /// 使える形に直すために読む部品と、直した結果の合計の上限 (#505)。超えた分は、そのままの中身で出す。
+    /// </summary>
+    /// <remarks>
+    /// 直した結果は一覧を開いている間メモリに置く。1 個ごとの上限 (<see cref="MaxConverted"/>) だけでは、
+    /// 同じ中身を指す部品を並べるとメモリを使い切る。ウイルス検査に渡す上限と 7z の見出しの辞書の上限に
+    /// そろえて 256 MB にする。実物の exe の部品は、多いものでも合計で数十 MB。
+    /// </remarks>
+    private const long MaxConvertedTotal = 256L * 1024 * 1024;
+
+    /// <summary>
+    /// 部品の木の段に書かれた項目の数の合計の上限 (#505)。超えたら、そこまでに読めた部品を出す。
+    /// </summary>
+    /// <remarks>
+    /// 部品の数の上限 (<see cref="MaxResources"/>) は葉だけを数える。葉にならない項目を並べた木でも
+    /// 辿り続けないよう、段の項目も数える。木は 3 段なので、葉の数の 10 倍あれば正しい exe は当たらない。
+    /// </remarks>
+    private const int MaxDirectoryEntries = 10 * MaxResources;
+
+    /// <summary>部品の名前の合計の上限 (#505)。超えたら、そこまでに読めた部品を出す。</summary>
+    /// <remarks>
+    /// 名前 1 個は 65,535 文字まで書ける。違う位置から同じ範囲を読ませると、小さな exe でも名前だけでメモリを使い切る。
+    /// </remarks>
+    private const long MaxNameBytes = 64L * 1024 * 1024;
+
     private readonly record struct Section(
         string Name, uint VirtualAddress, uint VirtualSize, uint RawPointer, uint RawSize);
 
@@ -240,7 +265,7 @@ internal static class PeReader
             items.Add(new PeItem(Unique(used, SafeName(section.Name)), section.RawPointer, length, null));
         }
 
-        items.AddRange(PeResources.Arrange(stream, resources, used, MaxConverted, cancellationToken));
+        items.AddRange(PeResources.Arrange(stream, resources, used, MaxConverted, MaxConvertedTotal, cancellationToken));
         return items;
     }
 
@@ -491,6 +516,8 @@ internal static class PeReader
     /// <remarks>
     /// 木の中の位置は、木の先頭からの相対で書かれている。葉が指す中身だけは番地で書かれている。
     /// 壊れた木で同じ枝を回り続けないよう、辿った枝を覚えておく。
+    /// 木は種類 → 名前 → 言語の 3 段だけを読み、それより深くは辿らない。
+    /// 部品の数、段の項目の数、名前の長さの合計が上限に当たったら、そこまでに読めた部品を出す (#505)。
     /// </remarks>
     private static List<Resource> ReadResources(Stream stream, Headers headers, CancellationToken cancellationToken)
     {
@@ -506,12 +533,12 @@ internal static class PeReader
             return found;
         }
 
-        var visited = new HashSet<long>();
+        var tree = new TreeReading(root);
         Span<byte> data = stackalloc byte[8];
 
         try
         {
-            foreach (var (type, typeTarget) in ReadDirectory(stream, root, root, visited))
+            foreach (var (type, typeTarget) in ReadDirectory(stream, tree, root))
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 if (typeTarget.IsData)
@@ -519,16 +546,22 @@ internal static class PeReader
                     continue;
                 }
 
-                foreach (var (name, nameTarget) in ReadDirectory(stream, root, typeTarget.Offset, visited))
+                foreach (var (name, nameTarget) in ReadDirectory(stream, tree, typeTarget.Offset))
                 {
+                    cancellationToken.ThrowIfCancellationRequested();
                     if (nameTarget.IsData)
                     {
                         continue;
                     }
 
-                    foreach (var (language, leaf) in ReadDirectory(stream, root, nameTarget.Offset, visited))
+                    foreach (var (language, leaf) in ReadDirectory(stream, tree, nameTarget.Offset))
                     {
-                        if (!leaf.IsData || found.Count >= MaxResources)
+                        if (found.Count >= MaxResources)
+                        {
+                            return found;
+                        }
+
+                        if (!leaf.IsData)
                         {
                             continue;
                         }
@@ -553,7 +586,7 @@ internal static class PeReader
         }
         catch (Exception ex) when (ex is IOException or InvalidDataException)
         {
-            // 木の途中が壊れている。読めたところまでを出す
+            // 木の途中が壊れているか、上限に当たった。読めたところまでを出す
         }
 
         return found;
@@ -561,12 +594,28 @@ internal static class PeReader
 
     private readonly record struct Target(bool IsData, long Offset);
 
+    /// <summary>木を読む間の状態。辿った枝と、上限まで数えた量 (#505)。</summary>
+    private sealed class TreeReading(long root)
+    {
+        /// <summary>木の先頭のファイルの中の位置。</summary>
+        public long Root { get; } = root;
+
+        /// <summary>辿った段の位置。同じ段を 2 度読まない。</summary>
+        public HashSet<long> Visited { get; } = [];
+
+        /// <summary>読んだ段の項目の数。</summary>
+        public int Entries { get; set; }
+
+        /// <summary>読んだ名前のバイト数。</summary>
+        public long NameBytes { get; set; }
+    }
+
     /// <summary>木の 1 段を読む。</summary>
-    private static List<(ResourceKey Key, Target Target)> ReadDirectory(
-        Stream stream, long root, long offset, HashSet<long> visited)
+    /// <exception cref="InvalidDataException">段の項目の数か名前の長さの合計が上限を超えた場合 (#505)。</exception>
+    private static List<(ResourceKey Key, Target Target)> ReadDirectory(Stream stream, TreeReading tree, long offset)
     {
         var entries = new List<(ResourceKey, Target)>();
-        if (!visited.Add(offset) || offset + 16 > stream.Length)
+        if (!tree.Visited.Add(offset) || offset + 16 > stream.Length)
         {
             return entries;
         }
@@ -583,6 +632,14 @@ internal static class PeReader
             return entries;
         }
 
+        tree.Entries += count;
+        if (tree.Entries > MaxDirectoryEntries)
+        {
+            throw new InvalidDataException();
+        }
+
+        var root = tree.Root;
+
         var table = new byte[count * 8];
         stream.ReadExactly(table);
 
@@ -593,7 +650,7 @@ internal static class PeReader
 
             // 上の 1 ビットが立っていれば、名前は文字 / 行き先は次の段
             var key = (name & 0x8000_0000) != 0
-                ? new ResourceKey(0, ReadName(stream, root + (name & 0x7FFF_FFFF)))
+                ? new ResourceKey(0, ReadName(stream, tree, root + (name & 0x7FFF_FFFF)))
                 : new ResourceKey((int)(name & 0xFFFF), null);
 
             entries.Add((key, new Target(
@@ -605,13 +662,21 @@ internal static class PeReader
     }
 
     /// <summary>部品の名前を読む。2 バイトの長さに続く UTF-16。</summary>
-    private static string ReadName(Stream stream, long offset)
+    /// <exception cref="InvalidDataException">名前の長さの合計が上限を超えた場合 (#505)。</exception>
+    private static string ReadName(Stream stream, TreeReading tree, long offset)
     {
         Span<byte> length = stackalloc byte[2];
         stream.Position = offset;
         stream.ReadExactly(length);
 
-        var chars = new byte[BinaryPrimitives.ReadUInt16LittleEndian(length) * 2];
+        var bytes = BinaryPrimitives.ReadUInt16LittleEndian(length) * 2;
+        tree.NameBytes += bytes;
+        if (tree.NameBytes > MaxNameBytes)
+        {
+            throw new InvalidDataException();
+        }
+
+        var chars = new byte[bytes];
         stream.ReadExactly(chars);
         return Encoding.Unicode.GetString(chars);
     }

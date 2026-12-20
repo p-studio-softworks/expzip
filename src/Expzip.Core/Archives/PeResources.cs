@@ -67,15 +67,26 @@ internal static class PeResources
 
     /// <summary>部品を一覧の項目にする。</summary>
     /// <param name="used">既に使った名前。区画の名前と重ならないようにする。</param>
-    /// <param name="maxConverted">使える形に直す大きさの上限。</param>
+    /// <param name="maxConverted">使える形に直す大きさの上限。1 個ごと。</param>
+    /// <param name="maxConvertedTotal">
+    /// 直すために読む部品と、直した結果の合計の上限 (#505)。超えた分は、そのままの中身で出す。
+    /// </param>
+    /// <remarks>
+    /// 同じ範囲を指す部品は 1 回だけ読み、予算からも 1 回だけ引く。同じ範囲から同じ形に直すものも 1 回だけ作る。
+    /// 文字列の表は塊ごとに違う番号の文字になるので、文字にした分は塊ごとに引く。
+    /// </remarks>
     public static IEnumerable<PeItem> Arrange(
         Stream stream,
         IReadOnlyList<PeReader.Resource> resources,
         HashSet<string> used,
         int maxConverted,
+        long maxConvertedTotal,
         CancellationToken cancellationToken)
     {
         var items = new List<PeItem>();
+        var budget = new Budget(maxConvertedTotal);
+        var read = new Dictionary<(long Offset, int Size), byte[]?>();
+        var converted = new Dictionary<(int Type, long Offset, int Size, int Language), byte[]?>();
 
         // 同じ名前の部品が複数の言語で入っているときだけ、名前に言語を添える
         var languages = resources
@@ -92,21 +103,48 @@ internal static class PeResources
 
         PeItem Raw(PeReader.Resource r) => new(NameOf(r, string.Empty), r.Offset, r.Size, null);
 
+        // 中身を読む。直す部品の大きさの上限と、合計の予算に収まるものだけ (#505)
         byte[]? Read(PeReader.Resource r)
         {
-            if (r.Size > maxConverted)
+            if (read.TryGetValue((r.Offset, r.Size), out var cached))
             {
-                return null;
+                return cached;
             }
 
-            var data = new byte[r.Size];
-            stream.Position = r.Offset;
-            stream.ReadExactly(data);
+            byte[]? data = null;
+            if (r.Size <= maxConverted && budget.Take(r.Size))
+            {
+                data = new byte[r.Size];
+                stream.Position = r.Offset;
+                stream.ReadExactly(data);
+            }
+
+            read[(r.Offset, r.Size)] = data;
             return data;
+        }
+
+        // 読んだ中身を直す。直した結果も予算から引き、収まらなければそのままの中身で出す (#505)
+        byte[]? Convert(PeReader.Resource r, int language, Func<byte[], byte[]?> make)
+        {
+            var key = (r.Type.Id, r.Offset, r.Size, language);
+            if (converted.TryGetValue(key, out var cached))
+            {
+                return cached;
+            }
+
+            var result = Read(r) is { } data ? make(data) : null;
+            if (result is not null && !budget.Take(result.Length))
+            {
+                result = null;
+            }
+
+            converted[key] = result;
+            return result;
         }
 
         // 目録から使われている絵。単独では出さない
         var parts = new HashSet<(int Type, int Id)>();
+        var images = PartsById(resources);
 
         foreach (var group in resources.Where(static r => r.Type.Name is null && r.Type.Id is GroupIcon or GroupCursor))
         {
@@ -114,8 +152,8 @@ internal static class PeResources
 
             var isIcon = group.Type.Id == GroupIcon;
             var partType = isIcon ? Icon : Cursor;
-            var data = Read(group);
-            var built = data is null ? null : Assemble(stream, resources, data, group.Language, partType, parts);
+            var built = Convert(group, group.Language,
+                data => Assemble(data, group.Language, partType, images, parts, Read, budget, cancellationToken));
 
             items.Add(built is null
                 ? Raw(group)
@@ -123,7 +161,7 @@ internal static class PeResources
         }
 
         // 文字列の表は 16 個ずつの塊に分かれて入っている。言語ごとに 1 つの文書にまとめる
-        var strings = new SortedDictionary<int, List<(int Id, string Text)>>();
+        var strings = new SortedDictionary<int, (List<(int Id, string Text)> Texts, List<PeReader.Resource> Blocks)>();
 
         foreach (var r in resources)
         {
@@ -143,20 +181,22 @@ internal static class PeResources
                 case Icon or Cursor when parts.Contains((r.Type.Id, r.Name.Id)) && r.Name.Name is null:
                     break;
 
-                case StringTable when r.Name.Name is null && Read(r) is { } data:
+                // 文字にした分も予算から引く。同じ中身を違う番号の塊として並べても、文字は塊ごとに増える
+                case StringTable when r.Name.Name is null && Read(r) is { } data && budget.Take(data.Length):
                     if (!strings.TryGetValue(r.Language, out var list))
                     {
-                        strings[r.Language] = list = [];
+                        strings[r.Language] = list = ([], []);
                     }
 
-                    list.AddRange(ReadStringBlock(data, r.Name.Id));
+                    list.Texts.AddRange(ReadStringBlock(data, r.Name.Id));
+                    list.Blocks.Add(r);
                     break;
 
-                case Bitmap when Read(r) is { } data && ToBitmapFile(data) is { } file:
+                case Bitmap when Convert(r, -1, ToBitmapFile) is { } file:
                     items.Add(new PeItem(NameOf(r, ".bmp"), 0, file.Length, file));
                     break;
 
-                case Version when Read(r) is { } data && VersionText(data) is { } text:
+                case Version when Convert(r, -1, VersionText) is { } text:
                     items.Add(new PeItem(NameOf(r, ".txt"), 0, text.Length, text));
                     break;
 
@@ -176,14 +216,23 @@ internal static class PeResources
 
         foreach (var (language, list) in strings)
         {
+            cancellationToken.ThrowIfCancellationRequested();
+
             var text = new StringBuilder();
-            foreach (var (id, value) in list.OrderBy(static s => s.Id))
+            foreach (var (id, value) in list.Texts.OrderBy(static s => s.Id))
             {
                 text.Append(id.ToString(CultureInfo.InvariantCulture)).Append(": ")
                     .Append(value.Replace("\r", "\\r").Replace("\n", "\\n")).Append("\r\n");
             }
 
             var bytes = Utf8.GetBytes(text.ToString());
+            if (!budget.Take(bytes.Length))
+            {
+                // 予算に収まらなければ、塊をそのままの中身で出す
+                items.AddRange(list.Blocks.Select(Raw));
+                continue;
+            }
+
             var path = PeReader.Unique(used,
                 $"{PeReader.ResourceFolder}/{Folders[StringTable]}/{LanguageName(language)}.txt");
             items.Add(new PeItem(path, 0, bytes.Length, bytes));
@@ -218,10 +267,13 @@ internal static class PeResources
     /// 目録の 1 件は 14 バイト、ファイルの 1 件は 16 バイト。ファイルの側は、番号の代わりに
     /// 絵の位置を持つ。カーソルの絵は頭の 4 バイトに指す位置 (ホットスポット) を持っていて、
     /// ファイルではそれを目録の側へ移す。
+    /// 目録は同じ絵を何度でも指せるので、できあがる大きさを先に足し合わせ、予算に収まらなければ組み立てない (#505)。
+    /// 組み立てられたときだけ、使った絵を <paramref name="parts"/> に入れる。
     /// </remarks>
     private static byte[]? Assemble(
-        Stream stream, IReadOnlyList<PeReader.Resource> resources, byte[] group, int language,
-        int partType, HashSet<(int, int)> parts)
+        byte[] group, int language, int partType,
+        Dictionary<(int Type, int Id), PartChoice> images, HashSet<(int, int)> parts,
+        Func<PeReader.Resource, byte[]?> read, Budget budget, CancellationToken cancellationToken)
     {
         if (group.Length < 6)
         {
@@ -234,25 +286,41 @@ internal static class PeResources
             return null;
         }
 
-        var images = new List<(byte[] Entry, byte[] Image)>();
+        var total = 6L + count * 16L;
+        if (!budget.Fits(total))
+        {
+            return null;
+        }
+
+        var chosen = new List<(byte[] Entry, byte[] Image)>();
+        var used = new List<(int, int)>();
 
         for (var i = 0; i < count; i++)
         {
+            cancellationToken.ThrowIfCancellationRequested();
+
             var entry = group.AsSpan(6 + i * 14, 14);
             var id = BinaryPrimitives.ReadUInt16LittleEndian(entry[12..]);
 
             // 同じ言語のものを選ぶ。無ければどれか
-            var candidates = resources.Where(r => r.Type.Name is null && r.Type.Id == partType
-                                                  && r.Name.Name is null && r.Name.Id == id).ToList();
-            if (candidates.Count == 0)
+            if (!images.TryGetValue((partType, id), out var candidates))
             {
                 return null;
             }
 
-            var part = candidates.FirstOrDefault(r => r.Language == language, candidates[0]);
-            var image = new byte[part.Size];
-            stream.Position = part.Offset;
-            stream.ReadExactly(image);
+            var part = candidates.ByLanguage.GetValueOrDefault(language, candidates.First);
+
+            // 絵も 1 個ごとの上限と予算の中で読む
+            if (read(part) is not { } image || (partType == Cursor && image.Length < 4))
+            {
+                return null;
+            }
+
+            total += partType == Cursor ? image.Length - 4 : image.Length;
+            if (!budget.Fits(total))
+            {
+                return null;
+            }
 
             var head = new byte[12];
 
@@ -262,11 +330,6 @@ internal static class PeResources
             }
             else
             {
-                if (image.Length < 4)
-                {
-                    return null;
-                }
-
                 var width = BinaryPrimitives.ReadUInt16LittleEndian(entry);
                 var height = BinaryPrimitives.ReadUInt16LittleEndian(entry[2..]) / 2;
                 head[0] = (byte)(width >= 256 ? 0 : width);
@@ -276,20 +339,21 @@ internal static class PeResources
             }
 
             BinaryPrimitives.WriteInt32LittleEndian(head.AsSpan(8), image.Length);
-            images.Add((head, image));
-            parts.Add((partType, id));
+            chosen.Add((head, image));
+            used.Add((partType, id));
         }
 
-        using var file = new MemoryStream();
+        // 予算の中なので、大きさは int に収まる
+        using var file = new MemoryStream((int)total);
         Span<byte> header = stackalloc byte[6];
         BinaryPrimitives.WriteUInt16LittleEndian(header[2..], (ushort)(partType == Icon ? 1 : 2));
-        BinaryPrimitives.WriteUInt16LittleEndian(header[4..], (ushort)images.Count);
+        BinaryPrimitives.WriteUInt16LittleEndian(header[4..], (ushort)chosen.Count);
         file.Write(header);
 
-        var offset = 6 + images.Count * 16;
+        var offset = 6 + chosen.Count * 16;
         Span<byte> position = stackalloc byte[4];
 
-        foreach (var (head, image) in images)
+        foreach (var (head, image) in chosen)
         {
             file.Write(head);
             BinaryPrimitives.WriteInt32LittleEndian(position, offset);
@@ -297,12 +361,60 @@ internal static class PeResources
             offset += image.Length;
         }
 
-        foreach (var (_, image) in images)
+        foreach (var (_, image) in chosen)
         {
             file.Write(image);
         }
 
+        parts.UnionWith(used);
         return file.ToArray();
+    }
+
+    /// <summary>目録が指す絵の候補。言語ごとの最初のものと、どの言語でもよいときの最初のもの。</summary>
+    private sealed record PartChoice(PeReader.Resource First, Dictionary<int, PeReader.Resource> ByLanguage);
+
+    /// <summary>
+    /// アイコンとカーソルの絵を、種類と番号で引けるようにする。目録の 1 件ごとに全部の部品を探さない (#505)。
+    /// </summary>
+    private static Dictionary<(int Type, int Id), PartChoice> PartsById(IReadOnlyList<PeReader.Resource> resources)
+    {
+        var choices = new Dictionary<(int Type, int Id), PartChoice>();
+
+        foreach (var r in resources)
+        {
+            if (r.Type.Name is not null || r.Type.Id is not (Icon or Cursor) || r.Name.Name is not null)
+            {
+                continue;
+            }
+
+            if (!choices.TryGetValue((r.Type.Id, r.Name.Id), out var choice))
+            {
+                choices[(r.Type.Id, r.Name.Id)] = choice = new PartChoice(r, []);
+            }
+
+            choice.ByLanguage.TryAdd(r.Language, r);
+        }
+
+        return choices;
+    }
+
+    /// <summary>直すために使ってよい残りの大きさ (#505)。</summary>
+    private sealed class Budget(long bytes)
+    {
+        /// <summary>この大きさが残りに収まるか。引かない。</summary>
+        public bool Fits(long count) => count <= bytes;
+
+        /// <summary>収まれば引いて真を返す。収まらなければ引かずに偽を返す。</summary>
+        public bool Take(long count)
+        {
+            if (count > bytes)
+            {
+                return false;
+            }
+
+            bytes -= count;
+            return true;
+        }
     }
 
     /// <summary>ビットマップの頭 (14 バイト) を付け足して、<c>.bmp</c> にする。</summary>
