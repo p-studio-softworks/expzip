@@ -46,6 +46,9 @@ internal static class BurnReader
     /// <summary>目録の大きさの上限 (#294)。</summary>
     private const long MaxManifestLength = 64L * 1024 * 1024;
 
+    /// <summary>最初の入れ物の中での、目録の名前。</summary>
+    private const string ManifestSource = "0";
+
     /// <summary><c>.wixburn</c> 区画のしるし。</summary>
     private const uint Magic = 0x00F14300;
 
@@ -258,28 +261,40 @@ internal static class BurnReader
             uxOffset = containers[0].Offset;
         }
 
-        // 最初の入れ物を読み、目録 (名前は 0) と、画面の部品の大きさを受ける
+        // 最初の入れ物を読み、目録 (名前は 0) と、画面の部品の大きさを受ける。
+        // 伸長するのは目録だけ。画面の部品の大きさは CAB の一覧から分かる (#506)
         byte[]? manifest = null;
         var uxSizes = new Dictionary<string, long>(StringComparer.Ordinal);
 
         CabReader.Visit(() => new OffsetStream(ArchiveFile.OpenRead(path), uxOffset), siblingFolder: null,
-            sourceNames: null, (entry, open) =>
+            wanted: entry =>
             {
                 uxSizes[entry.Name] = entry.Length;
-                if (entry.Name == "0")
+                if (entry.Name != ManifestSource)
                 {
-                    using var content = open();
-                    using var copy = new MemoryStream();
-
-                    // 目録は小さい。3 MB の exe から 2 GB 近くに伸長できるので、読みながら確かめる (#294)
-                    new BoundedStream(content, MaxManifestLength + 1).CopyTo(copy);
-                    if (copy.Length > MaxManifestLength)
-                    {
-                        throw new ArchiveTooLargeException(ArchiveLimit.Memory);
-                    }
-
-                    manifest = copy.ToArray();
+                    return false;
                 }
+
+                // 目録は小さい。3 MB の exe から 2 GB 近くに伸長できるので、伸長する前に書かれた大きさで断る (#294、#506)
+                if (entry.Length > MaxManifestLength)
+                {
+                    throw new ArchiveTooLargeException(ArchiveLimit.Memory);
+                }
+
+                return true;
+            }, (entry, open) =>
+            {
+                using var content = open();
+                using var copy = new MemoryStream();
+
+                // 書かれた大きさと中身が違うこともあるので、読みながらも確かめる (#294)
+                new BoundedStream(content, MaxManifestLength + 1).CopyTo(copy);
+                if (copy.Length > MaxManifestLength)
+                {
+                    throw new ArchiveTooLargeException(ArchiveLimit.Memory);
+                }
+
+                manifest = copy.ToArray();
             }, cancellationToken);
 
         if (manifest is null)
@@ -303,7 +318,7 @@ internal static class BurnReader
         var root = document.Root ?? throw new InvalidDataException();
         var payloads = new List<BurnPayload>
         {
-            new($"{UxFolder}/{ManifestName}", 0, "0", manifest.Length),
+            new($"{UxFolder}/{ManifestName}", 0, ManifestSource, manifest.Length),
         };
 
         // 画面の部品 (UX の下の Payload)

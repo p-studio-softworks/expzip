@@ -151,9 +151,24 @@ internal static class CabReader
         IReadOnlySet<string>? sourceNames,
         Action<CabEntry, Func<Stream>> visit,
         CancellationToken cancellationToken)
+        => Visit(openFirst, siblingFolder, entry => sourceNames is null || sourceNames.Contains(entry.Name),
+            visit, cancellationToken);
+
+    /// <summary>
+    /// 流れで渡された CAB を読み、<paramref name="wanted"/> が真を返したものだけを伸長して渡す (#506)。
+    /// </summary>
+    /// <param name="wanted">
+    /// 全部の項目について、書庫に入っている順に呼ぶ。名前と大きさは伸長せずに分かる。
+    /// 偽を返したものは伸長しない。
+    /// </param>
+    public static void Visit(
+        Func<Stream> openFirst,
+        string? siblingFolder,
+        Func<CabEntry, bool> wanted,
+        Action<CabEntry, Func<Stream>> visit,
+        CancellationToken cancellationToken)
     {
-        new Session(openFirst, siblingFolder,
-            entry => sourceNames is null || sourceNames.Contains(entry.Name),
+        new Session(openFirst, siblingFolder, wanted,
             (entry, content) => visit(entry, () => new KeepOpenStream(content)),
             cancellationToken).Run();
     }
@@ -417,10 +432,16 @@ internal static class CabReader
             return _buffer;
         }
 
+        /// <remarks>
+        /// 知らせはファイルの切れ目にしか来ないので、大きなファイル 1 個の伸長の途中でも止められるよう、
+        /// 読み書きのたびに中断を確かめる (#506)。
+        /// </remarks>
         private uint Read(nint handle, IntPtr buffer, uint count)
         {
             try
             {
+                cancellationToken.ThrowIfCancellationRequested();
+
                 var bytes = Buffer(count);
                 var got = _files[handle].Read(bytes, 0, (int)count);
                 Marshal.Copy(bytes, 0, buffer, got);
@@ -437,6 +458,8 @@ internal static class CabReader
         {
             try
             {
+                cancellationToken.ThrowIfCancellationRequested();
+
                 if (_entries.ContainsKey(handle))
                 {
                     _stagedBytes += count;
