@@ -170,18 +170,24 @@ internal static class CancellableCopy
 }
 
 /// <summary>
-/// 読み終えたときに CRC を照らし合わせる流れ (#438)。ハッシュ値のように、中身を読み通すだけの所で使う。
+/// 読み終えたときに大きさと CRC を照らし合わせる流れ (#438、#363)。ハッシュ値のように、中身を読み通すだけの所で使う。
 /// </summary>
 /// <remarks>
-/// 違うパスワードが確かめを偶然通ると、中身は壊れたまま最後まで読めてしまう。照らし合わせないと、壊れた中身のハッシュ値が出る。
-/// 読んでいる途中の失敗は、<see cref="CancellableCopy.CopyContent"/> と同じく <see cref="DamagedDataException"/> にそろえる。
+/// 違うパスワードが確かめを偶然通ったり、壊れた書庫が途中で終わったりすると、壊れた中身や途中までのハッシュ値が出る。
+/// 読んでいる途中の失敗および正常終了後の閉じ失敗は、<see cref="CancellableCopy.CopyContent"/> と同じく <see cref="DamagedDataException"/> にそろえる。
+/// キャンセルやパスワード誤り等の既存例外が起きた後の <see cref="Dispose(bool)"/> では元の例外を上書きしない。
 /// </remarks>
 /// <param name="inner">項目の中身。</param>
 /// <param name="expectedCrc">書庫に書かれた CRC。分からない場合は -1 で、照らし合わせない。</param>
-internal sealed class CrcCheckedStream(Stream inner, long expectedCrc) : Stream
+/// <param name="expectedLength">書庫に書かれた大きさ。分からない場合は -1 で、照らし合わせない。</param>
+/// <param name="cancellationToken">中断用。</param>
+internal sealed class CrcCheckedStream(
+    Stream inner, long expectedCrc, long expectedLength = -1, CancellationToken cancellationToken = default) : Stream
 {
     private readonly Crc32 _crc = new();
+    private long _read;
     private bool _checked;
+    private bool _failed;
 
     public override bool CanRead => true;
 
@@ -206,18 +212,40 @@ internal sealed class CrcCheckedStream(Stream inner, long expectedCrc) : Stream
         }
         catch (Exception ex) when (CancellableCopy.IsDamage(ex))
         {
+            _failed = true;
             throw new DamagedDataException(ex);
+        }
+        catch
+        {
+            _failed = true;
+            throw;
         }
 
         if (read > 0)
         {
+            if (expectedLength >= 0 && read > expectedLength - _read)
+            {
+                _failed = true;
+                throw new DamagedDataException(new InvalidDataException(
+                    $"Length mismatch: expected {expectedLength}, read exceeded limit."));
+            }
+
+            _read += read;
             _crc.Update(new ArraySegment<byte>(buffer, offset, read));
         }
         else if (!_checked && count > 0)
         {
             _checked = true;
+            if (expectedLength >= 0 && _read != expectedLength)
+            {
+                _failed = true;
+                throw new DamagedDataException(new InvalidDataException(
+                    $"Length mismatch: expected {expectedLength}, got {_read}."));
+            }
+
             if (expectedCrc >= 0 && _crc.Value != expectedCrc)
             {
+                _failed = true;
                 throw new DamagedDataException(new InvalidDataException(
                     $"CRC mismatch: expected {expectedCrc:X8}, got {_crc.Value:X8}."));
             }
@@ -240,7 +268,21 @@ internal sealed class CrcCheckedStream(Stream inner, long expectedCrc) : Stream
     {
         if (disposing)
         {
-            inner.Dispose();
+            try
+            {
+                inner.Dispose();
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException && (_failed || cancellationToken.IsCancellationRequested))
+            {
+                // 既に中断・誤パスワード・読取エラーが起きているときは、後始末の例外で元の例外を上書きしない (#363)
+            }
+            catch (Exception ex) when (ex is not WrongPasswordException
+                                       and not System.Security.Cryptography.CryptographicException
+                                       and not SharpCompress.Common.CryptographicException
+                                       && (CancellableCopy.IsLibraryFailure(ex) || CancellableCopy.IsDamage(ex)))
+            {
+                throw new DamagedDataException(ex);
+            }
         }
 
         base.Dispose(disposing);

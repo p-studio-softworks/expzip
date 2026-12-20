@@ -288,7 +288,7 @@ internal static class CompressedFile
         {
             return Decompress(source, format);
         }
-        catch (Exception ex) when (CancellableCopy.IsLibraryFailure(ex))
+        catch (Exception ex) when (ex is not InvalidDataException && (CancellableCopy.IsLibraryFailure(ex) || CancellableCopy.IsDamage(ex)))
         {
             throw new DamagedDataException(ex);
         }

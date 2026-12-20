@@ -221,37 +221,79 @@ internal static class ArchiveContentReader
             or InvalidFormatException or ArchiveOperationException
             or IOException or InvalidDataException or NotSupportedException;
 
+    /// <summary>
+    /// 大きさと CRC を照らし合わせながら読む流れを開く (#363、#438)。ハッシュ値の計算で使う。
+    /// </summary>
+    /// <remarks>
+    /// 開封時のライブラリ破損例外 (SharpZipLib・SharpCompress・ZstdSharp 等) も <see cref="DamagedDataException"/> に揃え、
+    /// パスワード誤り・暗号非対応・ファイル読取エラー・中断はそのまま通す。
+    /// </remarks>
+    public static Stream OpenChecked(ContentItem item, CancellationToken cancellationToken = default)
+    {
+        Stream raw;
+        try
+        {
+            raw = item.Open();
+        }
+        catch (Exception ex) when (IsDamageOnOpen(ex))
+        {
+            throw new DamagedDataException(ex);
+        }
+
+        return new CrcCheckedStream(raw, item.ExpectedCrc, item.Size, cancellationToken);
+    }
+
+    internal static bool IsDamageOnOpen(Exception ex)
+        => ex is not (OperationCanceledException or OutOfMemoryException
+               or WrongPasswordException
+               or System.Security.Cryptography.CryptographicException
+               or SharpCompress.Common.CryptographicException)
+           && (ex is ICSharpCode.SharpZipLib.SharpZipBaseException
+               || CancellableCopy.IsLibraryFailure(ex)
+               || CancellableCopy.IsDamage(ex));
+
     /// <summary>ZIP を 1 本で読む。</summary>
     private static void VisitZip(
         string archivePath, ArchiveFormat format, NameReading names, string? password, Action<ContentItem> visit,
         CancellationToken cancellationToken)
     {
-        using var zip = OpenZip(archivePath, names, password);
-
-        // 標準の実装が扱えないエントリ用 (#66、#67)。要るまで開かない
-        using var fallback = new ZipMethodFallback(archivePath, names, password);
-
-        var index = -1;
-        foreach (ZipEntry entry in zip)
+        SharpZipFile zip;
+        try
         {
-            index++;
-            cancellationToken.ThrowIfCancellationRequested();
+            zip = OpenZip(archivePath, names, password);
+        }
+        catch (Exception ex) when (IsDamageOnOpen(ex))
+        {
+            throw new DamagedDataException(ex);
+        }
 
-            // フォルダーかどうかは一覧と同じく名前だけで決める (#266)
-            if (ZipEntryKind.IsFolder(entry))
+        using (zip)
+        {
+            // 標準の実装が扱えないエントリ用 (#66、#67)。要るまで開かない
+            using var fallback = new ZipMethodFallback(archivePath, names, password);
+
+            var index = -1;
+            foreach (ZipEntry entry in zip)
             {
-                continue;
+                index++;
+                cancellationToken.ThrowIfCancellationRequested();
+
+                // フォルダーかどうかは一覧と同じく名前だけで決める (#266)
+                if (ZipEntryKind.IsFolder(entry))
+                {
+                    continue;
+                }
+
+                var name = ArchiveTreeBuilder.Trim(ArchiveFormats.EntryName(format, entry.Name));
+
+                // SharpZipLib が扱えない方式 (LZMA、PPMd、Deflate64) や鍵長 (AES-192) は
+                // 開き直して読む (#66、#67)
+                visit(new ContentItem(
+                    name, Math.Max(0, entry.Size), ZipEncryption.ExpectedCrc(entry),
+                    entry.IsCrypted && password is null,
+                    () => fallback.Open(entry.Name, () => ZipEntryReader.Open(zip, entry, cancellationToken)),
+                    index, ZipLinks.IsLink(entry.ExternalFileAttributes), entry.IsCrypted && password is not null));
             }
-
-            var name = ArchiveTreeBuilder.Trim(ArchiveFormats.EntryName(format, entry.Name));
-
-            // SharpZipLib が扱えない方式 (LZMA、PPMd、Deflate64) や鍵長 (AES-192) は
-            // 開き直して読む (#66、#67)
-            visit(new ContentItem(
-                name, Math.Max(0, entry.Size), ZipEncryption.ExpectedCrc(entry),
-                entry.IsCrypted && password is null,
-                () => fallback.Open(entry.Name, () => ZipEntryReader.Open(zip, entry, cancellationToken)),
-                index, ZipLinks.IsLink(entry.ExternalFileAttributes), entry.IsCrypted && password is not null));
         }
     }
 
@@ -283,28 +325,50 @@ internal static class ArchiveContentReader
 
         try
         {
-            if (format == ArchiveFormat.SevenZip)
+            try
             {
-                var fileCrcs = SharpArchiveAccess.CheckSevenZipContent(archivePath, cancellationToken);
-                archive = SharpArchiveAccess.OpenSevenZip(archivePath, password);
-                folderCrcs = SharpArchiveAccess.FolderCrcsByName(archive, fileCrcs);
-                numbers = new Dictionary<IEntry, int>(ReferenceEqualityComparer.Instance);
-                foreach (var listed in archive.Entries)
+                if (format == ArchiveFormat.SevenZip)
                 {
-                    numbers[listed] = numbers.Count;
-                }
+                    var fileCrcs = SharpArchiveAccess.CheckSevenZipContent(archivePath, cancellationToken);
+                    archive = SharpArchiveAccess.OpenSevenZip(archivePath, password);
+                    folderCrcs = SharpArchiveAccess.FolderCrcsByName(archive, fileCrcs);
+                    numbers = new Dictionary<IEntry, int>(ReferenceEqualityComparer.Instance);
+                    foreach (var listed in archive.Entries)
+                    {
+                        numbers[listed] = numbers.Count;
+                    }
 
-                reader = archive.ExtractAllEntries();
+                    reader = archive.ExtractAllEntries();
+                }
+                else
+                {
+                    file = ArchiveFile.OpenRead(archivePath);
+                    reader = SharpArchiveAccess.OpenTarReader(file, names);
+                }
             }
-            else
+            catch (Exception ex) when (IsDamageOnOpen(ex))
             {
-                file = ArchiveFile.OpenRead(archivePath);
-                reader = SharpArchiveAccess.OpenTarReader(file, names);
+                throw new DamagedDataException(ex);
             }
 
             var index = -1;
-            while (reader.MoveToNextEntry())
+            while (true)
             {
+                bool moved;
+                try
+                {
+                    moved = reader.MoveToNextEntry();
+                }
+                catch (Exception ex) when (IsDamageOnOpen(ex))
+                {
+                    throw new DamagedDataException(ex);
+                }
+
+                if (!moved)
+                {
+                    break;
+                }
+
                 index++;
                 cancellationToken.ThrowIfCancellationRequested();
 

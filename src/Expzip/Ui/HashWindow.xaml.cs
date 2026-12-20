@@ -156,13 +156,19 @@ public partial class HashWindow : Window
 
                 try
                 {
-                    using var stream = open();
-                    finished.Report((target, FileHashes.Compute(stream, progress.Report, token), null));
+                    // Dispose 時に CRC と大きさの照合が走る流れ (#363、#438) があるため、閉じてから結果を出す
+                    FileHashes hashes;
+                    using (var stream = open())
+                    {
+                        hashes = FileHashes.Compute(stream, progress.Report, token);
+                    }
+
+                    finished.Report((target, hashes, null));
                 }
                 catch (Exception ex) when (IsReadFailure(ex))
                 {
                     // 1 個読めなくても、ほかは計算する
-                    finished.Report((target, null, Strings.Reason(ex)));
+                    finished.Report((target, null, Explain(ex)));
                 }
 
                 if (!ReferenceEquals(target, _archive))
@@ -180,7 +186,7 @@ public partial class HashWindow : Window
                 catch (Exception ex) when (IsReadFailure(ex))
                 {
                     // 書庫そのものが途中から読めない (7z の塊の復号に失敗したなど)。どのファイルとは言えない
-                    finished.Report((new HashTarget(_title, 0), null, Strings.Reason(ex)));
+                    finished.Report((new HashTarget(_title, 0), null, Explain(ex)));
                 }
             }
 
@@ -215,9 +221,22 @@ public partial class HashWindow : Window
 
     /// <summary>読めなかったことによる失敗か。読み方ごとに投げる例外が違う。</summary>
     private static bool IsReadFailure(Exception ex)
-        => ArchiveContentReader.IsReadFailure(ex) || ex is UnauthorizedAccessException
-            or ICSharpCode.SharpZipLib.SharpZipBaseException or SharpCompress.Common.SharpCompressException
-            or OutOfMemoryException;
+        => ArchiveContentReader.IsReadFailure(ex) || CancellableCopy.IsLibraryFailure(ex)
+            || ex is UnauthorizedAccessException
+                or ICSharpCode.SharpZipLib.SharpZipBaseException or SharpCompress.Common.SharpCompressException
+                or OutOfMemoryException;
+
+    /// <summary>読み取り失敗の理由を日本語の案内へ揃える (#363)。ライブラリの英語の文を画面へ出さない。</summary>
+    private static string Explain(Exception ex) => ex switch
+    {
+        System.Security.Cryptography.CryptographicException or SharpCompress.Common.CryptographicException
+            => Strings.PasswordNotSupported,
+        ICSharpCode.SharpZipLib.SharpZipBaseException
+            => Strings.Reason(new DamagedDataException(ex)),
+        _ when CancellableCopy.IsLibraryFailure(ex)
+            => Strings.Reason(new DamagedDataException(ex)),
+        _ => Strings.Reason(ex),
+    };
 
     private void CompareBox_TextChanged(object sender, TextChangedEventArgs e) => UpdateMatch();
 

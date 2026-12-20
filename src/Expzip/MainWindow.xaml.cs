@@ -3616,19 +3616,19 @@ public partial class MainWindow : Window
 
                 visit(new HashTarget(item.Name, item.Size), item.Locked
                     ? static () => throw new IOException(Strings.MarkEncrypted)
-                    : () => new MismatchWatch(Open(item), item.Encrypted, () => mismatch = true));
+                    : () => new MismatchWatch(Open(item, token), item.Encrypted, () => mismatch = true));
             }, token)).ShowDialog();
 
         ForgetPasswordIf(mismatch, archivePath);
 
-        // 読み終えたときに CRC を照らし合わせる。違うパスワードが確かめを偶然通ると、壊れた中身のハッシュ値が出るため (#438)
-        Stream Open(ContentItem item)
+        // 読み終えたときに大きさと CRC を照らし合わせる。壊れた書庫や違うパスワードで途中までのハッシュ値が出ないようにする (#363、#438)
+        Stream Open(ContentItem item, CancellationToken token)
         {
             try
             {
-                return new CrcCheckedStream(item.Open(), item.ExpectedCrc);
+                return ArchiveContentReader.OpenChecked(item, token);
             }
-            catch when (item.Encrypted)
+            catch (Exception ex) when (item.Encrypted && ex is not OperationCanceledException)
             {
                 mismatch = true;
                 throw;
@@ -3680,7 +3680,15 @@ public partial class MainWindow : Window
         {
             if (disposing)
             {
-                inner.Dispose();
+                try
+                {
+                    inner.Dispose();
+                }
+                catch (Exception ex) when (watch && ex is not OperationCanceledException)
+                {
+                    failed();
+                    throw;
+                }
             }
 
             base.Dispose(disposing);
