@@ -1092,9 +1092,19 @@ internal static partial class Strings
         ? Pick("接続をテストしています…", "Testing...")
         : Pick($"接続をテストしています… ({seconds} 秒)", $"Testing... ({seconds}s)");
 
+    /// <summary>使えない URL (#507)。http は、この PC の中で動かすツールのときだけ使える。</summary>
     public static string AiBadEndpoint => Pick(
-        "URLが正しくありません。http:// または https:// で始まるURLを入力してください。",
-        "That is not a usable URL. It should start with http:// or https://.");
+        "URLが正しくありません。https:// で始まるURLを入力してください。"
+        + "http:// は、この PC の中で動かすツール (localhost) のときだけ使用できます。"
+        + "「?」「#」やユーザー名を含むURLは使用できません。",
+        "That is not a usable URL. It should start with https://. "
+        + "http:// can be used only for a tool running on this PC (localhost). "
+        + "A URL that contains \"?\", \"#\" or a user name cannot be used.");
+
+    /// <summary>答えが大きすぎて、読むのをやめたとき (#507)。</summary>
+    public static string AiAnswerTooLarge => Pick(
+        "接続先からの応答が大きすぎるため、読み込みを中止しました。URLを確認してください。",
+        "The response from the service was too large, so it was not read. Check the URL.");
 
     public static string AiNoModel => Pick(
         "モデル名を入力してください。", "Enter the model name.");
@@ -1191,6 +1201,13 @@ internal static partial class Strings
         + "ファイルの中身は送信しません。",
         "The archive details above are sent to the AI you set up, "
         + "and the rules are worked out from them. File contents are never sent.");
+
+    /// <summary>
+    /// 送る先 (#507)。送る前に、どこへ送るのかを見せる。名前は「AI連携の設定」の項目にそろえる。
+    /// </summary>
+    public static string RuleDestination(string host, string model) => Pick(
+        $"接続先: {host} / モデル名: {model}",
+        $"Provider: {host} / Model: {model}");
 
     public static string RuleSend => Pick("推定する", "Work out the rules");
 

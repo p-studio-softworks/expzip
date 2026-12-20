@@ -120,7 +120,10 @@ public partial class RuleLearnDialog : Window
         Title = Strings.RuleDialogTitle;
         IntroText.Text = Strings.RuleIntro(Path.GetFileName(_sample.FilePath));
         SendLabel.Text = Strings.RuleSendLabel;
+        // どこへ送るのかも見せる (#507)。設定ファイルを書き換えられていても、押す前に気付けるように
         PayloadText.Text = Strings.RulePrivacyShort + Environment.NewLine
+            + Strings.RuleDestination(AiClient.DestinationHost(_options.Endpoint) ?? string.Empty, _options.Model)
+            + Environment.NewLine
             + Strings.RulePayload(
                 _digest.Bytes, _digest.Omitted, ArchiveDigest.TotalLimit);
         NoticeText.Text = Strings.RuleProposalNotice;

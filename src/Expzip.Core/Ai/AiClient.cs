@@ -59,32 +59,77 @@ internal static class AiClient
         Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
     };
 
-    /// <summary>入力された場所を、実際に叩く場所に整える。</summary>
+    /// <summary>受け取る答えの大きさの上限 (#507)。超えたら読むのをやめる。</summary>
     /// <remarks>
+    /// 答えは JSON で、ルールの推定でも数十 KB に収まる。上限が無いと、接続先が送り続ける限り
+    /// メモリーに溜め続ける。
+    /// </remarks>
+    internal const int AnswerLimit = 4 * 1024 * 1024;
+
+    /// <summary>入力された場所を、実際に叩く場所に整える。使えない場所なら <see langword="null"/>。</summary>
+    /// <remarks>
+    /// <para>
     /// 提供元の案内は <c>.../v1</c> までだったり <c>.../v1/</c> だったりする。
     /// 利用者が <c>/chat/completions</c> まで貼ることもある。どれで入れても
     /// 同じところへ届くようにする。
+    /// </para>
+    /// <para>
+    /// <b>https に限る。http は、この PC の中 (ループバック) で動かすツールだけに許す</b> (#507)。
+    /// APIキーと書庫の中の名前を送るので、平文の http では途中で読まれる。
+    /// ユーザー名とパスワード、クエリ、フラグメントの付いた URL は断る。<c>https://api.example.com@evil.example/</c>
+    /// のように、宛先を読み違えさせる書き方ができるため。
+    /// 設定を保存するとき、接続をテストするとき、送るときのどれもここを通す。
+    /// </para>
     /// </remarks>
     public static string? ToRequestUri(string? endpoint)
+        => Parse(endpoint) is { } uri ? uri.AbsoluteUri : null;
+
+    /// <summary>
+    /// 送り先の名前 (#507)。送る前の画面に出す。使えない場所なら <see langword="null"/>。
+    /// </summary>
+    /// <remarks>
+    /// 国際化ドメイン名は <c>xn--</c> の形で出す。見た目の似た文字で、別の宛先を本物に見せかけられないように。
+    /// </remarks>
+    public static string? DestinationHost(string? endpoint)
+        => Parse(endpoint) is { } uri
+            ? uri.IsDefaultPort ? uri.IdnHost : $"{uri.IdnHost}:{uri.Port}"
+            : null;
+
+    /// <summary>入力された場所を確かめ、実際に叩く場所を組み立てる (#507)。</summary>
+    private static Uri? Parse(string? endpoint)
     {
         var text = endpoint?.Trim();
 
-        if (string.IsNullOrEmpty(text))
+        if (string.IsNullOrEmpty(text)
+            || text.Contains('?') || text.Contains('#')
+            || !Uri.TryCreate(text, UriKind.Absolute, out var uri))
         {
             return null;
         }
 
-        if (!Uri.TryCreate(text, UriKind.Absolute, out var uri)
-            || (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
+        var allowed = uri.Scheme == Uri.UriSchemeHttps
+            || (uri.Scheme == Uri.UriSchemeHttp && uri.IsLoopback);
+
+        if (!allowed || uri.UserInfo.Length > 0 || uri.Query.Length > 0 || uri.Fragment.Length > 0
+            || string.IsNullOrEmpty(uri.Host))
         {
             return null;
         }
 
-        var trimmed = text.TrimEnd('/');
+        var path = uri.AbsolutePath.TrimEnd('/');
 
-        return trimmed.EndsWith(Path, StringComparison.OrdinalIgnoreCase)
-            ? trimmed
-            : trimmed + "/" + Path;
+        if (!path.EndsWith("/" + Path, StringComparison.OrdinalIgnoreCase))
+        {
+            path += "/" + Path;
+        }
+
+        // 確かめた部分だけで組み立て直す。入力の文字列は、そのまま送り先に使わない
+        var builder = new UriBuilder(uri.Scheme, uri.Host, uri.Port)
+        {
+            Path = Uri.UnescapeDataString(path),
+        };
+
+        return builder.Uri;
     }
 
     /// <summary>繋がるかどうかを確かめる。</summary>
@@ -226,13 +271,27 @@ internal static class AiClient
     /// <returns>
     /// 返ってきた HTTP の状態 (届かなかったときは 0)、本文、断られたときに人に見せる一文。
     /// </returns>
+    /// <remarks>
+    /// <b>転送 (3xx) には従わない</b> (#507)。従うと、確かめた場所とは別の場所へ、APIキーと書庫の中の名前を送り直すことになる。
+    /// 転送の答えは、断られたものとして扱う。
+    /// </remarks>
     private static async Task<(bool Ok, int Status, string Body, string Message)> SendAsync(
         AiOptions options, string payload, TimeSpan patience,
         CancellationToken cancellationToken)
     {
-        using var client = new HttpClient { Timeout = patience };
-        using var request = new HttpRequestMessage(
-            HttpMethod.Post, ToRequestUri(options.Endpoint))
+        // 呼ぶ前に確かめているが、送る直前にもう一度通す。確かめていない場所には送らない
+        if (ToRequestUri(options.Endpoint) is not { } target)
+        {
+            return (false, 0, string.Empty, Strings.AiBadEndpoint);
+        }
+
+        // 待ち時間は、答えを読み終えるまでに掛ける。HttpClient の Timeout は、見出しを受け取るまでしか効かない
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(patience);
+
+        using var handler = new HttpClientHandler { AllowAutoRedirect = false };
+        using var client = new HttpClient(handler) { Timeout = System.Threading.Timeout.InfiniteTimeSpan };
+        using var request = new HttpRequestMessage(HttpMethod.Post, target)
         {
             Content = new StringContent(payload, Encoding.UTF8, "application/json"),
         };
@@ -244,26 +303,82 @@ internal static class AiClient
 
         try
         {
-            using var response = await client.SendAsync(request, cancellationToken);
-            var body = await response.Content.ReadAsStringAsync(cancellationToken);
-
+            using var response = await client.SendAsync(
+                request, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
             var status = (int)response.StatusCode;
+
+            if (await ReadLimitedAsync(response.Content, timeout.Token) is not { } body)
+            {
+                return (false, status, string.Empty, Strings.AiAnswerTooLarge);
+            }
 
             return response.IsSuccessStatusCode
                 ? (true, status, body, string.Empty)
                 : (false, status, body, Strings.AiRefused(status, Explain(body)));
         }
-        catch (TaskCanceledException) when (!cancellationToken.IsCancellationRequested)
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
             // 待ち時間切れ。**繋がらなかったのとは違う** (#76)。
             // 相手には届いており、答えが返る前に上限に達しただけ
             return (false, 0, string.Empty, Strings.AiTimedOut((int)patience.TotalSeconds));
         }
         catch (Exception ex) when (ex is HttpRequestException or InvalidOperationException
-                                   or UriFormatException)
+                                   or UriFormatException or IOException)
         {
             return (false, 0, string.Empty, Strings.Reason(ex));
         }
+    }
+
+    /// <summary>
+    /// 答えの本文を、<see cref="AnswerLimit"/> まで読む (#507)。超えたら <see langword="null"/>。
+    /// </summary>
+    /// <remarks>
+    /// 長さの見出しは当てにしない。無いこともあり、偽ることもできる。読んだ量で数える。
+    /// </remarks>
+    private static async Task<string?> ReadLimitedAsync(HttpContent content, CancellationToken cancellationToken)
+    {
+        if (content.Headers.ContentLength > AnswerLimit)
+        {
+            return null;
+        }
+
+        await using var stream = await content.ReadAsStreamAsync(cancellationToken);
+        using var buffer = new MemoryStream();
+        var chunk = new byte[81920];
+        int read;
+
+        while ((read = await stream.ReadAsync(chunk, cancellationToken)) > 0)
+        {
+            if (buffer.Length + read > AnswerLimit)
+            {
+                return null;
+            }
+
+            buffer.Write(chunk, 0, read);
+        }
+
+        buffer.Position = 0;
+        using var reader = new StreamReader(buffer, CharsetOf(content), detectEncodingFromByteOrderMarks: true);
+        return await reader.ReadToEndAsync(cancellationToken);
+    }
+
+    /// <summary>答えの文字コード。見出しに無いか、知らないものなら UTF-8。</summary>
+    private static Encoding CharsetOf(HttpContent content)
+    {
+        var charset = content.Headers.ContentType?.CharSet?.Trim('"');
+
+        if (!string.IsNullOrEmpty(charset))
+        {
+            try
+            {
+                return Encoding.GetEncoding(charset);
+            }
+            catch (ArgumentException)
+            {
+            }
+        }
+
+        return Encoding.UTF8;
     }
 
     /// <summary>

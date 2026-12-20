@@ -188,6 +188,16 @@ public partial class AiSettingsDialog : Window
 
     private void SaveButton_Click(object sender, RoutedEventArgs e)
     {
+        // 送るときと同じ確かめを、保存するときにも通す (#507)。使えない URL は保存しない。
+        // 空にするのは、AI 連携をやめるという選びなので保存する
+        if (Options.Endpoint.Length > 0 && AiClient.ToRequestUri(Options.Endpoint) is null)
+        {
+            ResultText.Text = Strings.AiBadEndpoint;
+            ResultText.SetResourceReference(ForegroundProperty, "TextFillColorSecondaryBrush");
+            EndpointBox.Focus();
+            return;
+        }
+
         DialogResult = true;
         Close();
     }

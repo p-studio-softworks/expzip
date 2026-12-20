@@ -90,9 +90,13 @@ Adding (name: 報告書.pdf)
   ja  追加中: ⟦報告書.pdf⟧
   en  Adding: ⟦報告書.pdf⟧
 
+AiAnswerTooLarge
+  ja  接続先からの応答が大きすぎるため、読み込みを中止しました。URLを確認してください。
+  en  The response from the service was too large, so it was not read. Check the URL.
+
 AiBadEndpoint
-  ja  URLが正しくありません。http:// または https:// で始まるURLを入力してください。
-  en  That is not a usable URL. It should start with http:// or https://.
+  ja  URLが正しくありません。https:// で始まるURLを入力してください。http:// は、この PC の中で動かすツール (localhost) のときだけ使用できます。「?」「#」やユーザー名を含むURLは使用できません。
+  en  That is not a usable URL. It should start with https://. http:// can be used only for a tool running on this PC (localhost). A URL that contains "?", "#" or a user name cannot be used.
 
 AiCancel
   ja  キャンセル
@@ -2663,6 +2667,10 @@ RuleDeleteHint
 RuleDeleteNone
   ja  削除するルールを選択してください。行をクリックすると選択できます(Ctrl または Shift を押すと複数選択できます)。
   en  Select the rules to remove first. Click a row to select it (hold Ctrl or Shift to select several).
+
+RuleDestination (host: 見本, model: gemini-2.5-flash)
+  ja  接続先: ⟦見本⟧ / モデル名: ⟦gemini-2.5-flash⟧
+  en  Provider: ⟦見本⟧ / Model: ⟦gemini-2.5-flash⟧
 
 RuleDialogTitle
   ja  書庫のルールを推定

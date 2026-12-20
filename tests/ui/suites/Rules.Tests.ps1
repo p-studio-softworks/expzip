@@ -90,6 +90,8 @@ try {
     Check '中身は送るものに入っていない' ($payload -notmatch $secret)
     $size = (ById $dialog 'PayloadText').Current.Name
     Check '送る量を言う' ($size -match 'ファイルの中身は送信しません。' -and $size -match '送信するのは合計 [\d,]+ バイトです。$' -and $size -notmatch 'すべての名前') $size
+    # どこへ送るのかも、押す前に見せる (#507)
+    Check '送る先を言う' ($size -match '(?m)^接続先: 127\.0\.0\.1:8972 / モデル名: nise-model\r?$') $size
     Check '口の名前' ((ById $dialog 'SendButton').Current.Name -eq '推定する' -and (ById $dialog 'ApplyButton').Current.Name -eq '適用する' -and (ById $dialog 'CloseButton').Current.Name -eq '閉じる')
     # 口は高さがそろい、短い字の口は同じ幅になる (#145)。以前は 4 つとも別の幅で、
     # 「選択したルールを削除」だけ背が低かった

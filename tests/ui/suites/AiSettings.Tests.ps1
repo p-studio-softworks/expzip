@@ -84,6 +84,18 @@ try {
     Check 'はじめは max_tokens で送る' ($sent.Count -ge 3 -and $sent[2].body -match '"max_tokens":' -and $sent[2].body -notmatch 'max_completion_tokens') $(if ($sent.Count -ge 3) { $sent[2].body })
     Check '送り直しは max_completion_tokens' ($sent.Count -eq 4 -and $sent[3].body -match '"max_completion_tokens":' -and $sent[3].body -notmatch '"max_tokens"') $(if ($sent.Count -ge 4) { $sent[3].body })
 
+    # 平文の http は、この PC の外へは送らない。保存もしない (#507)
+    Set-Text (ById $dialog 'EndpointBox') 'http://example.com/v1'
+    Check '外への http はテストできない' (-not (ById $dialog 'TestButton').Current.IsEnabled)
+    Push (ById $dialog 'SaveButton') 1200
+    Check '外への http は保存しない' (-not (Test-WindowGone $app 'AI連携の設定'))
+    $result = (ById $dialog 'ResultText').Current.Name
+    Check '保存しない理由を言う' ($result -match '^URLが正しくありません。https:// で始まるURLを入力してください。') $result
+    Set-Text (ById $dialog 'EndpointBox') 'https://api.openai.com@evil.example/v1'
+    Push (ById $dialog 'SaveButton') 1200
+    Check '宛先を読み違えさせる URL も保存しない' (-not (Test-WindowGone $app 'AI連携の設定'))
+    Set-Text (ById $dialog 'EndpointBox') $stub.Endpoint
+
     Push (ById $dialog 'SaveButton') 1200
     Check '保存すると閉じる' (Test-WindowGone $app 'AI連携の設定')
     Check 'ステータスバーに結果' ((Get-Status $app) -eq 'AI連携の設定を保存しました') (Get-Status $app)
