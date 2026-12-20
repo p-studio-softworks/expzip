@@ -3528,6 +3528,9 @@ SfxRejected (reason: TooMany)
 SfxRejected (reason: TooBig)
   ja  この書庫は大きすぎるため、自己解凍書庫にできません。
   en  This archive is too large to be made self-extracting.
+SfxRejected (reason: UnsafeName)
+  ja  この書庫には自己解凍書庫から展開できない名前の項目があるため、自己解凍書庫にできません。
+  en  This archive contains an item whose name cannot be extracted from a self-extracting archive, so it cannot be made self-extracting.
 
 SfxSameFile
   ja  元の書庫と同じファイル名では保存できません。

@@ -625,6 +625,11 @@ internal static partial class Strings
         SfxRejection.Zip64 => Pick(
             "この書庫は ZIP64 の形で書かれているため、自己解凍書庫にできません。",
             "This archive is written in the ZIP64 form, so it cannot be made self-extracting."),
+
+        // 自己解凍のプログラムは、展開先の外を指しうる名前と : を含む名前を展開しない (#504)
+        SfxRejection.UnsafeName => Pick(
+            "この書庫には自己解凍書庫から展開できない名前の項目があるため、自己解凍書庫にできません。",
+            "This archive contains an item whose name cannot be extracted from a self-extracting archive, so it cannot be made self-extracting."),
         _ => Pick(
             "この書庫は大きすぎるため、自己解凍書庫にできません。",
             "This archive is too large to be made self-extracting."),

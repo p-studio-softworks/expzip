@@ -1,4 +1,6 @@
-﻿using System.IO;
+﻿using System.Buffers.Binary;
+using System.IO;
+using System.Text;
 using Expzip.Localization;
 
 namespace Expzip.Archives;
@@ -34,6 +36,15 @@ internal static class SfxWriter
 
     /// <summary>スタブが扱える最大の件数。これを超えると ZIP64 になる。</summary>
     public const int CountLimit = 0xFFFF - 1;
+
+    /// <summary>中央ディレクトリの項目の、名前の前までの長さ。</summary>
+    private const int CentralHeaderLength = 46;
+
+    /// <summary>中央ディレクトリの項目の印。</summary>
+    private const uint CentralHeaderSignature = 0x02014B50;
+
+    /// <summary>名前が UTF-8 であることを示す印 (11 番目)。</summary>
+    private const ushort Utf8Flag = 0x0800;
 
     /// <summary>
     /// 保存ウィンドウに最初に入れる名前。書庫の名前の拡張子を <c>.exe</c> に変え、文字の向きを変える制御文字を除く (#380)。
@@ -140,7 +151,107 @@ internal static class SfxWriter
             // 大きさを見られないだけなら、作ってみる方が親切
         }
 
+        // 自己解凍のプログラムが展開しない名前 (末尾の点と空白を落とすと .. になる要素など) があれば作らない (#504)
+        try
+        {
+            if (HasUnsafeName(contents.FilePath, contents.Names.Encoding))
+            {
+                return SfxRejection.UnsafeName;
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // 読めないだけなら、作る処理 (Create) で確かめ直す
+        }
+
         return null;
+    }
+
+    /// <summary>
+    /// 自己解凍のプログラム (<c>tools/sfx/sfx.c</c> の <c>SafeName</c>) が展開せずに断る名前か (#504)。
+    /// </summary>
+    /// <remarks>
+    /// <c>SafeName</c> と同じ判定にする。空の名前、区切りで始まる名前、<c>:</c> を含む名前を断る。
+    /// 区切り (<c>\</c> と <c>/</c>) ごとの要素は、Windows と同じく末尾の点と空白を落としてから見て、空になれば断る。
+    /// <c>.</c>、<c>..</c>、<c>...</c>、<c>.. </c> はどれも空になる。名前の最後の区切りの後ろ (フォルダーの印) だけは空でよい。
+    /// 自己解凍のプログラムは名前を NUL までと読むので、ここでも NUL より後ろは見ない。
+    /// </remarks>
+    public static bool IsUnsafeName(string name)
+    {
+        var nul = name.IndexOf('\0');
+        if (nul >= 0)
+        {
+            name = name[..nul];
+        }
+
+        if (name.Length == 0 || name[0] is '\\' or '/' || name.Contains(':'))
+        {
+            return true;
+        }
+
+        var parts = name.Split('\\', '/');
+        for (var i = 0; i < parts.Length; i++)
+        {
+            if (i == parts.Length - 1 && parts[i].Length == 0)
+            {
+                break;
+            }
+
+            if (parts[i].TrimEnd('.', ' ').Length == 0)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// 中央ディレクトリに、自己解凍のプログラムが断る名前があるか (#504)。
+    /// </summary>
+    /// <remarks>
+    /// 一覧の木ではなく、自己解凍のプログラムと同じく中央ディレクトリの名前を順に読む。
+    /// UTF-8 の印の無い名前は、自己解凍のプログラムでは受け取った人の PC のコードページで読まれる。
+    /// ここでは書庫を開いたときの名前の読み方で読む。バイトのまま区切ると、2 バイト目が <c>\</c> の文字 (「表」など) を区切りと取り違える。
+    /// 目録の場所が分からない書庫は、ほかの決まり (索引が 2 つ、ZIP64) で断るか、自己解凍のプログラムが読めないので、ここでは断らない。
+    /// </remarks>
+    private static bool HasUnsafeName(string archivePath, Encoding legacy)
+    {
+        using var stream = ZipPrefix.OpenForCentralDirectory(archivePath, out var info);
+        if (stream is null || info.Offset < 0 || info.Size < 0 || info.Offset > stream.Length - info.Size)
+        {
+            return false;
+        }
+
+        var end = info.Offset + info.Size;
+        var position = info.Offset;
+        Span<byte> header = stackalloc byte[CentralHeaderLength];
+        while (end - position >= CentralHeaderLength)
+        {
+            stream.Position = position;
+            stream.ReadExactly(header);
+            if (BinaryPrimitives.ReadUInt32LittleEndian(header) != CentralHeaderSignature)
+            {
+                break;
+            }
+
+            var flags = BinaryPrimitives.ReadUInt16LittleEndian(header[8..]);
+            var nameLength = BinaryPrimitives.ReadUInt16LittleEndian(header[28..]);
+            var extraLength = BinaryPrimitives.ReadUInt16LittleEndian(header[30..]);
+            var commentLength = BinaryPrimitives.ReadUInt16LittleEndian(header[32..]);
+
+            var raw = new byte[nameLength];
+            stream.ReadExactly(raw);
+            var name = ((flags & Utf8Flag) != 0 ? Encoding.UTF8 : legacy).GetString(raw);
+            if (IsUnsafeName(name))
+            {
+                return true;
+            }
+
+            position += CentralHeaderLength + nameLength + extraLength + commentLength;
+        }
+
+        return false;
     }
 
     /// <summary>自己解凍書庫を書き出す。</summary>
@@ -148,13 +259,15 @@ internal static class SfxWriter
     /// <param name="destinationPath">書き出す先。</param>
     /// <param name="cancellationToken">中断用。</param>
     /// <param name="overwrite">同じ名前の既にあるファイルを置き換えてよいか。名前から文字を除いて変えたときは <see langword="false"/> (#380)。</param>
+    /// <param name="names">UTF-8 の印の無い名前の読み方。書庫を開いたときの読み方を渡す (#504)。省くと既定の読み方。</param>
     /// <exception cref="IOException">読み書きに失敗した場合。</exception>
     /// <exception cref="OperationCanceledException">中断された場合。</exception>
     public static void Create(
         string archivePath,
         string destinationPath,
         CancellationToken cancellationToken = default,
-        bool overwrite = true)
+        bool overwrite = true,
+        Encoding? names = null)
     {
         // 最後の守り。名前を決める処理があとで壊れても、偽装した名前の実行ファイルを作らない (#380)
         Inspection.BidiControl.GuardExecutableName(destinationPath);
@@ -180,6 +293,12 @@ internal static class SfxWriter
         if (ZipPrefix.HasZip64Locator(source))
         {
             throw new SfxRejectedException(SfxRejection.Zip64);
+        }
+
+        // 名前も確かめ直す (#504)。source を開いている間は、書庫を置き換えられない
+        if (HasUnsafeName(archivePath, names ?? NameReading.Default.Encoding))
+        {
+            throw new SfxRejectedException(SfxRejection.UnsafeName);
         }
 
         source.Position = 0;
@@ -272,4 +391,7 @@ internal enum SfxRejection
 
     /// <summary>大きすぎる (ZIP64 になる)。</summary>
     TooBig,
+
+    /// <summary>自己解凍のプログラムが展開しない名前の項目がある (#504)。</summary>
+    UnsafeName,
 }

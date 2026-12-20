@@ -5348,7 +5348,8 @@ public partial class MainWindow : Window
                     archivePath,
                     destination.Path,
                     cancellation.Token,
-                    overwrite: !destination.Stripped),
+                    overwrite: !destination.Stripped,
+                    names: contents.Names.Encoding),
                 cancellation.Token);
         }
         catch (OperationCanceledException)

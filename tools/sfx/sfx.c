@@ -820,32 +820,62 @@ static void MakeFolders(WCHAR *path)
 /*
  * 書庫の中の名前が、取り出し先の外を指していないか。
  * 置き場の外へ書かせない (Zip Slip 対策)。読み取り側と同じ考え方。
+ *
+ * 区切りごとの要素は、Windows と同じく末尾の点と空白を落としてから見て、
+ * 空になれば断る (#504)。「.」「..」「...」「.. 」「.. .」はどれも空になる。
+ * 名前の最後の区切りの後ろ (フォルダーの印) だけは空でよい。
+ * 作る側 (SfxWriter.IsUnsafeName) も同じ判定で、断る名前があれば作らない。
  */
 static int SafeName(const WCHAR *name)
 {
     int i;
+    int start;
+    int end;
 
     if (name[0] == 0 || name[0] == L'\\' || name[0] == L'/')
     {
         return 0;
     }
 
-    for (i = 0; name[i]; i++)
+    start = 0;
+
+    for (i = 0; ; i++)
     {
         if (name[i] == L':')
         {
             return 0;
         }
 
-        if (name[i] == L'.' && name[i + 1] == L'.'
-            && (name[i + 2] == 0 || name[i + 2] == L'\\' || name[i + 2] == L'/')
-            && (i == 0 || name[i - 1] == L'\\' || name[i - 1] == L'/'))
+        if (name[i] != 0 && name[i] != L'\\' && name[i] != L'/')
+        {
+            continue;
+        }
+
+        /* 名前の最後の区切りの後ろ */
+        if (name[i] == 0 && i == start)
+        {
+            return 1;
+        }
+
+        end = i;
+
+        while (end > start && (name[end - 1] == L'.' || name[end - 1] == L' '))
+        {
+            end--;
+        }
+
+        if (end == start)
         {
             return 0;
         }
-    }
 
-    return 1;
+        if (name[i] == 0)
+        {
+            return 1;
+        }
+
+        start = i + 1;
+    }
 }
 
 #include "zone.h"
