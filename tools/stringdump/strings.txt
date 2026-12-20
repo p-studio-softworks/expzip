@@ -1606,6 +1606,9 @@ InspectionMessage (issue: EncryptedNotChecked, detail: 画像/2024/写真.jpg)
 InspectionMessage (issue: FolderAttribute, detail: 画像/2024/写真.jpg)
   ja  フォルダーの印が付いたファイルです。ソフトによってはフォルダーとして扱われ、中身が取り出されません
   en  This file is marked as a folder. Some programs treat it as one and leave its contents out
+InspectionMessage (issue: UnicodePathInvalid, detail: 画像/2024/写真.jpg)
+  ja  Unicode の名前の追加欄が壊れているか、通常の名前との CRC が一致しません
+  en  The Unicode name extra field is damaged or its CRC does not match the regular name
 InspectionMessage (issue: EscapingPath, detail: 画像/2024/写真.jpg)
   ja  展開先の外に書き込もうとするパスです (⟦画像/2024/写真.jpg⟧)
   en  This path would write outside the folder you extract into (⟦画像/2024/写真.jpg⟧)
@@ -1654,6 +1657,9 @@ InspectionMessage (issue: BeforeLink, detail: 画像/2024/写真.jpg)
 InspectionMessage (issue: ReplacesLink, detail: 画像/2024/写真.jpg)
   ja  リンクと同じ名前の項目です。リンクをたどるソフトで展開すると、リンクが指す先に書き込まれます
   en  A link has the same name. Programs that follow links write this item where the link points.
+InspectionMessage (issue: UnicodePathDifferent, detail: 画像/2024/写真.jpg)
+  ja  Unicode の名前の追加欄に別の名前が書かれています (⟦画像/2024/写真.jpg⟧)。この欄を使うソフトでは別の名前で展開されます
+  en  The Unicode name extra field holds a different name (⟦画像/2024/写真.jpg⟧). Programs that use this field extract it under that name.
 InspectionMessage (issue: MalwareDetected, detail: 画像/2024/写真.jpg)
   ja  ウイルス対策ソフトが脅威として検出しました
   en  The antimalware service flagged this

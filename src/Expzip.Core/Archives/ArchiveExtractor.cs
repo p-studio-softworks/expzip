@@ -368,7 +368,7 @@ internal static class ArchiveExtractor
                 }
 
                 var (index, name, length, target) = work[i];
-                ExtractOne(own.Entries[index], i, name, target, fallback, overwrite, zoneIdentifier,
+                ExtractOne(own.Entries[index], index, i, name, target, fallback, overwrite, zoneIdentifier,
                     tally, token);
                 tally.Advance(length, name);
 
@@ -461,7 +461,7 @@ internal static class ArchiveExtractor
                 }
 
                 if (ArchiveLinks.ReadTarget(
-                        () => fallback.Open(entry.FullName, entry.Open), entry.Length, entry.IsEncrypted ? -1 : entry.Crc32,
+                        () => fallback.Open(entry.FullName, entry.Open, index), entry.Length, entry.IsEncrypted ? -1 : entry.Crc32,
                         cancellationToken, out var reason) is { } target)
                 {
                     requests.Add(new LinkRequest(name, RarLinkKind.UnixSymbolicLink, target, null, index));
@@ -1054,6 +1054,7 @@ internal static class ArchiveExtractor
     /// <summary>1 件を書き出す。結果は <paramref name="tally"/> に記録する。</summary>
     private static void ExtractOne(
         ZipArchiveEntry entry,
+        int entryIndex,
         int order,
         string name,
         string target,
@@ -1084,7 +1085,7 @@ internal static class ArchiveExtractor
 
             // 書庫に MotW が付いていた場合は、書き出したファイルにも引き継ぐ。
             // MotW が消えると SmartScreen や保護ビューが働かなくなる (#12)
-            using var source = fallback.Open(entry.FullName, entry.Open);
+            using var source = fallback.Open(entry.FullName, entry.Open, entryIndex);
             using var file = AtomicFile.CreateForExtraction(
                 target, decision.Action != ExtractAction.Write, zoneIdentifier,
                 decision.Action == ExtractAction.ReplaceApproved ? overwrite.IsApproved : null);

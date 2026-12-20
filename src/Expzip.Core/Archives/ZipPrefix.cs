@@ -286,17 +286,55 @@ internal static class ZipPrefix
         }
     }
 
+    /// <summary>中央ディレクトリの場所と件数 (#394)。<see cref="OpenForCentralDirectory"/> が返す流れの先頭を 0 とする位置。</summary>
+    internal readonly record struct CentralDirectoryInfo(long Offset, long Size, long Entries, ZipDirectories State);
+
+    /// <summary>
+    /// 中央ディレクトリを直接読むために開く (#394)。1 回開いた同じ流れの上で位置と件数を返す。
+    /// 部品によって読む目録が違うとき、または終端レコードが読めないときは <see langword="null"/>。
+    /// </summary>
+    public static Stream? OpenForCentralDirectory(string path, out CentralDirectoryInfo info)
+    {
+        var stream = ArchiveFile.OpenRead(path);
+        try
+        {
+            var (shift, layout, state) = TryExamineDetailed(stream);
+            if (state != ZipDirectories.Agree)
+            {
+                stream.Dispose();
+                info = new CentralDirectoryInfo(0, 0, 0, state);
+                return null;
+            }
+
+            stream.Position = 0;
+            Stream opened = shift > 0 ? new OffsetStream(stream, shift) : stream;
+            info = new CentralDirectoryInfo(layout.Offset, layout.Size, layout.Entries, state);
+            return opened;
+        }
+        catch
+        {
+            stream.Dispose();
+            throw;
+        }
+    }
+
     /// <summary>確かめる。末尾が読めないときは、いままでと同じく「ずれ無し、確かめられない」とする。</summary>
     private static (long Shift, ZipDirectories State) TryExamine(Stream stream)
     {
+        var (shift, _, state) = TryExamineDetailed(stream);
+        return (shift, state);
+    }
+
+    private static (long Shift, Layout Layout, ZipDirectories State) TryExamineDetailed(Stream stream)
+    {
         try
         {
-            return Examine(stream);
+            return ExamineDetailed(stream);
         }
         catch (Exception ex) when (ex is EndOfStreamException or ArgumentException or NotSupportedException
                                    or OverflowException)
         {
-            return (0, ZipDirectories.Unknown);
+            return (0, default, ZipDirectories.Unknown);
         }
     }
 
@@ -320,13 +358,13 @@ internal static class ZipPrefix
     /// 32 ビットの欄が目印の値か ZIP64 の値と同じで、求めた先頭のずれをそのまま隠せるときだけ、そろうとする。
     /// </para>
     /// </remarks>
-    private static (long Shift, ZipDirectories State) Examine(Stream stream)
+    private static (long Shift, Layout Layout, ZipDirectories State) ExamineDetailed(Stream stream)
     {
         var length = stream.Length;
 
         if (length < EndLength)
         {
-            return (0, ZipDirectories.Unknown);
+            return (0, default, ZipDirectories.Unknown);
         }
 
         var window = (int)Math.Min(length, SearchLength);
@@ -337,7 +375,7 @@ internal static class ZipPrefix
         var i = FindEnd(stream, buffer, length);
         if (i < 0)
         {
-            return (0, ZipDirectories.Unknown);
+            return (0, default, ZipDirectories.Unknown);
         }
 
         var layout = ReadLayout(stream, buffer.AsSpan(i), length - window + i);
@@ -346,18 +384,18 @@ internal static class ZipPrefix
         // 部品は、コメントの長さを見ずに後ろから最初の署名を使う
         if (LastEnd(buffer) != i)
         {
-            return (shift, ZipDirectories.Split);
+            return (shift, layout, ZipDirectories.Split);
         }
 
         if (layout.State != ZipDirectories.Agree)
         {
-            return (shift, layout.State);
+            return (shift, layout, layout.State);
         }
 
         // 求めた先頭のずれを隠せないと、SharpZipLib は自分で読む位置を直し、.NET は書かれた位置を読む
         return layout.Start >= 0 && layout.Start == shift
-            ? (shift, ZipDirectories.Agree)
-            : (shift, ZipDirectories.Split);
+            ? (shift, layout, ZipDirectories.Agree)
+            : (shift, layout, ZipDirectories.Split);
     }
 
     /// <summary>後ろから最初に見つかる終わりの記録の署名の位置。部品はこれを使う。無ければ -1。</summary>
@@ -379,7 +417,7 @@ internal static class ZipPrefix
     /// <param name="Size">目録の大きさ。</param>
     /// <param name="Offset">書かれた目録の位置 (ZIP の始まりから)。</param>
     /// <param name="State">終わりの記録の欄どうしが同じ目録を指すか。</param>
-    private readonly record struct Layout(long DirectoryEnd, long Size, long Offset, ZipDirectories State)
+    private readonly record struct Layout(long DirectoryEnd, long Size, long Offset, long Entries, ZipDirectories State)
     {
         /// <summary>目録がちょうど <see cref="DirectoryEnd"/> で終わるとしたときの、先頭のずれ。</summary>
         public long Start => DirectoryEnd - Size - Offset;
@@ -404,18 +442,18 @@ internal static class ZipPrefix
                             && Same(diskEntries, zip64.DiskEntries) && Same(entries, zip64.Entries)
                             && Same(size, zip64.Size) && Same(offset, zip64.Offset)
                             && zip64.Offset + zip64.Size == zip64.Recorded;
-                return new Layout(zip64.Position, zip64.Size, zip64.Offset,
+                return new Layout(zip64.Position, zip64.Size, zip64.Offset, zip64.Entries,
                     agree ? ZipDirectories.Agree : ZipDirectories.Split);
 
             case Zip64Found.Broken:
                 // 位置の記録はあるのに、ZIP64 の記録が辿れない。SharpZipLib と .NET で読み方が分かれる
-                return new Layout(end, size, offset, ZipDirectories.Split);
+                return new Layout(end, size, offset, entries, ZipDirectories.Split);
 
             default:
                 // 目印の値があるのに ZIP64 の記録が無い。どの部品も開けない
                 var marked = diskEntries == ushort.MaxValue || entries == ushort.MaxValue
                              || size == uint.MaxValue || offset == uint.MaxValue;
-                return new Layout(end, size, offset, marked ? ZipDirectories.Unknown : ZipDirectories.Agree);
+                return new Layout(end, size, offset, entries, marked ? ZipDirectories.Unknown : ZipDirectories.Agree);
         }
     }
 

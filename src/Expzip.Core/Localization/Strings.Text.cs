@@ -2819,6 +2819,15 @@ internal static partial class Strings
             "フォルダーの印が付いたファイルです。ソフトによってはフォルダーとして扱われ、中身が取り出されません",
             "This file is marked as a folder. Some programs treat it as one and leave its contents out"),
 
+        InspectionIssue.UnicodePathInvalid => Pick(
+            "Unicode の名前の追加欄が壊れているか、通常の名前との CRC が一致しません",
+            "The Unicode name extra field is damaged or its CRC does not match the regular name"),
+
+        InspectionIssue.UnicodePathDifferent => Pick(
+            $"Unicode の名前の追加欄に別の名前が書かれています{Paren(detail)}。この欄を使うソフトでは別の名前で展開されます",
+            $"The Unicode name extra field holds a different name{Paren(detail)}. "
+            + "Programs that use this field extract it under that name."),
+
         InspectionIssue.EscapingPath => Pick(
             $"展開先の外に書き込もうとするパスです{Paren(detail)}",
             $"This path would write outside the folder you extract into{Paren(detail)}"),

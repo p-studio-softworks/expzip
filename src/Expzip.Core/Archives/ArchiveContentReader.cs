@@ -285,13 +285,14 @@ internal static class ArchiveContentReader
                 }
 
                 var name = ArchiveTreeBuilder.Trim(ArchiveFormats.EntryName(format, entry.Name));
+                var entryIndex = index;
 
                 // SharpZipLib が扱えない方式 (LZMA、PPMd、Deflate64) や鍵長 (AES-192) は
                 // 開き直して読む (#66、#67)
                 visit(new ContentItem(
                     name, Math.Max(0, entry.Size), ZipEncryption.ExpectedCrc(entry),
                     entry.IsCrypted && password is null,
-                    () => fallback.Open(entry.Name, () => ZipEntryReader.Open(zip, entry, cancellationToken)),
+                    () => fallback.Open(entry.Name, () => ZipEntryReader.Open(zip, entry, cancellationToken), entryIndex),
                     index, ZipLinks.IsLink(entry.ExternalFileAttributes), entry.IsCrypted && password is not null));
             }
         }

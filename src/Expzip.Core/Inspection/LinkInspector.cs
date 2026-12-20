@@ -186,47 +186,83 @@ internal static class LinkInspector
     /// </remarks>
     internal static string Visible(string text)
     {
-        var pieces = new List<string>();
-        for (var i = 0; i < text.Length; i++)
-        {
-            var c = text[i];
-            if (char.IsHighSurrogate(c) && i + 1 < text.Length && char.IsLowSurrogate(text[i + 1]))
-            {
-                var rune = new Rune(c, text[i + 1]);
-                i++;
-                pieces.Add(Hidden(Rune.GetUnicodeCategory(rune)) ? $"U+{rune.Value:X4}" : rune.ToString());
-                continue;
-            }
-
-            pieces.Add(char.IsSurrogate(c) || Hidden(char.GetUnicodeCategory(c)) ? $"U+{(int)c:X4}" : c.ToString());
-        }
-
-        if (pieces.Sum(static p => p.Length) <= ShownLimit)
-        {
-            return string.Concat(pieces);
-        }
-
-        // 区切りの途中 (U+XXXX やサロゲートの対) で切らないよう、1 文字ずつ数える
         const int headLimit = ShownLimit * 2 / 5;
         const int tailLimit = ShownLimit - headLimit;
-        var head = new StringBuilder();
-        var first = 0;
-        while (first < pieces.Count && head.Length + pieces[first].Length <= headLimit)
+
+        // まずは上限以内か先頭から数え、収まるならそのまま返す。長大な文字列で全文字分の配列を作らない (#394)
+        var head = new StringBuilder(Math.Min(text.Length, ShownLimit + 8));
+        var headOnly = new StringBuilder(headLimit + 8);
+        var headOnlyDone = false;
+        var i = 0;
+        while (i < text.Length)
         {
-            head.Append(pieces[first++]);
+            var token = FormatNext(text, ref i);
+            if (!headOnlyDone)
+            {
+                if (headOnly.Length + token.Length <= headLimit)
+                {
+                    headOnly.Append(token);
+                }
+                else
+                {
+                    headOnlyDone = true;
+                }
+            }
+
+            if (head.Length + token.Length > ShownLimit)
+            {
+                // 上限を超えたので、末尾側だけ後ろから拾って繋ぐ
+                var tail = new List<string>();
+                var tailLength = 0;
+                var last = text.Length - 1;
+                while (last >= 0)
+                {
+                    var back = FormatPrev(text, ref last);
+                    if (tailLength + back.Length > tailLimit)
+                    {
+                        break;
+                    }
+
+                    tail.Add(back);
+                    tailLength += back.Length;
+                }
+
+                tail.Reverse();
+                return headOnly + "…" + string.Concat(tail);
+            }
+
+            head.Append(token);
         }
 
-        var tail = new List<string>();
-        var tailLength = 0;
-        var last = pieces.Count - 1;
-        while (last >= first && tailLength + pieces[last].Length <= tailLimit)
+        return head.ToString();
+
+        static string FormatNext(string s, ref int index)
         {
-            tail.Add(pieces[last]);
-            tailLength += pieces[last--].Length;
+            var c = s[index];
+            if (char.IsHighSurrogate(c) && index + 1 < s.Length && char.IsLowSurrogate(s[index + 1]))
+            {
+                var rune = new Rune(c, s[index + 1]);
+                index += 2;
+                return Hidden(Rune.GetUnicodeCategory(rune)) ? $"U+{rune.Value:X4}" : rune.ToString();
+            }
+
+            index++;
+            return char.IsSurrogate(c) || Hidden(char.GetUnicodeCategory(c)) ? $"U+{(int)c:X4}" : c.ToString();
         }
 
-        tail.Reverse();
-        return head + "…" + string.Concat(tail);
+        static string FormatPrev(string s, ref int index)
+        {
+            var c = s[index];
+            if (char.IsLowSurrogate(c) && index > 0 && char.IsHighSurrogate(s[index - 1]))
+            {
+                var rune = new Rune(s[index - 1], c);
+                index -= 2;
+                return Hidden(Rune.GetUnicodeCategory(rune)) ? $"U+{rune.Value:X4}" : rune.ToString();
+            }
+
+            index--;
+            return char.IsSurrogate(c) || Hidden(char.GetUnicodeCategory(c)) ? $"U+{(int)c:X4}" : c.ToString();
+        }
 
         static bool Hidden(UnicodeCategory category) => category is UnicodeCategory.Control or UnicodeCategory.Format
             or UnicodeCategory.LineSeparator or UnicodeCategory.ParagraphSeparator or UnicodeCategory.Surrogate

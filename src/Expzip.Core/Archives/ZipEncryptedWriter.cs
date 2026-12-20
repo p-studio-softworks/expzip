@@ -623,7 +623,7 @@ internal static class ZipEncryptedWriter
             {
                 // 見出しの欄が食い違うなどで、SharpZipLib が確かめの値を比べる前に開くのをやめたこともある。
                 // 展開と同じく、開き直して見分ける (#452)
-                throw new RewriteReadException(entry.Name, KindOfAesOpenFailure(fallback, entry.Name), ex, entry.IsCrypted);
+                throw new RewriteReadException(entry.Name, KindOfAesOpenFailure(fallback, entry.Name, (int)entry.ZipFileIndex), ex, entry.IsCrypted);
             }
             catch (Exception ex) when (Wraps(ex))
             {
@@ -642,7 +642,7 @@ internal static class ZipEncryptedWriter
         /// どちらでも、画面の側で覚えたパスワードは忘れる。読むときのパスワードが無ければ、開き直さない
         /// (パスワードが無いと、開き直してもパスワードが合わないと見分けられないため)。
         /// </remarks>
-        private static RewriteReadFailure KindOfAesOpenFailure(ZipMethodFallback? fallback, string entryName)
+        private static RewriteReadFailure KindOfAesOpenFailure(ZipMethodFallback? fallback, string entryName, int entryIndex)
         {
             if (fallback is null)
             {
@@ -651,7 +651,7 @@ internal static class ZipEncryptedWriter
 
             try
             {
-                return fallback.Recheck(entryName, out _) ? RewriteReadFailure.Damaged : RewriteReadFailure.Password;
+                return fallback.Recheck(entryName, out _, entryIndex) ? RewriteReadFailure.Damaged : RewriteReadFailure.Password;
             }
             catch (Exception ex) when (ex is not (OperationCanceledException or OutOfMemoryException))
             {

@@ -46,6 +46,11 @@ internal enum InspectionIssue
     /// </summary>
     FolderAttribute,
 
+    /// <summary>
+    /// ZIP の Unicode の名前の追加欄 (0x7075) の形式が壊れているか、通常の名前との CRC が一致しない (#394)。
+    /// </summary>
+    UnicodePathInvalid,
+
     // -------------------------------------------------------------- 安全性 (#55)
 
     /// <summary>展開すると展開先の外へ出るパス。</summary>
@@ -106,6 +111,12 @@ internal enum InspectionIssue
     /// 書庫の並びでリンクより後ろにある、リンクと同じ名前の項目 (#391)。書き込むときにリンクをたどるツールでは、リンクの指す先に書かれる。
     /// </summary>
     ReplacesLink,
+
+    /// <summary>
+    /// ZIP の Unicode の名前の追加欄 (0x7075) に、通常の名前と別の名前が書かれている (#394)。
+    /// Expzip は通常の名前で展開するが、この欄を使うソフトでは別の名前で展開される。
+    /// </summary>
+    UnicodePathDifferent,
 
     // -------------------------------------------------------------- マルウェア (#56)
 
@@ -202,6 +213,7 @@ internal static class InspectionIssues
             or InspectionIssue.LinkOutside or InspectionIssue.LinkUnverified
             or InspectionIssue.WriteThroughLink or InspectionIssue.BeforeLink
             or InspectionIssue.ReplacesLink
+            or InspectionIssue.UnicodePathDifferent
             => InspectionCheck.Safety,
 
         _ => InspectionCheck.Structure,

@@ -280,7 +280,7 @@ internal static class ZipEncryption
                 // SharpCompress で見分け、パスワード不一致と分からなければ次の暗号化項目で確かめ直す
                 if (entry.AESKeySize > 0)
                 {
-                    switch (fallback.RecheckDetailed(entry.Name, out var failure))
+                    switch (fallback.RecheckDetailed(entry.Name, out var failure, (int)entry.ZipFileIndex))
                     {
                         case RecheckOutcome.ArchiveUnreadable:
                             return (new PasswordCheckResult(PasswordCheck.Unreadable, Strings.Reason(failure!)), sawOpened, sawUnavailable);
@@ -356,7 +356,7 @@ internal static class ZipEncryption
 
             try
             {
-                using var stream = fallback.Open(entry.Name, () => zip.GetInputStream(entry));
+                using var stream = fallback.Open(entry.Name, () => zip.GetInputStream(entry), (int)entry.ZipFileIndex);
                 if (entry.AESKeySize > 0)
                 {
                     sawOpened = true;
@@ -521,7 +521,7 @@ internal static class ZipEncryption
 
                 // 親のフォルダーを作る前に開く。パスワードが違う項目など、開く時点で失敗が分かる項目のために、
                 // 中身の無いフォルダーを残さない (#438。書庫にフォルダーの項目があれば、そちらで作る)
-                using var source = fallback.Open(entry.Name, () => ZipEntryReader.Open(zip, entry, cancellationToken));
+                using var source = fallback.Open(entry.Name, () => ZipEntryReader.Open(zip, entry, cancellationToken), position[entry]);
 
                 var directory = Path.GetDirectoryName(target);
                 if (!string.IsNullOrEmpty(directory))
@@ -658,7 +658,7 @@ internal static class ZipEncryption
             }
 
             if (ArchiveLinks.ReadTarget(
-                    () => fallback.Open(entry.Name, () => ZipEntryReader.Open(zip, entry, cancellationToken)), entry.Size, ExpectedCrc(entry),
+                    () => fallback.Open(entry.Name, () => ZipEntryReader.Open(zip, entry, cancellationToken), position[entry]), entry.Size, ExpectedCrc(entry),
                     cancellationToken, out var reason) is { } linkTarget)
             {
                 requests.Add(new LinkRequest(entry.Name, RarLinkKind.UnixSymbolicLink, linkTarget, null, position[entry]));
@@ -694,7 +694,7 @@ internal static class ZipEncryption
         var entry = zip.Cast<ZipEntry>().LastOrDefault(e => e.Name == name);
         return entry is null || !ZipLinks.IsLink(entry)
             ? null
-            : ArchiveLinks.ReadTarget(() => fallback.Open(entry.Name, () => ZipEntryReader.Open(zip, entry, cancellationToken)), entry.Size,
+            : ArchiveLinks.ReadTarget(() => fallback.Open(entry.Name, () => ZipEntryReader.Open(zip, entry, cancellationToken), (int)entry.ZipFileIndex), entry.Size,
                 ExpectedCrc(entry), cancellationToken, out _);
     }
 

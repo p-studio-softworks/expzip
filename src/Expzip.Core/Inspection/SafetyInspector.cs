@@ -78,6 +78,98 @@ internal static class SafetyInspector
         context.Advance(1, string.Empty);
     }
 
+    /// <summary>
+    /// ZIP の Unicode パス追加欄 (0x7075) など、通常の名前以外のパスに対して同じ安全検査を行う (#394)。
+    /// </summary>
+    /// <param name="context">検査の受け口。</param>
+    /// <param name="target">報告の対象列に出す書庫内のパス。</param>
+    /// <param name="rawPath">検査する追加欄側の生パス。</param>
+    /// <param name="checkExecutable">実行されうる拡張子も検査するか。</param>
+    /// <param name="skipExecutableExtension">通常の名前で既に報告済みの拡張子 (重複抑止用)。</param>
+    /// <param name="reported">同一エントリ内での重複報告を防ぐ集合。</param>
+    internal static void InspectExternalName(
+        InspectionContext context,
+        string target,
+        string rawPath,
+        bool checkExecutable,
+        string? skipExecutableExtension,
+        HashSet<(InspectionIssue Issue, string? Detail)> reported)
+    {
+        void AddOnce(InspectionIssue issue, string? detail)
+        {
+            if (reported.Add((issue, detail)))
+            {
+                context.Findings.Add(issue, target, detail);
+            }
+        }
+
+        var visiblePath = LinkInspector.Visible(rawPath);
+        if (ArchivePath.IsEscaping(rawPath))
+        {
+            AddOnce(InspectionIssue.EscapingPath, visiblePath);
+        }
+        else if (ArchivePath.IsSuspicious(rawPath) || ArchivePath.Normalize(rawPath).StartsWith('/'))
+        {
+            AddOnce(InspectionIssue.SuspiciousPath, visiblePath);
+        }
+
+        // \ も区切りとして揃えてからセグメント単位で調べる (dir\CON.txt 等を素通りさせない)
+        var normalized = ArchivePath.Normalize(rawPath);
+        foreach (var segment in normalized.Split('/'))
+        {
+            if (segment.Length == 0 || segment == "." || segment == "..")
+            {
+                continue;
+            }
+
+            var visibleSegment = LinkInspector.Visible(segment);
+            var stem = segment.Split('.')[0];
+            if (ReservedNames.Contains(stem))
+            {
+                AddOnce(InspectionIssue.ReservedName, visibleSegment);
+            }
+
+            if (segment[^1] is ' ' or '.')
+            {
+                AddOnce(InspectionIssue.TrailingSpaceOrDot, visibleSegment);
+            }
+
+            if (segment.Any(char.IsControl))
+            {
+                AddOnce(InspectionIssue.ControlCharacter, visibleSegment);
+            }
+
+            if (segment.IndexOfAny(InvalidCharacters) >= 0)
+            {
+                AddOnce(InspectionIssue.InvalidCharacter, visibleSegment);
+            }
+
+            if (BidiControl.Contains(segment))
+            {
+                AddOnce(InspectionIssue.BidiOverride, visibleSegment);
+            }
+        }
+
+        if (checkExecutable && !ZipEntryKind.IsFolder(rawPath))
+        {
+            var leaf = normalized.TrimEnd('/');
+            var slash = leaf.LastIndexOf('/');
+            if (slash >= 0)
+            {
+                leaf = leaf[(slash + 1)..];
+            }
+
+            if (leaf.Length > 0 && RiskyFileTypes.IsExecutable(leaf))
+            {
+                var ext = Path.GetExtension(leaf);
+                if (!string.Equals(ext, skipExecutableExtension, StringComparison.OrdinalIgnoreCase))
+                {
+                    AddOnce(InspectionIssue.ExecutableExtension, LinkInspector.Visible(ext));
+                }
+            }
+        }
+    }
+
     /// <summary>展開先の外を指していないかを調べる。</summary>
     private static void CheckPath(InspectionContext context, ArchiveEntry file)
     {

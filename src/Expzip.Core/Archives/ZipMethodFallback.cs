@@ -33,6 +33,7 @@ internal sealed class ZipMethodFallback(string archivePath, NameReading names, s
 {
     private IArchive? _archive;
     private Dictionary<string, IArchiveEntry>? _entries;
+    private List<IArchiveEntry>? _byIndex;
     private bool _unavailable;
     private Exception? _unreadable;
 
@@ -55,7 +56,7 @@ internal sealed class ZipMethodFallback(string archivePath, NameReading names, s
     /// <exception cref="WrongPasswordException">
     /// 項目ごとに別のパスワードが付いた書庫で、この項目に渡したパスワードが合わない場合 (#438)。
     /// </exception>
-    public Stream Open(string entryName, Func<Stream> primary)
+    public Stream Open(string entryName, Func<Stream> primary, int entryIndex = -1)
     {
         try
         {
@@ -72,7 +73,7 @@ internal sealed class ZipMethodFallback(string archivePath, NameReading names, s
             // SharpZipLib が読める AES の項目は、開き直して読ませない。SharpCompress は Deflate の終わりの後ろにデータが
             // 付いた項目で認証の値を確かめずに読み終えることがある (#452)。パスワードが違うかを見分けるためだけに開き直す。
             // 開き直しで開けたら、見出しの欄が食い違っているなど SharpZipLib が断った理由があるので、壊れているとする
-            Recheck(entryName, out var wrongPassword);
+            Recheck(entryName, out var wrongPassword, entryIndex);
             if (wrongPassword is not null)
             {
                 throw new WrongPasswordException(wrongPassword);
@@ -85,7 +86,7 @@ internal sealed class ZipMethodFallback(string archivePath, NameReading names, s
                                    // AES の項目で認証の値を確かめる手立てが見つからなかった (#452)。開き直して確かめずに読むことはしない
                                    and not DamagedDataException)
         {
-            var source = TryOpen(entryName, out var failure);
+            var source = TryOpen(entryName, out var failure, entryIndex);
             if (source is not null)
             {
                 return source;
@@ -123,9 +124,9 @@ internal sealed class ZipMethodFallback(string archivePath, NameReading names, s
     /// <param name="entryName">書庫内でのエントリ名。</param>
     /// <param name="wrongPassword">パスワードが合わないと分かったときの、開き直しの失敗。ほかは <see langword="null"/>。</param>
     /// <returns>開き直しで開けたか (パスワードの確かめの値は合っている)。</returns>
-    public bool Recheck(string entryName, out Exception? wrongPassword)
+    public bool Recheck(string entryName, out Exception? wrongPassword, int entryIndex = -1)
     {
-        var outcome = RecheckDetailed(entryName, out var failure);
+        var outcome = RecheckDetailed(entryName, out var failure, entryIndex);
         wrongPassword = outcome == RecheckOutcome.WrongPassword ? failure : null;
         return outcome == RecheckOutcome.Opened;
     }
@@ -137,7 +138,7 @@ internal sealed class ZipMethodFallback(string archivePath, NameReading names, s
     /// <remarks>
     /// 開き直した流れは読まずにすぐ閉じ、中身は使わない。
     /// </remarks>
-    public RecheckOutcome RecheckDetailed(string entryName, out Exception? failure)
+    public RecheckOutcome RecheckDetailed(string entryName, out Exception? failure, int entryIndex = -1)
     {
         failure = null;
 
@@ -152,7 +153,7 @@ internal sealed class ZipMethodFallback(string archivePath, NameReading names, s
             return RecheckOutcome.Unavailable;
         }
 
-        if (!_entries!.TryGetValue(entryName, out var entry))
+        if (!TryResolve(entryName, entryIndex, out var entry))
         {
             return RecheckOutcome.Unavailable;
         }
@@ -185,7 +186,7 @@ internal sealed class ZipMethodFallback(string archivePath, NameReading names, s
     /// 開き直しを試みて、SharpCompress で読めなかった (パスワードが合わない、中身が壊れているなど) ときの例外 (#438)。
     /// 方式に対応していないなど、開き直す相手にならなかったときは <see langword="null"/>。
     /// </param>
-    public Stream? TryOpen(string entryName, out Exception? failure)
+    public Stream? TryOpen(string entryName, out Exception? failure, int entryIndex = -1)
     {
         failure = null;
 
@@ -194,7 +195,7 @@ internal sealed class ZipMethodFallback(string archivePath, NameReading names, s
             return null;
         }
 
-        if (!_entries!.TryGetValue(entryName, out var entry))
+        if (!TryResolve(entryName, entryIndex, out var entry))
         {
             return null;
         }
@@ -320,11 +321,14 @@ internal sealed class ZipMethodFallback(string archivePath, NameReading names, s
                 ZipPrefix.Open(archivePath), SharpArchiveAccess.Options(names, password));
 
             // 同じ名前のエントリが複数ある細工された書庫では、先に出てきたものを使う。
-            // 標準の実装が一覧に出すのも先頭のエントリのため、見えているものと揃う
+            // 標準の実装が一覧に出すのも先頭のエントリのため、見えているものと揃う。
+            // また 0x7075 追加欄で SharpCompress が別名に読み替えても取り違えないよう、CDH 順の配列も持つ (#394)
             _entries = new Dictionary<string, IArchiveEntry>(StringComparer.Ordinal);
+            _byIndex = [];
 
             foreach (var entry in _archive.Entries)
             {
+                _byIndex.Add(entry);
                 if (!entry.IsDirectory && entry.Key is { } key)
                 {
                     _entries.TryAdd(key, entry);
@@ -350,8 +354,25 @@ internal sealed class ZipMethodFallback(string archivePath, NameReading names, s
             _unavailable = true;
             _archive?.Dispose();
             _archive = null;
+            _byIndex = null;
             return false;
         }
+    }
+
+    /// <summary>CDH 上の番号が渡されていれば番号で直接引き、無ければ名前で引く (#394)。</summary>
+    private bool TryResolve(string entryName, int entryIndex, out IArchiveEntry entry)
+    {
+        if (entryIndex >= 0 && _byIndex is not null && entryIndex < _byIndex.Count)
+        {
+            var candidate = _byIndex[entryIndex];
+            if (!candidate.IsDirectory)
+            {
+                entry = candidate;
+                return true;
+            }
+        }
+
+        return _entries!.TryGetValue(entryName, out entry!);
     }
 
     public void Dispose()
@@ -359,6 +380,7 @@ internal sealed class ZipMethodFallback(string archivePath, NameReading names, s
         _archive?.Dispose();
         _archive = null;
         _entries = null;
+        _byIndex = null;
     }
 }
 

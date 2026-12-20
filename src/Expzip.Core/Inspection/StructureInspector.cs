@@ -37,6 +37,7 @@ internal static class StructureInspector
             }
 
             CheckHeaders(context);
+            ZipUnicodePathInspector.Inspect(context);
         }
     }
 
@@ -234,7 +235,7 @@ internal static class StructureInspector
                 continue;
             }
 
-            using var opened = fallback.TryOpen(entry.Name, out var failure);
+            using var opened = fallback.TryOpen(entry.Name, out var failure, (int)entry.ZipFileIndex);
 
             // 開き直しても読めなかったもの (パスワードが合わない、壊れているなど) は、方式の問題ではない。
             // 中身の検査のほうで、読めなかった項目として理由と一緒に出る (#438)

@@ -24,6 +24,10 @@ internal sealed class FindingCollector
 
     private readonly List<(bool InEntry, long Order, InspectionFinding Finding)> _findings = [];
 
+    private readonly Dictionary<InspectionIssue, int> _sequentialCounts = [];
+
+    private readonly Dictionary<InspectionIssue, int> _sequentialOverflow = [];
+
     private long _sequence;
 
     /// <summary>見つかった事柄を1件加える。</summary>
@@ -34,6 +38,15 @@ internal sealed class FindingCollector
     {
         lock (_lock)
         {
+            // 順に加えられる事柄 (InEntry == false) は、上限を超えた分を配列に溜めず件数だけ数える (#394)
+            var count = _sequentialCounts.GetValueOrDefault(issue);
+            if (count >= PerIssueLimit)
+            {
+                _sequentialOverflow[issue] = _sequentialOverflow.GetValueOrDefault(issue) + 1;
+                return;
+            }
+
+            _sequentialCounts[issue] = count + 1;
             _findings.Add((false, _sequence++, new InspectionFinding(issue, target, detail)));
         }
     }
@@ -62,10 +75,11 @@ internal sealed class FindingCollector
                 var ordered = group.OrderBy(static f => f.InEntry).ThenBy(static f => f.Order).ToList();
                 shown.AddRange(ordered.Take(PerIssueLimit));
 
-                if (ordered.Count > PerIssueLimit)
+                var extra = Math.Max(0, ordered.Count - PerIssueLimit) + _sequentialOverflow.GetValueOrDefault(group.Key);
+                if (extra > 0)
                 {
                     shown.Add((true, long.MaxValue, new InspectionFinding(
-                        group.Key, string.Empty, Extra: ordered.Count - PerIssueLimit)));
+                        group.Key, string.Empty, Extra: extra)));
                 }
             }
 

@@ -186,10 +186,21 @@ internal static class ArchiveLinkResolver
         using var fallback = new ZipMethodFallback(contents.FilePath, contents.Names);
 
         // 同じ名前が 2 つあれば、後ろのもの
-        var entry = zip.Entries.LastOrDefault(e => ArchiveFormats.EntryName(contents.Format, e.FullName) == sourceName);
+        var entryIndex = -1;
+        ZipArchiveEntry? entry = null;
+        for (var i = zip.Entries.Count - 1; i >= 0; i--)
+        {
+            if (ArchiveFormats.EntryName(contents.Format, zip.Entries[i].FullName) == sourceName)
+            {
+                entryIndex = i;
+                entry = zip.Entries[i];
+                break;
+            }
+        }
+
         return entry is null || !ZipLinks.IsLink(entry.ExternalAttributes)
             ? null
-            : ArchiveLinks.ReadTarget(() => fallback.Open(entry.FullName, entry.Open), entry.Length, entry.Crc32,
+            : ArchiveLinks.ReadTarget(() => fallback.Open(entry.FullName, entry.Open, entryIndex), entry.Length, entry.Crc32,
                 cancellationToken, out _);
     }
 
