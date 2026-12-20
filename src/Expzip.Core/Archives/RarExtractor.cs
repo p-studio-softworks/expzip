@@ -85,6 +85,12 @@ internal static class RarExtractor
         bool Wanted(int i) => !entries[i].IsDirectory && entries[i].Key is { } key
                               && EntrySelection.WantsFile(selection, key);
 
+        // 書庫全体のリンク (フォルダー印付きリンクと通常リンクの両方) を集め、配下の項目を拒否する (#402)
+        var linkAncestors = LinkAncestors.FromNames(
+            Enumerable.Range(0, entries.Count)
+                .Where(i => session.ItemAt(i).Link != RarLinkKind.None && entries[i].Key is not null)
+                .Select(i => entries[i].Key!));
+
         var files = new List<int>();
         var links = new List<int>();
         for (var i = 0; i < entries.Count; i++)
@@ -94,14 +100,23 @@ internal static class RarExtractor
                 continue;
             }
 
+            var key = entries[i].Key!;
+            // 展開先の外を指す名前とリンク配下の項目は、ソリッド書庫の後ろ側除外や上書き関係より前に拒否へ揃える (#440、#402)
+            if (ArchiveExtractor.TargetFor(state.Root, key, state.BasePath) is null)
+            {
+                state.Reject(key, RejectReason.UnsafePath);
+                continue;
+            }
+
+            if (linkAncestors.IsUnderLink(key))
+            {
+                state.Reject(key, RejectReason.UnderLink);
+                continue;
+            }
+
             if (session.ItemAt(i).Link == RarLinkKind.None)
             {
                 files.Add(i);
-            }
-            else if (ArchiveExtractor.TargetFor(state.Root, entries[i].Key!, state.BasePath) is null)
-            {
-                // 展開先の外を指す名前のリンクは、ソリッド書庫の後ろ側除外や指す先読み取りより前に拒否へ揃える (#440)
-                state.Reject(entries[i].Key!);
             }
             else
             {
@@ -210,9 +225,16 @@ internal static class RarExtractor
             {
                 if (!ArchiveExtractor.IsDestinationItself(state.Root, key, state.BasePath))
                 {
-                    state.Reject(key);
+                    state.Reject(key, RejectReason.UnsafePath);
                 }
 
+                continue;
+            }
+
+            // リンクの下にあるフォルダー項目も IsShadowed より先に拒否する (#402)
+            if (linkAncestors.IsUnderLink(key))
+            {
+                state.Reject(key, RejectReason.UnderLink);
                 continue;
             }
 

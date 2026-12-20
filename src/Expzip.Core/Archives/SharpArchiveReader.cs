@@ -84,7 +84,11 @@ internal static class SharpArchiveReader
             if (entry.IsDirectory)
             {
                 builder.AddFolder(key, ReadTime(entry.LastModifiedTime));
-                sequence.Add(done - 1, key, folder: true);
+                // フォルダーの印が付いたリンク (7-Zip の -snl / Unix シンボリックリンク属性) も Sequence へ記録する (#402)
+                ListedLink? folderLink = ArchiveLinks.SevenZipKind(entry) != SevenZipLink.None
+                    ? new ListedLink(RarLinkKind.UnixSymbolicLink, null, null, Unsupported: true)
+                    : null;
+                sequence.Add(done - 1, key, folder: true, folderLink);
                 continue;
             }
 
@@ -186,7 +190,16 @@ internal static class SharpArchiveReader
             if (entry.IsDirectory)
             {
                 builder.AddFolder(key, ReadTime(entry.LastModifiedTime));
-                sequence.Add(done, key, folder: true);
+                // フォルダーの印が付いた tar リンクも TarKind で確認して Sequence へ記録する (#402)
+                var folderKind = ArchiveLinks.TarKind(entry);
+                ListedLink? folderLink = folderKind == RarLinkKind.None
+                    ? null
+                    : new ListedLink(
+                        folderKind,
+                        entry.LinkTarget is { Length: <= ArchiveLinks.MaxTarget } folderTarget ? folderTarget : null,
+                        folderKind == RarLinkKind.HardLink ? false : null,
+                        Unsupported: folderKind == RarLinkKind.LegacyUnixSymbolicLink);
+                sequence.Add(done, key, folder: true, folderLink);
             }
             else
             {

@@ -95,7 +95,16 @@ internal static class ZipArchiveReader
             if (ZipEntryKind.IsFolder(name))
             {
                 builder.AddFolder(name, ReadLastWriteTime(entry));
-                sequence.Add(done - 1, name, folder: true);
+                // フォルダーの印が付いたリンクも、検査とリンク配下拒否のために Sequence へ記録する (#402)
+                ListedLink? folderLink = ZipLinks.IsLink(entry.ExternalAttributes)
+                    ? new ListedLink(RarLinkKind.UnixSymbolicLink, null, null, Unsupported: true)
+                    : null;
+                if (folderLink is not null)
+                {
+                    links++;
+                }
+
+                sequence.Add(done - 1, name, folder: true, folderLink);
                 continue;
             }
 

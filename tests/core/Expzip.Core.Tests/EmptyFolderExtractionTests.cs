@@ -235,9 +235,9 @@ public sealed class EmptyFolderExtractionTests : IDisposable
     }
 
     [Fact]
-    public void 外を指すリンクの下のフォルダーの項目は展開先の中のふつうのフォルダーになる()
+    public void 外を指すリンクの下のフォルダーの項目は展開せず拒否した項目に入れる()
     {
-        // link が外を指すリンクで、link/sub がフォルダーの項目。フォルダーはリンクより先に作るので、リンクを通らない
+        // link が外を指すリンクで、link/sub がフォルダーの項目。リンクの下の項目はフォルダーでも展開せず拒否する (#402)
         var tar = new TarSample()
             .Symlink("link", "../../outside")
             .Folder("link/sub")
@@ -245,9 +245,10 @@ public sealed class EmptyFolderExtractionTests : IDisposable
 
         var result = Extract(tar, ArchiveFormat.Tar);
 
-        Assert.True(IsPlainFolder("link"));
-        Assert.True(IsPlainFolder("link/sub"));
+        Assert.False(Path.Exists(_place.In("link")));
         Assert.False(Directory.Exists(_place.PathOf("outside")));
+        Assert.Contains(result.RejectedItems(),
+            static r => r.Name.TrimEnd('/') == "link/sub" && r.Reason == RejectReason.UnderLink);
         Assert.True(result.Failed.Any(f => f.Name == "link") || result.NotReplaced.Any(f => f.Name == "link"), "リンクは置かない");
     }
 

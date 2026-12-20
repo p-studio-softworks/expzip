@@ -625,15 +625,17 @@ public sealed class SameNameCollisionTests : IDisposable
     [Fact]
     public void 取り出せなかったリンクの行にもふつうのフォルダーを渡さない()
     {
-        // a/x.txt を取り出すとふつうのフォルダー a ができる。指す先が書庫の外のリンク a は取り出さず (失敗)、上書きできなかった項目にもならないので、
-        // ドラッグは止まらない。それでもリンクの行にフォルダー a を渡さない (#427 の設計の確認)
+        // リンクの下の項目は展開しない (#402) ため、a/x.txt でフォルダー a は作られない。
+        // 同じ名前のフォルダー a が既にあるときでも、取り出せなかったリンクの行にフォルダー a を渡さない (#427 の設計の確認)
+        Directory.CreateDirectory(_place.In("a"));
         var archive = new TarSample().File("a/x.txt", "X").Symlink("a", "../outside").Save(_place.PathOf("hole.tar"));
         var root = Root(archive);
 
         var result = Take(archive, ArchiveFormat.Tar, EntrySelection.From(root.Files, root.Folders), null,
             new LinkOptions { Roots = ["a", "a"], JunctionsNotAllowed = true });
 
-        Assert.Empty(result.NotReplaced);
+        Assert.Contains(result.RejectedItems(),
+            static r => r.Name == "a/x.txt" && r.Reason == RejectReason.UnderLink);
         Assert.Contains(result.Failed, static f => f.Name == "a");
         Assert.True(Directory.Exists(_place.In("a")));
         Assert.False(EntrySelection.DragPathReady(_place.In("a"), isFolder: false));

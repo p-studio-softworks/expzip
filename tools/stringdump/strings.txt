@@ -316,6 +316,18 @@ CannotOpenOutsidePath (sourceName: ..\..\Windows\System32\evil.dll)
       | 
       | Its path points outside the archive.
 
+CannotOpenUnderLink (sourceName: ..\..\Windows\System32\evil.dll)
+  ja  このファイルは開けません。
+      | 
+      | ⟦..\..\Windows\System32\evil.dll⟧
+      | 
+      | 書庫の中のリンクの下にある項目です。
+  en  This file cannot be opened.
+      | 
+      | ⟦..\..\Windows\System32\evil.dll⟧
+      | 
+      | This item is placed under a link in the archive.
+
 CannotReplaceOpenArchive (name: 報告書.pdf)
   ja  ⟦報告書.pdf⟧ は開いているため、置き換えられません。別の名前を入力してください。
   en  ⟦報告書.pdf⟧ is open, so it cannot be replaced. Enter a different name.
@@ -2366,6 +2378,18 @@ RejectedFilesDetail
 RejectedFilesLine (count: 3)
   ja  安全でないパスのため展開しなかったファイル: 3 個
   en  Files not extracted because of an unsafe path: 3
+
+RejectedUnderLinkDetail
+  ja  書庫の中のリンクの下に置かれた項目が含まれていました。
+  en  The archive contained items placed under a link.
+
+RejectedUnderLinkLine (count: 3)
+  ja  リンクの下にあるため展開しなかった項目: 3 個
+  en  Items not extracted because they are under a link: 3
+
+RejectedUnderLinkReason
+  ja  書庫の中のリンクの下にある項目のため、展開しませんでした。
+  en  This item is under a link in the archive, so it was not extracted.
 
 ReloadFailed (name: 報告書.pdf, reason: C:\Users\user\Desktop\資料.zip へのアクセスが拒否されました。)
   ja  ⟦報告書.pdf⟧ を読み込み直せませんでした (⟦C:\Users\user\Desktop\資料.zip へのアクセスが拒否されました。⟧)。表示は変更前のままです

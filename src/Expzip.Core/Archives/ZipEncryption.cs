@@ -418,6 +418,7 @@ internal static class ZipEncryption
         var skipped = new List<string>();
         var marks = new MarkWatch();
         var rejected = new List<string>();
+        var rejectedReasons = new List<RejectReason>();
         var failed = new List<(string, string)>();
         var notReplaced = new List<(string, string)>();
         var cancelled = false;
@@ -457,6 +458,8 @@ internal static class ZipEncryption
         var laterLink = ArchiveExtractor.LaterLinks(kinds);
         var superseded = ArchiveExtractor.Superseded(kinds);
         var position = all.Select((e, i) => (e, i)).ToDictionary(static p => p.e, static p => p.i);
+        // 書庫全体のリンク (フォルダー印付きリンクと通常リンクの両方) を集め、配下の項目を拒否する (#402)
+        var linkAncestors = LinkAncestors.FromNames(all.Where(ZipLinks.IsLink).Select(static e => e.Name));
         var linkEntries = new List<ZipEntry>();
 
         var totalBytes = targets.Where(static e => !ZipLinks.IsLink(e)).Sum(static e => Math.Max(0, e.Size));
@@ -475,6 +478,14 @@ internal static class ZipEncryption
             if (target is null)
             {
                 rejected.Add(entry.Name);
+                rejectedReasons.Add(RejectReason.UnsafePath);
+                continue;
+            }
+
+            if (linkAncestors.IsUnderLink(entry.Name))
+            {
+                rejected.Add(entry.Name);
+                rejectedReasons.Add(RejectReason.UnderLink);
                 continue;
             }
 
@@ -569,6 +580,7 @@ internal static class ZipEncryption
 
         var result = new ExtractResult(extracted, skipped.Count, rejected, failed, cancelled, marks.Lost, skipped)
         {
+            RejectedReasons = rejectedReasons,
             NotReplaced = notReplaced,
             PasswordMismatch = mismatch,
         };
@@ -592,9 +604,16 @@ internal static class ZipEncryption
             {
                 if (!ArchiveExtractor.IsDestinationItself(destinationRoot, entry.Name, basePath))
                 {
-                    state.Reject(entry.Name);
+                    state.Reject(entry.Name, RejectReason.UnsafePath);
                 }
 
+                continue;
+            }
+
+            // リンクの下にあるフォルダー項目も IsShadowed より先に拒否する (#402)
+            if (linkAncestors.IsUnderLink(entry.Name))
+            {
+                state.Reject(entry.Name, RejectReason.UnderLink);
                 continue;
             }
 

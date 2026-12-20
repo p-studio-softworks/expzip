@@ -375,11 +375,13 @@ public sealed class RarTests
             .File("evil/payload.txt", "EVIL")
             .Save(place.PathOf("through.rar"));
 
-        ArchiveExtractor.Extract(archive, ArchiveFormat.Rar, NameReading.Default, null, place.Output,
+        var result = ArchiveExtractor.Extract(archive, ArchiveFormat.Rar, NameReading.Default, null, place.Output,
             ExtractOverwrite.Only([]), null, CancellationToken.None);
 
         Assert.False(Directory.Exists(place.PathOf("outside")));
-        Assert.False(new DirectoryInfo(Path.Combine(place.Output, "evil")).Attributes.HasFlag(FileAttributes.ReparsePoint));
+        Assert.False(Path.Exists(Path.Combine(place.Output, "evil")));
+        Assert.Contains(result.RejectedItems(),
+            static r => r.Name.Replace('\\', '/') == "evil/payload.txt" && r.Reason == RejectReason.UnderLink);
     }
 
     [Fact]

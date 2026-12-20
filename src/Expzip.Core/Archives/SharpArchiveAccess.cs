@@ -30,9 +30,10 @@ internal static class SharpArchiveAccess
     public static ReaderOptions Options(NameReading names, string? password = null)
         => Options(names.Encoding, password);
 
-    private static ReaderOptions Options(System.Text.Encoding decoder, string? password) => new()
+    private static ReaderOptions Options(System.Text.Encoding decoder, string? password, bool leaveStreamOpen = false) => new()
     {
         Password = password,
+        LeaveStreamOpen = leaveStreamOpen,
         ArchiveEncoding = new ArchiveEncoding
         {
             CustomDecoder = (bytes, index, count, _) => decoder.GetString(bytes, index, count),
@@ -111,10 +112,37 @@ internal static class SharpArchiveAccess
     /// <param name="stream">書庫の流れ。</param>
     /// <param name="names">名前の読み方 (#335)。</param>
     /// <param name="recorder">名前のバイト列を覚えるもの (開くとき)。<paramref name="names"/> で読んで覚える。</param>
-    public static IReader OpenTarReader(Stream stream, NameReading names, NameBytesRecorder? recorder = null)
-        => ReaderFactory.OpenReader(
-            IsXz(stream) ? OpenXz(stream) : IsBZip2(stream) ? OpenBZip2(stream) : stream,
-            Options((System.Text.Encoding?)recorder ?? names.Encoding, null));
+    /// <param name="leaveStreamOpen">リーダーを閉じるときに基の <paramref name="stream"/> を閉じずに残すか (#402)。</param>
+    public static IReader OpenTarReader(
+        Stream stream, NameReading names, NameBytesRecorder? recorder = null, bool leaveStreamOpen = false)
+    {
+        var input = leaveStreamOpen ? new LeaveOpenStream(stream) : stream;
+        var decoded = IsXz(input) ? OpenXz(input) : IsBZip2(input) ? OpenBZip2(input) : input;
+        return ReaderFactory.OpenReader(
+            decoded,
+            Options((System.Text.Encoding?)recorder ?? names.Encoding, null, leaveStreamOpen));
+    }
+
+    /// <summary>基の流れを閉じずに委譲する流れ (#402)。tar の 2 パス読み取りで XZ/BZip2 層を閉じた後に巻き戻すために使う。</summary>
+    private sealed class LeaveOpenStream(Stream inner) : Stream
+    {
+        public override bool CanRead => inner.CanRead;
+        public override bool CanSeek => inner.CanSeek;
+        public override bool CanWrite => false;
+        public override long Length => inner.Length;
+        public override long Position
+        {
+            get => inner.Position;
+            set => inner.Position = value;
+        }
+
+        public override void Flush() => inner.Flush();
+        public override int Read(byte[] buffer, int offset, int count) => inner.Read(buffer, offset, count);
+        public override int Read(Span<byte> buffer) => inner.Read(buffer);
+        public override long Seek(long offset, SeekOrigin origin) => inner.Seek(offset, origin);
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    }
 
     /// <summary>
     /// bzip2 を読む流れを開く。<see cref="ReaderFactory"/> に任せると、形式を見分けるのに 1 つ目の塊を伸長したあとで

@@ -100,6 +100,12 @@ internal static class SharpArchiveExtractor
         var laterLink = ArchiveExtractor.LaterLinks(linkFlags);
         var superseded = ArchiveExtractor.Superseded(linkFlags);
 
+        // 書庫全体のリンク (フォルダー印付きリンクと通常リンクの両方) を集め、配下の項目を拒否する (#402)
+        var linkAncestors = LinkAncestors.FromNames(
+            Enumerable.Range(0, entries.Count)
+                .Where(i => kinds[i] != SevenZipLink.None && entries[i].Key is not null)
+                .Select(i => entries[i].Key!));
+
         // リンクの指す先が、今回展開したファイルかを確かめられるように、書いたファイルを覚える (#367)
         if (linkFlags.Any(static k => k.Item2))
         {
@@ -115,10 +121,17 @@ internal static class SharpArchiveExtractor
                 continue;
             }
 
-            if (kinds[i] != SevenZipLink.None && ArchiveExtractor.TargetFor(state.Root, key, state.BasePath) is null)
+            // 展開先の外を指す名前は、ファイル・リンク・種類・上書き関係によらず最優先で拒否する (#440、#402)
+            if (ArchiveExtractor.TargetFor(state.Root, key, state.BasePath) is null)
             {
-                // 展開先の外を指す名前のリンクは、種類や上書き関係によらず拒否した項目に揃える (#440)
-                state.Reject(key);
+                state.Reject(key, RejectReason.UnsafePath);
+                continue;
+            }
+
+            // 書庫の中のリンクの下にある項目も、展開せず拒否する (#402)
+            if (linkAncestors.IsUnderLink(key))
+            {
+                state.Reject(key, RejectReason.UnderLink);
                 continue;
             }
 
@@ -260,9 +273,16 @@ internal static class SharpArchiveExtractor
             {
                 if (!ArchiveExtractor.IsDestinationItself(state.Root, key, state.BasePath))
                 {
-                    state.Reject(key);
+                    state.Reject(key, RejectReason.UnsafePath);
                 }
 
+                continue;
+            }
+
+            // リンクの下にあるフォルダー項目も IsShadowed より先に拒否する (#402)
+            if (linkAncestors.IsUnderLink(key))
+            {
+                state.Reject(key, RejectReason.UnderLink);
                 continue;
             }
 
@@ -304,8 +324,49 @@ internal static class SharpArchiveExtractor
         string archivePath, NameReading names, EntrySelection? selection, ExtractState state, string? zone,
         CancellationToken cancellationToken)
     {
-        using var stream = ArchiveFile.OpenRead(archivePath);
-        using var reader = SharpArchiveAccess.OpenTarReader(stream, names);
+        using var file = ArchiveFile.OpenRead(archivePath);
+        using var stream = new CancellableReadStream(file, cancellationToken);
+
+        // 1 パス目: 書庫全体のリンク名 (通常リンク・フォルダー印リンクの両方) を先に集める (#402)。
+        // 子項目より後ろにリンクが置かれている tar でもすり抜けないようにするため。
+        // 途中で壊れている tar でも、そこまでに読めたリンクを保って 2 パス目へ進み、壊れる前までの項目を残す (SPEC 4.3)
+        var linkAncestors = new LinkAncestors();
+        try
+        {
+            using var scan = SharpArchiveAccess.OpenTarReader(stream, names, leaveStreamOpen: true);
+            while (scan.MoveToNextEntry())
+            {
+                if (state.Cancelled || cancellationToken.IsCancellationRequested)
+                {
+                    state.Cancel();
+                    return;
+                }
+
+                var entry = scan.Entry;
+                if (entry.Key is { } key && ArchiveLinks.TarKind(entry) != RarLinkKind.None)
+                {
+                    linkAncestors.Add(key);
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            state.Cancel();
+            return;
+        }
+        catch (Exception ex) when (IsTarScanFailure(ex))
+        {
+            // 2 パス目でも同じ壊れに当たって state.Fail で報告される
+        }
+
+        if (state.Cancelled || cancellationToken.IsCancellationRequested)
+        {
+            state.Cancel();
+            return;
+        }
+
+        file.Position = 0;
+        using var reader = SharpArchiveAccess.OpenTarReader(stream, names, leaveStreamOpen: true);
 
         // ハードリンクの指す先が、今回展開したファイルかを確かめられるように、書いたファイルを覚える (#367)。
         // tar は順に読むので、リンクの項目が出てくるまでリンクがあるか分からない。リンクより前に書いたファイルも覚えておく
@@ -314,13 +375,19 @@ internal static class SharpArchiveExtractor
         var all = new List<LinkScopeEntry>();
         var requests = new List<LinkRequest>();
         var folders = new List<(string Key, bool IsLink)>();
+        var writtenNames = new List<string>();
 
         var readable = true;
         try
         {
-            TarLoop(reader, selection, state, all, requests, folders, cancellationToken);
+            TarLoop(reader, selection, state, linkAncestors, all, requests, folders, writtenNames, cancellationToken);
         }
-        catch (Exception ex) when (IsReadFailure(ex))
+        catch (OperationCanceledException)
+        {
+            state.Cancel();
+            return;
+        }
+        catch (Exception ex) when (IsTarScanFailure(ex))
         {
             state.Fail(Path.GetFileName(archivePath), Explain(ex));
             readable = false;
@@ -347,9 +414,16 @@ internal static class SharpArchiveExtractor
             {
                 if (!ArchiveExtractor.IsDestinationItself(state.Root, key, state.BasePath))
                 {
-                    state.Reject(key);
+                    state.Reject(key, RejectReason.UnsafePath);
                 }
 
+                continue;
+            }
+
+            // リンクの下にあるフォルダー項目も IsShadowed より先に拒否する (#402)
+            if (linkAncestors.IsUnderLink(key))
+            {
+                state.Reject(key, RejectReason.UnderLink);
                 continue;
             }
 
@@ -382,8 +456,9 @@ internal static class SharpArchiveExtractor
     }
 
     private static void TarLoop(
-        IReader reader, EntrySelection? selection, ExtractState state,
-        List<LinkScopeEntry> all, List<LinkRequest> requests, List<(string Key, bool IsLink)> folders, CancellationToken cancellationToken)
+        IReader reader, EntrySelection? selection, ExtractState state, LinkAncestors linkAncestors,
+        List<LinkScopeEntry> all, List<LinkRequest> requests, List<(string Key, bool IsLink)> folders,
+        List<string> writtenNames, CancellationToken cancellationToken)
     {
         if (state.Cancelled || cancellationToken.IsCancellationRequested)
         {
@@ -409,6 +484,19 @@ internal static class SharpArchiveExtractor
             }
 
             var kind = ArchiveLinks.TarKind(entry);
+
+            // 分割ファイル等が 1 パス目と 2 パス目の間で書き換えられ新たなリンクが現れた場合に備える (#402)
+            if (kind != RarLinkKind.None && linkAncestors.Add(key))
+            {
+                var newlyUnder = LinkAncestors.FromNames([key]);
+                foreach (var written in writtenNames)
+                {
+                    if (newlyUnder.IsUnderLink(written))
+                    {
+                        state.Fail(written, Strings.RejectedUnderLinkReason);
+                    }
+                }
+            }
 
             // フォルダーの項目とファイルの項目は、選んだものを分けて引く。末尾に / の無いフォルダーの項目は、同じ名前のファイルと同じ文字列になる (#401)
             if (entry.IsDirectory)
@@ -436,15 +524,24 @@ internal static class SharpArchiveExtractor
                 continue;
             }
 
+            // 展開先の外を指す名前は最優先で拒否する (#440)
+            if (ArchiveExtractor.TargetFor(state.Root, key, state.BasePath) is null)
+            {
+                state.Reject(key, RejectReason.UnsafePath);
+                continue;
+            }
+
+            // 書庫の中のリンクの下にある項目は展開せず拒否する (#402)
+            if (linkAncestors.IsUnderLink(key))
+            {
+                state.Reject(key, RejectReason.UnderLink);
+                continue;
+            }
+
             // リンクは、ファイルを全部書き出したあとに展開する (#367)。種類は SharpCompress の中の値で決める
             if (kind != RarLinkKind.None)
             {
-                if (ArchiveExtractor.TargetFor(state.Root, key, state.BasePath) is null)
-                {
-                    // 展開先の外を指す名前のリンクは、種類や指す先の状態によらず拒否した項目に揃える (#440)
-                    state.Reject(key);
-                }
-                else if (kind == RarLinkKind.LegacyUnixSymbolicLink)
+                if (kind == RarLinkKind.LegacyUnixSymbolicLink)
                 {
                     // 種類を読めなかった。シンボリックリンクかハードリンクか分からないので展開しない
                     state.FailLink(key, Strings.LinkKindNotExtracted);
@@ -463,9 +560,13 @@ internal static class SharpArchiveExtractor
 
             // tar は総量を先に知る手立てが無い。取り出した分を足しながら出す
             state.TotalBytes += entry.Size;
+            writtenNames.Add(key);
             state.Write(key, entry.Size, entry.LastModifiedTime, reader.OpenEntryStream, cancellationToken, sizeIsExact: true);
         }
     }
+
+    private static bool IsTarScanFailure(Exception ex)
+        => IsReadFailure(ex) || (CancellableCopy.IsLibraryFailure(ex) && ex is not SharpCompress.Common.CryptographicException);
 
     /// <summary>書庫そのものを読み進められなくなる類の失敗か。</summary>
     /// <remarks>

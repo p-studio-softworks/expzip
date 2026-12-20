@@ -31,6 +31,16 @@ internal sealed record ExtractResult(
     bool MarkLost = false,
     IReadOnlyList<string>? SkippedNames = null)
 {
+    /// <summary>
+    /// <see cref="Rejected"/> の各項目を拒否した理由 (#402)。同じ数・同じ順。
+    /// 足りない分は <see cref="RejectReason.UnsafePath"/>。
+    /// </summary>
+    public IReadOnlyList<RejectReason> RejectedReasons { get; init; } = [];
+
+    /// <summary>拒否した項目の名前と理由 (#402)。<see cref="Rejected"/> と同じ順。</summary>
+    public IReadOnlyList<(string Name, RejectReason Reason)> RejectedItems()
+        => Rejected.Select((n, i) => (n, i < RejectedReasons.Count ? RejectedReasons[i] : RejectReason.UnsafePath)).ToList();
+
     /// <summary>既にあるものを置き換えずに飛ばした項目の名前。</summary>
     public IReadOnlyList<string> SkippedNames { get; init; } = SkippedNames ?? [];
 
@@ -112,6 +122,7 @@ internal sealed record ExtractResult(
             [.. Failed, .. links.Failed], Cancelled || links.Cancelled, MarkLost || links.MarkLost,
             [.. SkippedNames, .. links.SkippedNames])
         {
+            RejectedReasons = [.. RejectedItems().Select(static r => r.Reason), .. links.RejectedItems().Select(static r => r.Reason)],
             CreatedFolders = CreatedFolders + links.CreatedFolders,
             PasswordMismatch = PasswordMismatch || links.PasswordMismatch,
             SkippedKinds = [.. SkippedItems().Select(static n => n.Kind), .. links.SkippedItems().Select(static n => n.Kind)],
@@ -129,6 +140,16 @@ public enum ItemKind
     File,
     Folder,
     Link,
+}
+
+/// <summary>展開を拒否した理由 (#402)。</summary>
+public enum RejectReason
+{
+    /// <summary>展開先の外に書き込もうとするパス。</summary>
+    UnsafePath,
+
+    /// <summary>書庫の中のリンクの下にある項目。</summary>
+    UnderLink,
 }
 
 /// <summary>展開先に同じ名前のものがある項目 (#353、#372)。上書きの確認に挙げる。</summary>
@@ -284,7 +305,11 @@ internal static class ArchiveExtractor
         var tally = new ExtractTally(
             targets.Where(static t => !ZipLinks.IsLink(t.Entry.ExternalAttributes)).Sum(static t => t.Entry.Length), progress);
 
-        // 書き出し先を先に決める。書庫の外へ出るものはここで弾く (#440: 安全でない名前のリンクは linkEntries へ入れない)
+        // 書庫全体のリンク (フォルダー印付きリンクと通常リンクの両方) を集め、配下の項目を拒否する (#402)
+        var linkAncestors = LinkAncestors.FromNames(
+            all.Where(static t => ZipLinks.IsLink(t.Entry.ExternalAttributes)).Select(static t => t.Name));
+
+        // 書き出し先を先に決める。書庫の外へ出るものとリンク配下の項目はここで弾く (#440、#402)
         var work = new List<(int Index, string Name, long Length, string Target)>();
         var linkEntries = new List<(int Index, ZipArchiveEntry Entry, string Name)>();
 
@@ -293,7 +318,13 @@ internal static class ArchiveExtractor
             var target = TargetFor(destinationRoot, name, basePath);
             if (target is null)
             {
-                tally.Reject(work.Count, name);
+                tally.Reject(index, name, RejectReason.UnsafePath);
+                continue;
+            }
+
+            if (linkAncestors.IsUnderLink(name))
+            {
+                tally.Reject(index, name, RejectReason.UnderLink);
                 continue;
             }
 
@@ -375,9 +406,16 @@ internal static class ArchiveExtractor
                 {
                     if (!IsDestinationItself(destinationRoot, name, basePath))
                     {
-                        state.Reject(name);
+                        state.Reject(name, RejectReason.UnsafePath);
                     }
 
+                    continue;
+                }
+
+                // リンクの下にあるフォルダー項目も IsShadowed より先に拒否する (#402)
+                if (linkAncestors.IsUnderLink(name))
+                {
+                    state.Reject(name, RejectReason.UnderLink);
                     continue;
                 }
 
@@ -1094,7 +1132,7 @@ internal static class ArchiveExtractor
     private sealed class ExtractTally(long totalBytes, IProgress<ExtractProgress>? progress)
     {
         private readonly Lock _lock = new();
-        private readonly List<(int Order, string Name)> _rejected = [];
+        private readonly List<(int Order, string Name, RejectReason Reason)> _rejected = [];
         private readonly List<(int Order, string Name, string Reason)> _failed = [];
         private readonly List<(int Order, string Name)> _skippedNames = [];
         private readonly List<(int Order, string Name, string Reason)> _notReplaced = [];
@@ -1122,11 +1160,11 @@ internal static class ArchiveExtractor
 
         public void Cancel() => _cancelled = true;
 
-        public void Reject(int order, string name)
+        public void Reject(int order, string name, RejectReason reason = RejectReason.UnsafePath)
         {
             lock (_lock)
             {
-                _rejected.Add((order, name));
+                _rejected.Add((order, name, reason));
             }
         }
 
@@ -1165,15 +1203,17 @@ internal static class ArchiveExtractor
             lock (_lock)
             {
                 // 並列で展開すると、終わる順はまちまちになる。書庫の順に並べ直して報告する
+                var orderedRejected = _rejected.OrderBy(static r => r.Order).ToList();
                 return new ExtractResult(
                     _extracted,
                     _skippedNames.Count,
-                    _rejected.OrderBy(static r => r.Order).Select(static r => r.Name).ToList(),
+                    orderedRejected.Select(static r => r.Name).ToList(),
                     _failed.OrderBy(static f => f.Order).Select(static f => (f.Name, f.Reason)).ToList(),
                     _cancelled,
                     Marks.Lost,
                     _skippedNames.OrderBy(static s => s.Order).Select(static s => s.Name).ToList())
                 {
+                    RejectedReasons = orderedRejected.Select(static r => r.Reason).ToList(),
                     NotReplaced = _notReplaced.OrderBy(static f => f.Order).Select(static f => (f.Name, f.Reason)).ToList(),
                 };
             }

@@ -108,10 +108,12 @@ public sealed class LinkExtractionTests : IDisposable
             .File("evil/payload.txt", "EVIL")
             .Save(_place.PathOf("through.zip"));
 
-        Extract(zip, ArchiveFormat.Zip);
+        var result = Extract(zip, ArchiveFormat.Zip);
 
         Assert.False(Directory.Exists(_place.PathOf("outside")));
-        Assert.False(new DirectoryInfo(_place.In("evil")).Attributes.HasFlag(FileAttributes.ReparsePoint));
+        Assert.False(Path.Exists(_place.In("evil")));
+        Assert.Contains(result.RejectedItems(),
+            static r => r.Name == "evil/payload.txt" && r.Reason == RejectReason.UnderLink);
     }
 
     [Theory]

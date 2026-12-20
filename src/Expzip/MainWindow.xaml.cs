@@ -4094,15 +4094,7 @@ public partial class MainWindow : Window
         failures ??= result.Failed;
         var message = new System.Text.StringBuilder();
 
-        if (result.Rejected.Count > 0)
-        {
-            message.AppendLine(Strings.RejectedFilesLine(result.Rejected.Count));
-            message.AppendLine(Strings.RejectedFilesDetail);
-            foreach (var name in result.Rejected.Take(5))
-            {
-                message.AppendLine($"  {name}");
-            }
-        }
+        AppendRejected(message, result, blankLineBefore: false);
 
         if (failures.Count > 0)
         {
@@ -4114,6 +4106,59 @@ public partial class MainWindow : Window
         }
 
         return message.ToString().TrimEnd();
+    }
+
+    /// <summary>展開しなかった項目 (展開先の外 / リンクの下) を理由ごとに並べる (#402)。</summary>
+    private static void AppendRejected(System.Text.StringBuilder message, ExtractResult result, bool blankLineBefore)
+    {
+        var items = result.RejectedItems();
+        if (items.Count == 0)
+        {
+            return;
+        }
+
+        var outside = items.Where(static r => r.Reason == RejectReason.UnsafePath).Select(static r => r.Name).ToList();
+        var underLink = items.Where(static r => r.Reason == RejectReason.UnderLink).Select(static r => r.Name).ToList();
+
+        if (outside.Count > 0)
+        {
+            if (blankLineBefore)
+            {
+                message.AppendLine();
+            }
+
+            message.AppendLine(Strings.RejectedFilesLine(outside.Count));
+            message.AppendLine(Strings.RejectedFilesDetail);
+            foreach (var name in outside.Take(5))
+            {
+                message.AppendLine($"  {name}");
+            }
+
+            if (outside.Count > 5)
+            {
+                message.AppendLine("  " + Strings.More(outside.Count - 5).Trim());
+            }
+        }
+
+        if (underLink.Count > 0)
+        {
+            if (blankLineBefore || outside.Count > 0)
+            {
+                message.AppendLine();
+            }
+
+            message.AppendLine(Strings.RejectedUnderLinkLine(underLink.Count));
+            message.AppendLine(Strings.RejectedUnderLinkDetail);
+            foreach (var name in underLink.Take(5))
+            {
+                message.AppendLine($"  {name}");
+            }
+
+            if (underLink.Count > 5)
+            {
+                message.AppendLine("  " + Strings.More(underLink.Count - 5).Trim());
+            }
+        }
     }
 
     /// <summary>
@@ -7000,9 +7045,47 @@ public partial class MainWindow : Window
     /// 外のアプリに渡さず、ネスト書庫と同じく自分のタブで開くかどうか (#206)。
     /// <c>.exe</c> の中身を、実行せずに見るための道。
     /// </param>
+    /// <summary>開こうとしている項目が展開先の外やリンクの下にないか確かめ、安全な相対パスを返す (#402)。</summary>
+    private bool TryGetOpenRelativePath(ArchiveEntry entry, LinkAncestors linkAncestors, out string relative)
+    {
+        // 取り出し先は書庫内のパスから決める。展開と同じ判定を使い、
+        // 置き場の外を指すエントリは開かない (Zip Slip 対策)。
+        if (ArchivePath.ToSafeRelativePath(entry.SourceName) is not { } safe)
+        {
+            MessageBox.Show(
+                this,
+                Strings.CannotOpenOutsidePath(entry.SourceName),
+                AppName, MessageBoxButton.OK, MessageBoxImage.Warning);
+            relative = string.Empty;
+            return false;
+        }
+
+        if (linkAncestors.IsUnderLink(safe))
+        {
+            MessageBox.Show(
+                this,
+                Strings.CannotOpenUnderLink(entry.SourceName),
+                AppName, MessageBoxButton.OK, MessageBoxImage.Warning);
+            relative = string.Empty;
+            return false;
+        }
+
+        relative = safe;
+        return true;
+    }
+
     private async Task OpenWithDefaultAppAsync(ArchiveEntry entry, bool inNewTab = false)
     {
         if (Contents is null || IsBusy)
+        {
+            return;
+        }
+
+        var linkAncestors = LinkAncestors.FromSequence(Contents.Sequence);
+
+        // 展開先の外を指す項目やリンクの下にある項目は、リンクをたどる前にも断る (#402)。
+        // 順序は展開と同じく、まず展開先の外 (Zip Slip)、次にリンクの下の順にする
+        if (!TryGetOpenRelativePath(entry, linkAncestors, out var relative))
         {
             return;
         }
@@ -7017,18 +7100,12 @@ public partial class MainWindow : Window
             }
 
             entry = resolved;
-        }
 
-        // 取り出し先は書庫内のパスから決める。展開と同じ判定を使い、
-        // 置き場の外を指すエントリは開かない (Zip Slip 対策)。
-        var relative = ArchivePath.ToSafeRelativePath(entry.SourceName);
-        if (relative is null)
-        {
-            MessageBox.Show(
-                this,
-                Strings.CannotOpenOutsidePath(entry.SourceName),
-                AppName, MessageBoxButton.OK, MessageBoxImage.Warning);
-            return;
+            // リンクの指す先が展開先の外や別リンクの下にある場合も開かない (#402)
+            if (!TryGetOpenRelativePath(entry, linkAncestors, out relative))
+            {
+                return;
+            }
         }
 
         // 中身が書庫なら、外のアプリには渡さず自分で開く (#30)。
@@ -7277,9 +7354,14 @@ public partial class MainWindow : Window
 
             if (result.Extracted != 1)
             {
+                var rejected = result.RejectedItems();
                 var reason = result.Failed.Count > 0
                     ? result.Failed[0].Reason
-                    : Strings.ExtractOneFailedReason;
+                    : rejected.Any(static r => r.Reason == RejectReason.UnderLink)
+                        ? Strings.RejectedUnderLinkReason
+                        : rejected.Count > 0
+                            ? Strings.RejectedFilesDetail
+                            : Strings.ExtractOneFailedReason;
 
                 ShowIdleStatus();
                 MessageBox.Show(
@@ -7473,9 +7555,10 @@ public partial class MainWindow : Window
             Mouse.OverrideCursor = Cursors.Wait;
             // 中身の木はここで取っておく。Contents はタブの選択から引くため、裏の糸からは読めない (#107)
             var root = Contents.Root;
+            var sequence = Contents.Sequence;
             conflicts = await Task.Run(() =>
             {
-                var (files, folders) = EntrySelection.NamesIn(root, selection);
+                var (files, folders) = EntrySelection.NamesIn(root, selection, sequence);
                 return ArchiveExtractor.FindConflicts(files, destination, basePath, folders);
             });
         }
@@ -8277,15 +8360,9 @@ public partial class MainWindow : Window
 
         if (result.Rejected.Count > 0)
         {
-            // 展開先の外へ書き出そうとするエントリ。書庫が細工されている可能性がある
+            // 展開先の外へ書き出そうとする項目や、リンクの下にある項目。書庫が細工されている可能性がある (#402)
             icon = MessageBoxImage.Warning;
-            message.AppendLine();
-            message.AppendLine(Strings.RejectedFilesLine(result.Rejected.Count));
-            message.AppendLine(Strings.RejectedFilesDetail);
-            foreach (var name in result.Rejected.Take(5))
-            {
-                message.AppendLine($"  {name}");
-            }
+            AppendRejected(message, result, blankLineBefore: true);
         }
 
         // 同じ名前のフォルダーがある、アクセス権で書き込みが禁じられている、使用中など (#372)

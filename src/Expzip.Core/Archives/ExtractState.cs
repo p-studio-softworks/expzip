@@ -18,6 +18,7 @@ internal sealed class ExtractState(
     IProgress<ExtractProgress>? progress)
 {
     private readonly List<string> _rejected = [];
+    private readonly List<RejectReason> _rejectedReasons = [];
     private readonly List<(string Name, string Reason)> _failed = [];
     private long _doneBytes;
     private readonly List<string> _skippedNames = [];
@@ -62,7 +63,7 @@ internal sealed class ExtractState(
         var target = ArchiveExtractor.TargetFor(destinationRoot, key, basePath);
         if (target is null)
         {
-            _rejected.Add(key);
+            Reject(key, RejectReason.UnsafePath);
             return;
         }
 
@@ -196,7 +197,7 @@ internal sealed class ExtractState(
         {
             if (!ArchiveExtractor.IsDestinationItself(destinationRoot, key, basePath))
             {
-                _rejected.Add(key);
+                Reject(key, RejectReason.UnsafePath);
             }
 
             return;
@@ -244,8 +245,12 @@ internal sealed class ExtractState(
     /// <summary>書庫ごと読めなかったことを記録する。</summary>
     public void Fail(string name, string reason) => _failed.Add((name, reason));
 
-    /// <summary>安全でない名前として展開を拒否したことを記録する (#440)。</summary>
-    public void Reject(string name) => _rejected.Add(name);
+    /// <summary>安全でないパスやリンクの下にある項目として展開を拒否したことを記録する (#440、#402)。</summary>
+    public void Reject(string name, RejectReason reason = RejectReason.UnsafePath)
+    {
+        _rejected.Add(name);
+        _rejectedReasons.Add(reason);
+    }
 
     /// <summary>リンクを上書きできなかったことを記録する (#372、#427)。</summary>
     public void NotReplaceLink(string name, string reason) => NotReplaceAs(name, reason, ItemKind.Link);
@@ -309,6 +314,7 @@ internal sealed class ExtractState(
     public ExtractResult ToResult()
         => new(_extracted, _skippedNames.Count, _rejected, _failed, Cancelled, _marks.Lost, _skippedNames)
         {
+            RejectedReasons = _rejectedReasons,
             CreatedFolders = _createdFolders,
             SkippedKinds = _skippedKinds,
             NotReplaced = _notReplaced,

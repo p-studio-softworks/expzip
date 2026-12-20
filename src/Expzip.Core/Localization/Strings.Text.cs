@@ -2139,6 +2139,15 @@ internal static partial class Strings
         + $"{sourceName}{Environment.NewLine}{Environment.NewLine}"
         + "Its path points outside the archive.");
 
+    /// <summary>書庫の中のリンクの下にある項目を開こうとしたとき (#402)。</summary>
+    public static string CannotOpenUnderLink(string sourceName) => Pick(
+        $"このファイルは開けません。{Environment.NewLine}{Environment.NewLine}"
+        + $"{sourceName}{Environment.NewLine}{Environment.NewLine}"
+        + "書庫の中のリンクの下にある項目です。",
+        $"This file cannot be opened.{Environment.NewLine}{Environment.NewLine}"
+        + $"{sourceName}{Environment.NewLine}{Environment.NewLine}"
+        + "This item is placed under a link in the archive.");
+
     public static string ConfirmExecutable(string fileName) => Pick(
         $"{fileName}{Environment.NewLine}{Environment.NewLine}"
         + "このファイルを開くとプログラムとして実行されます。入手元が不明な書庫の場合は、開かないでください。"
@@ -2585,6 +2594,21 @@ internal static partial class Strings
     public static string RejectedFilesDetail => Pick(
         "展開先の外に書き込もうとする項目が含まれていました。",
         "The archive contained entries that would write outside the destination.");
+
+    /// <summary>書庫の中のリンクの下にある項目を展開しなかったとき (#402)。</summary>
+    public static string RejectedUnderLinkLine(int count) => Pick(
+        $"リンクの下にあるため展開しなかった項目: {count:N0} 個",
+        $"Items not extracted because they are under a link: {count:N0}");
+
+    /// <summary>リンクの下にある項目を展開しなかったことの補足 (#402)。</summary>
+    public static string RejectedUnderLinkDetail => Pick(
+        "書庫の中のリンクの下に置かれた項目が含まれていました。",
+        "The archive contained items placed under a link.");
+
+    /// <summary>リンクの下にある項目を 1 個開けなかったときの理由 (#402)。</summary>
+    public static string RejectedUnderLinkReason => Pick(
+        "書庫の中のリンクの下にある項目のため、展開しませんでした。",
+        "This item is under a link in the archive, so it was not extracted.");
 
     public static string NotWrittenFilesLine(int count) => Pick(
         $"書き込めなかったファイル: {count:N0} 個",

@@ -88,15 +88,17 @@ public sealed class EntrySelection
     /// 書庫に同じ名前のファイルやリンクがあるフォルダーは作らないので、確認にも挙げない。選んだ範囲ではなく書庫の全体で決める (展開と同じ、#397)。
     /// </remarks>
     /// <returns>ファイルとフォルダーの名前。それぞれ一覧の順。</returns>
-    internal static (List<string> Files, List<string> Folders) NamesIn(ArchiveFolder root, EntrySelection? selection)
+    internal static (List<string> Files, List<string> Folders) NamesIn(
+        ArchiveFolder root, EntrySelection? selection, IReadOnlyList<SequenceItem>? sequence = null)
     {
         var files = new List<string>();
         var folders = new List<string>();
         var everyFile = new List<(string, bool)>();
+        var linkAncestors = LinkAncestors.FromSequence(sequence);
 
         void Walk(ArchiveFolder folder)
         {
-            if (folder.SourceName is { } own && WantsFolder(selection, own))
+            if (folder.SourceName is { } own && WantsFolder(selection, own) && !linkAncestors.IsUnderLink(own))
             {
                 folders.Add(own);
             }
@@ -104,7 +106,7 @@ public sealed class EntrySelection
             foreach (var file in folder.Files)
             {
                 everyFile.Add((file.SourceName, false));
-                if (WantsFile(selection, file.SourceName))
+                if (WantsFile(selection, file.SourceName) && !linkAncestors.IsUnderLink(file.SourceName))
                 {
                     files.Add(file.SourceName);
                 }
