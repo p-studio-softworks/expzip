@@ -95,8 +95,8 @@ AiAnswerTooLarge
   en  The response from the service was too large, so it was not read. Check the URL.
 
 AiBadEndpoint
-  ja  URLが正しくありません。https:// で始まるURLを入力してください。http:// は、この PC の中で動かすツール (localhost) のときだけ使用できます。「?」「#」やユーザー名を含むURLは使用できません。
-  en  That is not a usable URL. It should start with https://. http:// can be used only for a tool running on this PC (localhost). A URL that contains "?", "#" or a user name cannot be used.
+  ja  URLが正しくありません。https:// または http:// で始まるURLを入力してください。「?」「#」やユーザー名を含むURLは使用できません。
+  en  That is not a usable URL. It should start with https:// or http://. A URL that contains "?", "#" or a user name cannot be used.
 
 AiCancel
   ja  キャンセル
@@ -212,6 +212,14 @@ AiTimedOut (seconds: 12)
 AiTooltip
   ja  AI機能の設定
   en  AI feature settings
+
+AiUnencryptedConfirm
+  ja  このURLの通信は暗号化されません。APIキーと書庫の中の名前が、途中で読まれるおそれがあります。
+      | 
+      | 保存しますか?
+  en  Connections to this URL are not encrypted. The API key and the names in the archive could be read on the way.
+      | 
+      | Save it anyway?
 
 AllFilesFilter
   ja  すべてのファイル (*.*)|*.*
@@ -2668,9 +2676,12 @@ RuleDeleteNone
   ja  削除するルールを選択してください。行をクリックすると選択できます(Ctrl または Shift を押すと複数選択できます)。
   en  Select the rules to remove first. Click a row to select it (hold Ctrl or Shift to select several).
 
-RuleDestination (host: 見本, model: gemini-2.5-flash)
+RuleDestination (host: 見本, model: gemini-2.5-flash, unencrypted: False)
   ja  接続先: ⟦見本⟧ / モデル名: ⟦gemini-2.5-flash⟧
   en  Provider: ⟦見本⟧ / Model: ⟦gemini-2.5-flash⟧
+RuleDestination (host: 見本, model: gemini-2.5-flash, unencrypted: True)
+  ja  接続先: ⟦見本⟧ (暗号化されていません) / モデル名: ⟦gemini-2.5-flash⟧
+  en  Provider: ⟦見本⟧ (not encrypted) / Model: ⟦gemini-2.5-flash⟧
 
 RuleDialogTitle
   ja  書庫のルールを推定

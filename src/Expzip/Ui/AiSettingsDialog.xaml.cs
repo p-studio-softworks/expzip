@@ -198,6 +198,16 @@ public partial class AiSettingsDialog : Window
             return;
         }
 
+        // この PC の外への http は、暗号化されないことを 1 回だけ確かめる (#507)。接続テストでは確かめない
+        if (AiClient.IsUnencrypted(Options.Endpoint)
+            && MessageBox.Show(
+                this, Strings.AiUnencryptedConfirm, "Expzip",
+                MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes)
+        {
+            EndpointBox.Focus();
+            return;
+        }
+
         DialogResult = true;
         Close();
     }

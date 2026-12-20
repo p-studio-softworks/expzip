@@ -23,8 +23,25 @@ public sealed class AiClientTests
     [InlineData("http://127.0.0.1:8971/v1", "http://127.0.0.1:8971/v1/chat/completions")]
     [InlineData("http://127.1.2.3/v1", "http://127.1.2.3/v1/chat/completions")]
     [InlineData("http://[::1]:8080/v1", "http://[::1]:8080/v1/chat/completions")]
+    // この PC の外への http も使える。保存するときに確かめ、送る前の画面に示す
+    [InlineData("http://192.168.1.10:11434/v1", "http://192.168.1.10:11434/v1/chat/completions")]
+    [InlineData("http://api.example.com/v1/", "http://api.example.com/v1/chat/completions")]
     public void 使える場所は送り先に整える(string endpoint, string expected)
         => Assert.Equal(expected, AiClient.ToRequestUri(endpoint));
+
+    [Theory]
+    [InlineData("http://192.168.1.10:11434/v1", true)]
+    [InlineData("http://api.example.com/v1", true)]
+    [InlineData("http://localhost.evil.example/v1", true)]
+    [InlineData("http://127.0.0.1.nip.io/v1", true)]
+    [InlineData("http://localhost:11434/v1", false)]
+    [InlineData("http://127.0.0.1:8971/v1", false)]
+    [InlineData("http://[::1]:8080/v1", false)]
+    [InlineData("https://api.openai.com/v1", false)]
+    [InlineData("ftp://api.example.com/v1", false)]
+    [InlineData("http://user@api.example.com/v1", false)]
+    public void 外へのhttpを見分ける(string endpoint, bool expected)
+        => Assert.Equal(expected, AiClient.IsUnencrypted(endpoint));
 
     [Theory]
     [InlineData(null)]
@@ -32,11 +49,6 @@ public sealed class AiClientTests
     [InlineData("api.openai.com/v1")]
     [InlineData("ftp://api.example.com/v1")]
     [InlineData("file:///C:/ai")]
-    // 平文の http は、この PC の外へは送らない
-    [InlineData("http://api.openai.com/v1/")]
-    [InlineData("http://192.168.1.10:11434/v1")]
-    [InlineData("http://localhost.evil.example/v1")]
-    [InlineData("http://127.0.0.1.nip.io/v1")]
     // 宛先を読み違えさせる書き方
     [InlineData("https://api.openai.com@evil.example/v1")]
     [InlineData("https://user:pass@api.openai.com/v1")]
@@ -75,7 +87,7 @@ public sealed class AiClientTests
     public async Task 使えない場所には送らない()
     {
         var answer = await AiClient.AskAsync(
-            new AiOptions("http://example.com/v1", "model", "secret"), "instruction", "question", 16);
+            new AiOptions("https://api.example.com@evil.example/v1", "model", "secret"), "instruction", "question", 16);
 
         Assert.False(answer.Ok);
         Assert.Equal(Strings.AiBadEndpoint, answer.Message);

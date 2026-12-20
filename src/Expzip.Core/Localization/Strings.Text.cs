@@ -1092,14 +1092,21 @@ internal static partial class Strings
         ? Pick("接続をテストしています…", "Testing...")
         : Pick($"接続をテストしています… ({seconds} 秒)", $"Testing... ({seconds}s)");
 
-    /// <summary>使えない URL (#507)。http は、この PC の中で動かすツールのときだけ使える。</summary>
+    /// <summary>使えない URL (#507)。</summary>
     public static string AiBadEndpoint => Pick(
-        "URLが正しくありません。https:// で始まるURLを入力してください。"
-        + "http:// は、この PC の中で動かすツール (localhost) のときだけ使用できます。"
+        "URLが正しくありません。https:// または http:// で始まるURLを入力してください。"
         + "「?」「#」やユーザー名を含むURLは使用できません。",
-        "That is not a usable URL. It should start with https://. "
-        + "http:// can be used only for a tool running on this PC (localhost). "
+        "That is not a usable URL. It should start with https:// or http://. "
         + "A URL that contains \"?\", \"#\" or a user name cannot be used.");
+
+    /// <summary>
+    /// この PC の外への http を保存する前に確かめる (#507)。ブラウザの「保護されていない通信」と同じく、警告して選んでもらう。
+    /// </summary>
+    public static string AiUnencryptedConfirm => Pick(
+        "このURLの通信は暗号化されません。APIキーと書庫の中の名前が、途中で読まれるおそれがあります。"
+        + $"{Environment.NewLine}{Environment.NewLine}保存しますか?",
+        "Connections to this URL are not encrypted. The API key and the names in the archive could be read on the way."
+        + $"{Environment.NewLine}{Environment.NewLine}Save it anyway?");
 
     /// <summary>答えが大きすぎて、読むのをやめたとき (#507)。</summary>
     public static string AiAnswerTooLarge => Pick(
@@ -1204,10 +1211,12 @@ internal static partial class Strings
 
     /// <summary>
     /// 送る先 (#507)。送る前に、どこへ送るのかを見せる。名前は「AI連携の設定」の項目にそろえる。
+    /// この PC の外への http なら、暗号化されていないことを添える。設定ファイルを直接書いた人や、
+    /// 前のバージョンで http を設定した人にも、押す前に分かるように。
     /// </summary>
-    public static string RuleDestination(string host, string model) => Pick(
-        $"接続先: {host} / モデル名: {model}",
-        $"Provider: {host} / Model: {model}");
+    public static string RuleDestination(string host, string model, bool unencrypted) => Pick(
+        $"接続先: {host}{(unencrypted ? " (暗号化されていません)" : string.Empty)} / モデル名: {model}",
+        $"Provider: {host}{(unencrypted ? " (not encrypted)" : string.Empty)} / Model: {model}");
 
     public static string RuleSend => Pick("推定する", "Work out the rules");
 

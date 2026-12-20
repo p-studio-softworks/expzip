@@ -74,8 +74,9 @@ internal static class AiClient
     /// 同じところへ届くようにする。
     /// </para>
     /// <para>
-    /// <b>https に限る。http は、この PC の中 (ループバック) で動かすツールだけに許す</b> (#507)。
-    /// APIキーと書庫の中の名前を送るので、平文の http では途中で読まれる。
+    /// <b>https と http だけを使う</b> (#507)。http は暗号化されず、APIキーと書庫の中の名前が途中で読まれるおそれがあるが、
+    /// LAN の中で動かすツールもあるので断らない。この PC の外への http (<see cref="IsUnencrypted"/>) は、
+    /// 保存するときに確かめ、送る前の画面にも示す (ブラウザの「保護されていない通信」と同じ考え)。
     /// ユーザー名とパスワード、クエリ、フラグメントの付いた URL は断る。<c>https://api.example.com@evil.example/</c>
     /// のように、宛先を読み違えさせる書き方ができるため。
     /// 設定を保存するとき、接続をテストするとき、送るときのどれもここを通す。
@@ -95,6 +96,13 @@ internal static class AiClient
             ? uri.IsDefaultPort ? uri.IdnHost : $"{uri.IdnHost}:{uri.Port}"
             : null;
 
+    /// <summary>
+    /// 暗号化されずに、この PC の外へ送る場所か (#507)。http で、ループバック (<c>localhost</c>、<c>127.0.0.1</c> など) でないもの。
+    /// 使えない場所なら <see langword="false"/>。
+    /// </summary>
+    public static bool IsUnencrypted(string? endpoint)
+        => Parse(endpoint) is { } uri && uri.Scheme == Uri.UriSchemeHttp && !uri.IsLoopback;
+
     /// <summary>入力された場所を確かめ、実際に叩く場所を組み立てる (#507)。</summary>
     private static Uri? Parse(string? endpoint)
     {
@@ -107,8 +115,7 @@ internal static class AiClient
             return null;
         }
 
-        var allowed = uri.Scheme == Uri.UriSchemeHttps
-            || (uri.Scheme == Uri.UriSchemeHttp && uri.IsLoopback);
+        var allowed = uri.Scheme == Uri.UriSchemeHttps || uri.Scheme == Uri.UriSchemeHttp;
 
         if (!allowed || uri.UserInfo.Length > 0 || uri.Query.Length > 0 || uri.Fragment.Length > 0
             || string.IsNullOrEmpty(uri.Host))

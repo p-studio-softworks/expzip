@@ -408,6 +408,21 @@ try {
     }
     Stop-Expzip $app
 
+    # この PC の外への http は、暗号化されていないことを送る前に示す (#507)。
+    # 設定ファイルを直接書いたときや、前のバージョンで設定したときも分かるように。推定は押さないので、何も送らない
+    Section 'この PC の外への http'
+    Set-Settings @{ AiEndpoint = 'http://192.0.2.10:8080/v1'; AiModel = 'nise-model' }
+    $app = Start-Expzip @($libs)
+    Open-AiItem $app '書庫のルールを推定…' | Out-Null
+    $dialog = Find-Window $app '書庫のルールを推定'
+    Check '窓が開く' ($null -ne $dialog)
+    if ($dialog) {
+        $size = (ById $dialog 'PayloadText').Current.Name
+        Check '暗号化されていないと言う' ($size -match '(?m)^接続先: 192\.0\.2\.10:8080 \(暗号化されていません\) / モデル名: nise-model\r?$') $size
+        Push (ById $dialog 'CloseButton')
+    }
+    Stop-Expzip $app
+
     # ルールのファイルを読めなかったときは、ルールの推定のウィンドウで適用せず、AI にも送らない (#406)。
     # 読めた中身は写しに残す。以前は空の一覧で開き、「適用する」で黙ってファイルを消していた
     function Get-RuleCopies { @(Get-ChildItem $script:AppDir -Filter 'Expzip.rules.unreadable-*.json' -ErrorAction SilentlyContinue) }
