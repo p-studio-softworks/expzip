@@ -48,6 +48,10 @@ internal readonly record struct LinkScopeEntry(string Name, bool IsFolder);
 /// </description></item>
 /// <item><description>同じ名前の項目が書庫に 2 つ以上あれば、書庫でいちばん後ろのものだけを展開する (#367)。</description></item>
 /// <item><description>同じ名前のものがあれば、ファイルを指すリンクは上書きの確認の結果に従う。フォルダーを指すリンクは展開しない (#372)。</description></item>
+/// <item><description>
+/// 既にあるファイルを置き換えるときは、ふつうのファイルと同じく、読み取り専用・隠し・システム・書き込みの禁止を確かめる。
+/// 個別のアクセス権が付いたファイルは置き換えない (#508)。
+/// </description></item>
 /// <item><description>一時的な名前で作ってから、1 回の名前の変更で置く (#320)。MotW は付けない (付けると指す先に書かれる)。</description></item>
 /// </list>
 /// </remarks>
@@ -310,6 +314,12 @@ internal static class LinkExtractor
             }
         }
 
+        if (ReplaceProblem(path, decision, state) is { } refused)
+        {
+            state.NotReplaceLink(link.Name, refused);
+            return null;
+        }
+
         state.Overwrite.CreateFolder(Path.GetDirectoryName(path)!);
         var temporary = AtomicFile.TemporaryPathFor(path);
 
@@ -326,7 +336,7 @@ internal static class LinkExtractor
 
         try
         {
-            MoveLink(temporary, path, replace: decision.Action is ExtractAction.Replace or ExtractAction.ReplaceApproved);
+            PlaceLink(temporary, path, decision, state);
         }
         catch
         {
@@ -401,6 +411,13 @@ internal static class LinkExtractor
                 return null;
         }
 
+        // ファイルのコピーは、ふつうのファイルと同じく AtomicFile が確かめる
+        if (link.Kind == RarLinkKind.HardLink && ReplaceProblem(path, decision, state) is { } refused)
+        {
+            state.NotReplaceLink(link.Name, refused);
+            return null;
+        }
+
         state.Overwrite.CreateFolder(Path.GetDirectoryName(path)!);
 
         if (link.Kind == RarLinkKind.HardLink)
@@ -410,7 +427,7 @@ internal static class LinkExtractor
 
             try
             {
-                MoveLink(temporary, path, replace: decision.Action != ExtractAction.Write);
+                PlaceLink(temporary, path, decision, state);
             }
             catch
             {
@@ -796,6 +813,45 @@ internal static class LinkExtractor
             Directory.Delete(path);
             throw;
         }
+    }
+
+    /// <summary>
+    /// 既にあるファイルをリンクで置き換えてよいかを、ふつうのファイルの書き出し (<see cref="AtomicFile"/>) と同じ判定で確かめる (#508)。
+    /// 置き換えないときは理由を返す。読み取り専用・隠し・システム、書き込みの禁止では例外を投げ、呼び出し側が「上書きできなかった」に入れる。
+    /// </summary>
+    /// <remarks>
+    /// 個別のアクセス権が付いたファイルは置き換えない。ふつうのファイルはアクセス権を写して置き換え、写せなければ置き換えない。
+    /// リンクを通して見える中身は指す先のアクセス権で守られるので、リンクには写しても守れない。
+    /// </remarks>
+    private static string? ReplaceProblem(string path, ExtractDecision decision, ExtractState state)
+    {
+        if (decision.Action is not (ExtractAction.Replace or ExtractAction.ReplaceApproved) || !File.Exists(path))
+        {
+            return null;
+        }
+
+        AtomicFile.RefuseUnreplaceable(path, IsApproved(path, decision, state));
+        return AtomicFile.HasOwnAccessRules(path) ? Strings.LinkAccessRulesNotCarried : null;
+    }
+
+    /// <summary>置き換える先が、確認に挙げて「はい」と答えたファイルか。差し替えられていないかを、呼ぶたびに番号で読み直す (#372)。</summary>
+    private static bool IsApproved(string path, ExtractDecision decision, ExtractState state)
+        => decision.Action == ExtractAction.ReplaceApproved && state.Overwrite.IsApproved(path);
+
+    /// <summary>
+    /// 作ったリンクを本来の名前に置く (#508)。置き換えるときは、名前を変える直前に読み取り専用・隠し・システムを確かめ直し、
+    /// 「はい」と答えた読み取り専用のファイルは、ふつうのファイルと同じ道で置き換える。
+    /// </summary>
+    private static void PlaceLink(string temporary, string path, ExtractDecision decision, ExtractState state)
+    {
+        var replace = decision.Action is ExtractAction.Replace or ExtractAction.ReplaceApproved;
+        if (replace && AtomicFile.CheckBeforeRename(path, IsApproved(path, decision, state), overwrite: true))
+        {
+            AtomicFile.MoveLinkOverReadOnly(temporary, path);
+            return;
+        }
+
+        MoveLink(temporary, path, replace);
     }
 
     /// <summary>作ったリンクを本来の名前に置く。リンクそのものを動かし、指す先はたどらない。</summary>

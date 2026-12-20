@@ -2406,6 +2406,15 @@ internal static partial class Strings
         "展開先に同じ名前のものがあるため、上書きできませんでした。",
         "Something with the same name is in the destination, so it could not be overwritten.");
 
+    /// <summary>
+    /// 個別のアクセス権が付いたファイルを、リンクで置き換えようとしたとき (#508)。
+    /// リンクを通して見える中身は指す先のアクセス権で守られるので、置き換える先のアクセス権を引き継げない。
+    /// </summary>
+    public static string LinkAccessRulesNotCarried => Pick(
+        "展開先の同じ名前のファイルには個別のアクセス権が設定されていて、リンクには引き継げないため、上書きできませんでした。",
+        "The file with the same name in the destination has its own access permissions, which cannot be carried over to a link, "
+        + "so it could not be overwritten.");
+
     /// <summary>ハードリンクとファイルのコピーの指す先が、今回展開されていないとき (#336)。</summary>
     public static string LinkTargetNotExtracted => Pick(
         "このリンクが指すファイルを一緒に展開していないため、展開しませんでした。",

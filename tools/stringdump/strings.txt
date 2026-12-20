@@ -1761,6 +1761,10 @@ LimitTailUnopened
   ja  後ろのデータは開けません
   en  appended data cannot be opened
 
+LinkAccessRulesNotCarried
+  ja  展開先の同じ名前のファイルには個別のアクセス権が設定されていて、リンクには引き継げないため、上書きできませんでした。
+  en  The file with the same name in the destination has its own access permissions, which cannot be carried over to a link, so it could not be overwritten.
+
 LinkFolderNotExtracted
   ja  このリンクが指すフォルダーを一緒に展開していないため、展開しませんでした。
   en  The folder this link points to was not extracted along with it, so this link was not extracted.

@@ -113,22 +113,8 @@ internal sealed class AtomicFile : IDisposable
         _overwrite = overwrite;
         _approved = approved;
 
-        var isApproved = IsApproved(target);
-        RefuseProtected(target, isApproved);
+        RefuseUnreplaceable(target, IsApproved(target));
         _replacing = File.Exists(target);
-
-        if (_replacing)
-        {
-            // 「はい」と答えた読み取り専用のファイルは、書き込みの権利で開けない。アクセス権だけを確かめる (#372)
-            if (isApproved && IsReadOnly(target))
-            {
-                FileWriteAccess.Require(target);
-            }
-            else
-            {
-                RefuseUnwritable(target);
-            }
-        }
 
         Register(temporary);
         try
@@ -224,6 +210,42 @@ internal sealed class AtomicFile : IDisposable
 
     /// <summary>置き換える先が、いま「はい」と答えたファイルか。</summary>
     private bool IsApproved(string target) => _approved?.Invoke(target) == true;
+
+    /// <summary>
+    /// 既にあるものを置き換えてよいかを、書き始める前に確かめる。読み取り専用・隠し・システムのファイルとフォルダー、
+    /// 書き込みを禁じられたファイルは置き換えない。ふつうのファイルの書き出しと、リンクの置き換え (#508) で同じ判定にする。
+    /// </summary>
+    /// <param name="target">置き換える先。</param>
+    /// <param name="approved">確認に挙げて「はい」と答えたファイルか (#372)。</param>
+    /// <exception cref="UnauthorizedAccessException">置き換えてはいけない場合。</exception>
+    internal static void RefuseUnreplaceable(string target, bool approved)
+    {
+        RefuseProtected(target, approved);
+        if (!File.Exists(target))
+        {
+            return;
+        }
+
+        // 「はい」と答えた読み取り専用のファイルは、書き込みの権利で開けない。アクセス権だけを確かめる (#372)
+        if (approved && IsReadOnly(target))
+        {
+            FileWriteAccess.Require(target);
+        }
+        else
+        {
+            RefuseUnwritable(target);
+        }
+    }
+
+    /// <summary>
+    /// 既にあるファイルに、個別のアクセス権 (受け継いだだけでないもの) が付いているか (#508)。
+    /// アクセス権の無いドライブと、Windows でないときは <see langword="false"/>。
+    /// </summary>
+    /// <remarks>
+    /// ふつうのファイルは、置き換えるときにこのアクセス権を写す (<see cref="CopyAccessRules"/>)。
+    /// リンクでは、リンクを通して見える中身は指す先のアクセス権で守られるので、写しても守れない。
+    /// </remarks>
+    internal static bool HasOwnAccessRules(string target) => OwnAccessRules(target) is not null;
 
     private static bool IsReadOnly(string target)
     {
@@ -605,13 +627,49 @@ internal sealed class AtomicFile : IDisposable
     /// </summary>
     /// <returns>置き換える先が「はい」と答えた読み取り専用のファイルなら <see langword="true"/>。読み取り専用のまま置き換える。</returns>
     /// <exception cref="UnauthorizedAccessException">置き換えてはいけないファイルの場合。</exception>
-    private bool CheckBeforeRename()
+    private bool CheckBeforeRename() => CheckBeforeRename(_target, IsApproved(_target), _overwrite);
+
+    /// <inheritdoc cref="CheckBeforeRename()"/>
+    /// <remarks>リンクの置き換え (#508) でも、名前を変える直前に同じ確かめを通す。</remarks>
+    internal static bool CheckBeforeRename(string target, bool approved, bool overwrite)
     {
-        var approved = IsApproved(_target);
-        RefuseProtected(_target, approved);
+        RefuseProtected(target, approved);
 
         // Windows でないときは、フォルダーに書ければ読み取り専用のファイルも名前の変更で置き換えられる。外す道は通らない
-        return approved && _overwrite && OperatingSystem.IsWindows() && IsReadOnly(_target);
+        return approved && overwrite && OperatingSystem.IsWindows() && IsReadOnly(target);
+    }
+
+    /// <summary>
+    /// 一時的な名前に作ったリンクで、「はい」と答えた読み取り専用のファイルを置き換える (#508)。ふつうのファイルと同じく、
+    /// 読み取り専用のまま 1 回で置き換え、それが使えない場所では読み取り専用を外してから置き換える (#372)。
+    /// </summary>
+    /// <remarks>リンクはたどらずに開き、リンクそのものの名前を変える。</remarks>
+    internal static void MoveLinkOverReadOnly(string temporary, string target)
+    {
+        if (!IgnoreReadOnlyRenameDisabled)
+        {
+            using var handle = CreateFileW(
+                LongPathIfNeeded(Path.GetFullPath(temporary)), DeleteAccess, FileShareAll, IntPtr.Zero, OpenExisting,
+                FileFlagOpenReparsePoint | FileFlagBackupSemantics, IntPtr.Zero);
+            if (handle.IsInvalid)
+            {
+                throw MoveError(System.Runtime.InteropServices.Marshal.GetLastPInvokeError(), temporary, target);
+            }
+
+            if (RenameOpen(handle, Path.GetFullPath(target), overwrite: true, ignoreReadOnly: true))
+            {
+                return;
+            }
+
+            // Windows が使用中などの理由で置き換えさせなかったときは、外さずにその理由で止める
+            var error = System.Runtime.InteropServices.Marshal.GetLastPInvokeError();
+            if (!IsUnsupported(error))
+            {
+                throw MoveError(error, temporary, target);
+            }
+        }
+
+        MoveOverReadOnly(temporary, target);
     }
 
     private bool TryCommitOpen(DateTime? lastWriteTime)
@@ -936,6 +994,7 @@ internal sealed class AtomicFile : IDisposable
     }
 
     private const uint FileWriteAttributes = 0x00000100;
+    private const uint FileFlagBackupSemantics = 0x02000000;
     private const uint FileShareAll = 0x00000007;
     private const uint OpenExisting = 3;
     private const int FileBasicInfo = 0;
@@ -1143,20 +1202,7 @@ internal sealed class AtomicFile : IDisposable
             return;
         }
 
-        FileSecurity rules;
-        try
-        {
-            rules = new FileInfo(target).GetAccessControl(AccessControlSections.Access);
-        }
-        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException
-                                       or NotSupportedException)
-        {
-            // アクセス権の無いドライブ (exFAT など)
-            return;
-        }
-
-        if (!rules.AreAccessRulesProtected
-            && rules.GetAccessRules(includeExplicit: true, includeInherited: false, typeof(SecurityIdentifier)).Count == 0)
+        if (OwnAccessRules(target) is not { } rules)
         {
             return;
         }
@@ -1172,6 +1218,35 @@ internal sealed class AtomicFile : IDisposable
             copy.SetSecurityDescriptorSddlForm(wanted, AccessControlSections.Access);
             file.SetAccessControl(copy);
         }
+    }
+
+    /// <summary>
+    /// 既にあるファイルに個別に付けられたアクセス権。フォルダーから受け継いだだけのもの、アクセス権の無いドライブ (exFAT など)、
+    /// Windows でないときは <see langword="null"/>。
+    /// </summary>
+    private static FileSecurity? OwnAccessRules(string target)
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return null;
+        }
+
+        FileSecurity rules;
+        try
+        {
+            rules = new FileInfo(target).GetAccessControl(AccessControlSections.Access);
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException
+                                       or NotSupportedException)
+        {
+            // アクセス権の無いドライブ (exFAT など)
+            return null;
+        }
+
+        return !rules.AreAccessRulesProtected
+               && rules.GetAccessRules(includeExplicit: true, includeInherited: false, typeof(SecurityIdentifier)).Count == 0
+            ? null
+            : rules;
     }
 
     /// <summary>名前を変える。ウイルス対策などが一瞬つかんでいることがあるので、短くやり直す。</summary>
