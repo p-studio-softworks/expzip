@@ -27,7 +27,7 @@ internal static class ArchiveReader
         try
         {
             // 自己解凍書庫は名前が .exe なので、中身も見て判断する (#32)
-            var format = ArchiveFormats.Detect(path);
+            var format = ArchiveFormats.Detect(path, cancellationToken);
 
             if (ArchiveFormats.UnavailableReason?.Invoke(format) is { } reason)
             {

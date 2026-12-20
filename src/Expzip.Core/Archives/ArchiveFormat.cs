@@ -187,7 +187,10 @@ internal static class ArchiveFormats
     /// <c>.exe</c> のときだけ末尾に終端レコードがあるかを見る。
     /// どれにも当たらない <c>.exe</c> と <c>.dll</c> は、中の部品を見せる (#183)。
     /// </remarks>
-    public static ArchiveFormat Detect(string path)
+    /// <param name="path">ファイルのパス。</param>
+    /// <param name="cancellationToken">中断用。中身を見る間に確かめる (#503)。</param>
+    /// <exception cref="OperationCanceledException">中断された場合。</exception>
+    public static ArchiveFormat Detect(string path, CancellationToken cancellationToken = default)
     {
         var byName = FromPath(path);
 
@@ -199,7 +202,7 @@ internal static class ArchiveFormats
 
             return stripped != ArchiveFormat.Unknown
                 ? Unwrap(path, stripped)
-                : Sniff(path, path[..^4].EndsWith(Library, StringComparison.OrdinalIgnoreCase));
+                : Sniff(path, path[..^4].EndsWith(Library, StringComparison.OrdinalIgnoreCase), cancellationToken);
         }
 
         if (byName != ArchiveFormat.Unknown)
@@ -215,11 +218,11 @@ internal static class ArchiveFormats
 
         if (path.EndsWith(Program, StringComparison.OrdinalIgnoreCase))
         {
-            return Sniff(path, libraryOnly: false);
+            return Sniff(path, libraryOnly: false, cancellationToken);
         }
 
         return path.EndsWith(Library, StringComparison.OrdinalIgnoreCase)
-            ? Sniff(path, libraryOnly: true)
+            ? Sniff(path, libraryOnly: true, cancellationToken)
             : ArchiveFormat.Unknown;
     }
 
@@ -284,13 +287,17 @@ internal static class ArchiveFormats
     /// 頭の近くにたまたま出てくる (実物で確認)。
     /// exe / dll の部品 (#183) は最後。自己解凍書庫もインストーラーも exe なので、
     /// 先に見ると必ずこちらに当たってしまう。
+    /// MSI が入った exe の見分けは、付け足されたデータを頭からなめるので、中断を確かめ、
+    /// 見出しを読む量にも上限がある (#503)。
     /// </remarks>
-    private static ArchiveFormat Sniff(string path, bool libraryOnly)
+    private static ArchiveFormat Sniff(string path, bool libraryOnly, CancellationToken cancellationToken)
     {
         if (string.Equals(_sniffed.Path, path, StringComparison.OrdinalIgnoreCase))
         {
             return _sniffed.Format;
         }
+
+        cancellationToken.ThrowIfCancellationRequested();
 
         var format = !libraryOnly && NsisReader.IsNsis(path)
             ? ArchiveFormat.Nsis
@@ -304,7 +311,7 @@ internal static class ArchiveFormats
                     ? ArchiveFormat.SevenZip
                 : !libraryOnly && RarHeader.FindOffset(path) > 0
                     ? ArchiveFormat.Rar
-                    : !libraryOnly && MsiExeReader.IsMsiExe(path)
+                    : !libraryOnly && MsiExeReader.IsMsiExe(path, cancellationToken)
                         ? ArchiveFormat.MsiExe
                     : !libraryOnly && CabExeReader.IsCabExe(path)
                         ? ArchiveFormat.CabExe

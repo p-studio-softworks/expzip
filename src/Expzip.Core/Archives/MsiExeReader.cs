@@ -41,12 +41,22 @@ internal static class MsiExeReader
     private const uint FreeSector = 0xFFFFFFFF;
     private const uint EndOfChain = 0xFFFFFFFE;
 
+    /// <summary>
+    /// 付け足されたデータの大きさに足して、見出しを読んでよい量 (#503)。
+    /// </summary>
+    /// <remarks>
+    /// MSI の見出しと割り当て表は、その MSI の中にある。並んだ MSI は重ならないので、正しい exe なら
+    /// 読む量の合計は付け足されたデータの大きさを超えない。MSI でない同じ形式のファイル (差分など) の
+    /// 見出しを読む分だけ、余裕を持たせる。
+    /// </remarks>
+    private const long ReadAllowance = 1024 * 1024;
+
     /// <summary>MSI が入った exe か。</summary>
-    public static bool IsMsiExe(string path)
+    public static bool IsMsiExe(string path, CancellationToken cancellationToken = default)
     {
         try
         {
-            return Find(path, firstOnly: true).Count > 0;
+            return Find(path, firstOnly: true, cancellationToken).Count > 0;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
         {
@@ -56,6 +66,9 @@ internal static class MsiExeReader
 
     /// <summary>後ろに付け足された MSI を探す。</summary>
     /// <param name="firstOnly">見分けだけのときは、1 つ見つけたら止める。</param>
+    /// <exception cref="InvalidDataException">
+    /// 見出しを読む量が上限を超えた場合と、MSI の割り当て表が同じ区画を 2 度指す場合 (#503)。
+    /// </exception>
     public static IReadOnlyList<EmbeddedMsi> Find(
         string path, bool firstOnly = false, CancellationToken cancellationToken = default)
     {
@@ -71,6 +84,9 @@ internal static class MsiExeReader
         // 見落とさないよう、塊を少し重ねて読む
         var buffer = new byte[4 * 1024 * 1024];
         var position = start;
+
+        // しるしが何度出てきても、見出しを読む量は付け足されたデータの大きさまでにする (#503)
+        var budget = new ReadBudget(stream.Length - start + ReadAllowance);
 
         while (position < stream.Length)
         {
@@ -95,8 +111,10 @@ internal static class MsiExeReader
                     break;
                 }
 
+                cancellationToken.ThrowIfCancellationRequested();
+
                 var at = position + searchFrom + hit;
-                if (MsiLength(stream, at) is { } length)
+                if (MsiLength(stream, at, budget, cancellationToken) is { } length)
                 {
                     found.Add((at, length));
                     if (firstOnly)
@@ -136,11 +154,19 @@ internal static class MsiExeReader
     /// 位置から始まるものが MSI 本体なら、その大きさを返す。違えば <see langword="null"/>。
     /// </summary>
     /// <remarks>
+    /// <para>
     /// OLE 複合ファイルは、見出しの後に同じ大きさの区画 (セクター) が並ぶ。どの区画が使われているかは
     /// 割り当て表 (FAT) に書いてあり、使われている最後の区画までが大きさになる。
     /// 割り当て表の置き場所は、見出しの 109 個と、その続きの鎖 (DIFAT) に書いてある。
+    /// </para>
+    /// <para>
+    /// 割り当て表と鎖が同じ区画を 2 度指していれば、壊れているとして止める (#503)。
+    /// 同じ区画を何度も読ませると、小さな exe でも読み終わらない。
+    /// </para>
     /// </remarks>
-    private static long? MsiLength(Stream stream, long at)
+    /// <param name="budget">見出しを読んでよい残りの量。読んだ分を引く。</param>
+    /// <exception cref="InvalidDataException">同じ区画を 2 度指す場合と、読む量が上限を超えた場合。</exception>
+    internal static long? MsiLength(Stream stream, long at, ReadBudget budget, CancellationToken cancellationToken)
     {
         var header = new byte[512];
         if (at + header.Length > stream.Length)
@@ -148,6 +174,7 @@ internal static class MsiExeReader
             return null;
         }
 
+        budget.Take(header.Length);
         stream.Position = at;
         stream.ReadExactly(header);
 
@@ -169,6 +196,12 @@ internal static class MsiExeReader
             return null;
         }
 
+        // 割り当て表の区画は、どれも別の区画でファイルの中にある。ファイルに収まらない数なら、読む前に断る (#503)
+        if ((long)fatCount * sectorSize > stream.Length - at - headerSize)
+        {
+            return null;
+        }
+
         long SectorAt(uint index) => at + headerSize + (long)index * sectorSize;
 
         var sector = new byte[sectorSize];
@@ -180,9 +213,21 @@ internal static class MsiExeReader
                 return false;
             }
 
+            cancellationToken.ThrowIfCancellationRequested();
+            budget.Take(sectorSize);
             stream.Position = offset;
             stream.ReadExactly(sector);
             return true;
+        }
+
+        // 鎖と割り当て表で辿った区画。同じ区画が 2 度出てきたら、輪になっているか重なっている
+        var visited = new HashSet<uint>();
+        void Visit(uint index)
+        {
+            if (!visited.Add(index))
+            {
+                throw new InvalidDataException();
+            }
         }
 
         // 最初の区画 (ディレクトリ) の、根の項目の種類の番号を見る
@@ -202,9 +247,9 @@ internal static class MsiExeReader
         }
 
         var perSector = sectorSize / 4;
-        var guard = 0;
-        while (fatSectors.Count < fatCount && difat is not (FreeSector or EndOfChain) && guard++ < 100_000)
+        while (fatSectors.Count < fatCount && difat is not (FreeSector or EndOfChain))
         {
+            Visit(difat);
             if (!ReadSector(difat))
             {
                 return null;
@@ -225,6 +270,7 @@ internal static class MsiExeReader
         long highest = -1;
         for (var k = 0; k < fatSectors.Count; k++)
         {
+            Visit(fatSectors[k]);
             if (!ReadSector(fatSectors[k]))
             {
                 return null;
@@ -324,5 +370,21 @@ internal static class MsiExeReader
     {
         source.Position = item.Offset;
         return new BoundedStream(source, item.Length);
+    }
+
+    /// <summary>見出しを読んでよい残りの量 (#503)。</summary>
+    internal sealed class ReadBudget(long bytes)
+    {
+        /// <summary>読む分を引く。</summary>
+        /// <exception cref="InvalidDataException">残りが足りない場合。正しい exe では起きないので、壊れているとして止める。</exception>
+        public void Take(int count)
+        {
+            if (count > bytes)
+            {
+                throw new InvalidDataException();
+            }
+
+            bytes -= count;
+        }
     }
 }
