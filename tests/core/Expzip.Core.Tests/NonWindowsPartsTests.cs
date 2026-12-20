@@ -3,9 +3,9 @@
 namespace Expzip.Tests;
 
 /// <summary>
-/// Windows でないとき (Mac 版) にだけ通る道のうち、OS を呼ばずに決まる部分を確かめる (#418)。
+/// Windows でないとき (Mac 版) にだけ通る道のうち、OS を呼ばずに決まる部分を確かめる (#418、#443)。
 /// </summary>
-/// <remarks>OS を呼ぶ部分 (<c>lstat</c> など) は、この PC では動かない。Mac 版での確認は #222 で行う。</remarks>
+/// <remarks>OS を呼ぶ部分 (<c>lstat</c>、<c>renamex_np</c> など) は、この PC では動かない。Mac 版での確認は #222 で行う。</remarks>
 public sealed class NonWindowsPartsTests
 {
     [Fact]
@@ -74,5 +74,76 @@ public sealed class NonWindowsPartsTests
         var mode = (UnixFileMode)Convert.ToInt32(original, 8);
 
         Assert.Equal((UnixFileMode)Convert.ToInt32(expected, 8), AtomicFile.ModeForReplacement(mode));
+    }
+
+    // ------------------------------------------------------------------ リンク (#443)
+
+    [Theory]
+    [InlineData("link.txt", "a.txt", "a.txt")]
+    [InlineData("sub/link.txt", "a.txt", "../a.txt")]
+    [InlineData("a/b/link.txt", "a/x.txt", "../x.txt")]
+    [InlineData("a/b/link.txt", "c/d/x.txt", "../../c/d/x.txt")]
+    [InlineData("a/b/c/link", "a/b/c/d/e", "d/e")]
+    [InlineData("a/b/link", "a/b", ".")]
+    [InlineData("a/b/link", "a", "..")]
+    [InlineData("フォルダー/下/link.txt", "フォルダー/a.txt", "../a.txt")]
+    public void Windowsでないときの相対パスは段ごとに数える(string link, string resolved, string expected)
+    {
+        // \ に換えて計算すると、2 段以上の階層が 1 つの名前になり、.. の数がずれる
+        Assert.Equal(expected, LinkExtractor.UnixRelativeTarget(link, resolved));
+    }
+
+    [Fact]
+    public void Windowsでないときの相対パスは大文字と小文字を区別する()
+    {
+        // 区別するドライブでは、書いたとおりの名前のフォルダーしか無い。区別しないドライブでも同じ場所を指す
+        Assert.Equal("../../dir/a.txt", LinkExtractor.UnixRelativeTarget("Dir/x/link.txt", "dir/a.txt"));
+    }
+
+    [Theory]
+    [InlineData(45, true, true)]
+    [InlineData(22, true, true)]
+    [InlineData(78, true, true)]
+    [InlineData(17, true, false)]
+    [InlineData(13, true, false)]
+    [InlineData(1, true, false)]
+    [InlineData(38, false, true)]
+    [InlineData(22, false, true)]
+    [InlineData(95, false, true)]
+    [InlineData(17, false, false)]
+    [InlineData(13, false, false)]
+    public void 確かめてから名前を変える道に移るのは使えない指定のときだけ(int errno, bool macOS, bool unsupported)
+    {
+        // 既にある (EEXIST) や権利が無いときに移ると、確かめたあとに置かれたものを置き換えることがある
+        Assert.Equal(unsupported, LinkExtractor.IsUnsupportedRename(errno, macOS));
+    }
+
+    [Theory]
+    [InlineData(17, true)]
+    [InlineData(21, true)]
+    [InlineData(66, true)]
+    [InlineData(17, false)]
+    [InlineData(21, false)]
+    [InlineData(39, false)]
+    public void 名前がふさがっているときは既にあるという理由にする(int errno, bool macOS)
+    {
+        var error = LinkExtractor.UnixMoveError(errno, macOS);
+
+        Assert.Equal(Localization.Strings.Reason(new IOException("x", unchecked((int)0x800700B7))), Localization.Strings.Reason(error));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void よくある名前の変更のエラーは日本語の理由になる種類にする(bool macOS)
+    {
+        Assert.IsType<UnauthorizedAccessException>(LinkExtractor.UnixMoveError(13, macOS));
+        Assert.IsType<UnauthorizedAccessException>(LinkExtractor.UnixMoveError(1, macOS));
+        Assert.IsType<PathTooLongException>(LinkExtractor.UnixMoveError(macOS ? 63 : 36, macOS));
+        Assert.Equal(unchecked((int)0x80070070), LinkExtractor.UnixMoveError(28, macOS).HResult);
+
+        // 一時的な名前を、例外にも理由にも入れない
+        var missing = Assert.IsType<FileNotFoundException>(LinkExtractor.UnixMoveError(2, macOS));
+        Assert.Null(missing.FileName);
     }
 }

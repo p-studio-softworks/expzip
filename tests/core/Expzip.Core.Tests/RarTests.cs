@@ -599,9 +599,14 @@ public sealed class RarTests
 
         public void Dispose()
         {
-            using var process = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(
-                "cmd.exe", $"/c rmdir /s /q \"{_root}\"") { UseShellExecute = false, CreateNoWindow = true })!;
-            process.WaitForExit();
+            // cmd.exe の無い OS (Mac 版) でも消せるように、アプリと同じ片付けを使う (#443)
+            try
+            {
+                TempWorkspace.TryDeleteTree(_root);
+            }
+            catch (IOException)
+            {
+            }
         }
     }
 }

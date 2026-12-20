@@ -759,9 +759,17 @@ internal sealed class TempWorkspace : IDisposable
                     continue;
                 }
 
-                if (!folder.Attributes.HasFlag(FileAttributes.ReparsePoint) && folder.LinkTarget is null)
+                var isLink = folder.Attributes.HasFlag(FileAttributes.ReparsePoint) || folder.LinkTarget is not null;
+                if (!isLink)
                 {
                     DeleteInside(folder.FullName);
+                }
+
+                // Windows でないときは、フォルダーを指すリンクもファイルと同じく unlink で消す。フォルダーとして消すと失敗する (#443)
+                if (isLink && !OperatingSystem.IsWindows())
+                {
+                    File.Delete(folder.FullName);
+                    continue;
                 }
 
                 // リンクのフォルダーは、先をたどらずにリンクだけが消える

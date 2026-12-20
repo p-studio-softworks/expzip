@@ -715,12 +715,39 @@ internal static class LinkExtractor
             : new IOException(new System.ComponentModel.Win32Exception(error).Message, unchecked((int)0x80070000 | error));
     }
 
-    /// <summary>リンクのあるフォルダーから、指す先への相対パス (Windows の区切り)。</summary>
+    /// <summary>リンクのあるフォルダーから、指す先への相対パス。区切りは、Windows では <c>\</c>、ほかの OS では <c>/</c>。</summary>
     private static string RelativeTarget(string link, string resolved)
     {
+        if (!OperatingSystem.IsWindows())
+        {
+            return UnixRelativeTarget(link, resolved);
+        }
+
         var from = Parent(link);
         var relative = Path.GetRelativePath(from.Length == 0 ? "." : from.Replace('/', '\\'), resolved.Replace('/', '\\'));
         return relative;
+    }
+
+    /// <summary>
+    /// Windows でないときの相対パス (#443)。<c>\</c> は区切りでないので、Windows と同じく <c>\</c> に換えて計算すると、
+    /// 2 段以上の階層が 1 つの名前になり、<c>..</c> の数がずれる。書庫の中の名前 (<c>/</c> 区切り) のまま段ごとに比べる。
+    /// </summary>
+    /// <remarks>
+    /// どちらも <see cref="ArchiveLinks.Canonical"/> で整えた名前なので、<c>.</c> や <c>..</c>、空の段は無い。
+    /// 大文字と小文字は区別する。区別するドライブでは、書いたとおりの名前のフォルダーしか無い。
+    /// </remarks>
+    internal static string UnixRelativeTarget(string link, string resolved)
+    {
+        var from = Parent(link) is { Length: > 0 } parent ? parent.Split('/') : [];
+        var to = resolved.Split('/');
+        var same = 0;
+        while (same < from.Length && same < to.Length && from[same] == to[same])
+        {
+            same++;
+        }
+
+        var parts = Enumerable.Repeat("..", from.Length - same).Concat(to.Skip(same)).ToList();
+        return parts.Count == 0 ? "." : string.Join('/', parts);
     }
 
     /// <summary>途中のフォルダー (展開先より下) にリンクがあるか。</summary>
@@ -859,7 +886,7 @@ internal static class LinkExtractor
     {
         if (!OperatingSystem.IsWindows())
         {
-            File.Move(temporary, path, replace);
+            MoveLinkUnix(Path.GetFullPath(temporary), Path.GetFullPath(path), replace);
             return;
         }
 
@@ -871,12 +898,104 @@ internal static class LinkExtractor
         }
     }
 
+    /// <summary>
+    /// Windows でないときに、作ったリンクを本来の名前に置く (#443)。.NET の <see cref="File.Move(string, string, bool)"/> は
+    /// 指す先を調べ、フォルダーを指すリンクで失敗する。名前の変更を直接呼び、リンクそのものを動かす。別のドライブへのコピーにも落とさない。
+    /// </summary>
+    /// <remarks>
+    /// 置き換えないときは、既にあれば失敗する名前の変更 (macOS の <c>renamex_np</c> の <c>RENAME_EXCL</c>、Linux の <c>renameat2</c> の
+    /// <c>RENAME_NOREPLACE</c>) を使う。それが使えない OS やドライブでだけ、何も無いことを確かめてから名前を変える。
+    /// その一瞬の間に置かれたものは置き換わる (<see cref="AtomicFile"/> のハードリンクの無いドライブの道と同じ)。
+    /// </remarks>
+    private static void MoveLinkUnix(string from, string to, bool replace)
+    {
+        var macOS = OperatingSystem.IsMacOS();
+        if (!replace)
+        {
+            var errno = TryRenameNoReplaceUnix(from, to);
+            if (errno == 0)
+            {
+                return;
+            }
+
+            if (errno is { } error && !IsUnsupportedRename(error, macOS))
+            {
+                throw UnixMoveError(error, macOS);
+            }
+
+            // 壊れたリンクやフォルダーも「ある」とみなす。リンクはたどらない
+            if (AtomicFile.Occupied(to))
+            {
+                throw new IOException("The file already exists.", AlreadyExists);
+            }
+        }
+
+        if (RenameUnix(from, to) != 0)
+        {
+            throw UnixMoveError(Marshal.GetLastPInvokeError(), macOS);
+        }
+    }
+
+    /// <summary>既にあれば失敗する名前の変更。できたら 0、失敗したらエラーの番号、関数が無ければ <see langword="null"/>。</summary>
+    private static int? TryRenameNoReplaceUnix(string from, string to)
+    {
+        const uint RenameExclusive = 0x4;
+        const uint RenameNoReplace = 0x1;
+        const int CurrentDirectory = -100;
+        try
+        {
+            var result = OperatingSystem.IsMacOS()
+                ? RenameExclusiveMac(from, to, RenameExclusive)
+                : RenameAt2(CurrentDirectory, from, CurrentDirectory, to, RenameNoReplace);
+            return result == 0 ? 0 : Marshal.GetLastPInvokeError();
+        }
+        catch (EntryPointNotFoundException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>名前の変更の指定が、OS かドライブで使えないことを示すエラーか (#443)。既にある、権利が無いなどでは偽。</summary>
+    internal static bool IsUnsupportedRename(int errno, bool macOS)
+        => macOS
+            ? errno is 45 or 22 or 78 // ENOTSUP、EINVAL、ENOSYS
+            : errno is 38 or 22 or 95; // ENOSYS、EINVAL、EOPNOTSUPP
+
+    /// <summary>
+    /// 名前の変更のエラーを、.NET のファイルの関数と同じ種類の例外にする (#443)。<c>Strings.Reason</c> が日本語の理由を出せるように、
+    /// よくあるものには番号を付ける。文にはパスを入れず、<see cref="FileNotFoundException"/> にも一時的な名前を渡さない。
+    /// </summary>
+    internal static Exception UnixMoveError(int errno, bool macOS)
+    {
+        var message = Marshal.GetPInvokeErrorMessage(errno);
+        var nameTooLong = macOS ? 63 : 36;
+        var notEmpty = macOS ? 66 : 39;
+        return errno switch
+        {
+            1 or 13 => new UnauthorizedAccessException(message),
+            2 => new FileNotFoundException(message),
+            // 既にある。名前がフォルダーで置き換えられないものも同じに扱う (EISDIR、ENOTEMPTY)
+            17 or 21 => new IOException(message, AlreadyExists),
+            _ when errno == notEmpty => new IOException(message, AlreadyExists),
+            28 => new IOException(message, unchecked((int)0x80070070)),
+            _ when errno == nameTooLong => new PathTooLongException(message),
+            _ => new IOException(message),
+        };
+    }
+
+    private const int AlreadyExists = unchecked((int)0x800700B7);
+
     /// <summary>置けなかったリンクを消す。リンクそのものだけを消し、指す先には触れない。</summary>
     private static void RemoveLink(string path, bool toFolder)
     {
         try
         {
-            if (toFolder || Directory.Exists(path))
+            // Windows でないときは、フォルダーを指すリンクもふつうのファイルと同じく unlink で消える。フォルダーとして消すと失敗する (#443)
+            if (!OperatingSystem.IsWindows())
+            {
+                File.Delete(path);
+            }
+            else if (toFolder || Directory.Exists(path))
             {
                 Directory.Delete(path);
             }
@@ -906,6 +1025,15 @@ internal static class LinkExtractor
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool MoveFileExW(string from, string to, uint flags);
+
+    [DllImport("libc", EntryPoint = "rename", SetLastError = true)]
+    private static extern int RenameUnix(string from, string to);
+
+    [DllImport("libc", EntryPoint = "renamex_np", SetLastError = true)]
+    private static extern int RenameExclusiveMac(string from, string to, uint flags);
+
+    [DllImport("libc", EntryPoint = "renameat2", SetLastError = true)]
+    private static extern int RenameAt2(int fromDirectory, string from, int toDirectory, string to, uint flags);
 
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
