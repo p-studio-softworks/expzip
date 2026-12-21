@@ -187,6 +187,45 @@ public sealed class DictionaryLimitTests : IDisposable
         Assert.Throws<DamagedDataException>(() => CompressedFile.OpenContent(path, ArchiveFormat.Xz).Dispose());
     }
 
+    [Fact]
+    public void 索引の件数が大きく偽られていても最初から大きなメモリーを取らない()
+    {
+        // 件数 400 万件 (1 件 2 バイトとして索引の長さに収まる)。中身は 0 なので、1 件目で壊れているとわかる。
+        // 前は件数のぶん (8 バイト × 400 万 = 32 MB) を、読み始める前に取っていた
+        const int count = 4_000_000;
+        var indexLength = (2 * count) + 8;
+        var bytes = new byte[12 + indexLength + 12];
+        HeaderMagicTo(bytes);
+        bytes[12] = 0x00;
+        var position = 13;
+        for (var value = (uint)count; ; value >>= 7)
+        {
+            if (value < 0x80)
+            {
+                bytes[position] = (byte)value;
+                break;
+            }
+
+            bytes[position++] = (byte)(value | 0x80);
+        }
+
+        var footer = bytes.AsSpan(12 + indexLength);
+        BinaryPrimitives.WriteUInt32LittleEndian(footer[4..], (uint)((indexLength / 4) - 1));
+        footer[10] = (byte)'Y';
+        footer[11] = (byte)'Z';
+
+        using var stream = new MemoryStream(bytes);
+        var before = GC.GetAllocatedBytesForCurrentThread();
+
+        Assert.Throws<DamagedDataException>(() => XzDictionary.Check(stream));
+
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        Assert.True(allocated < 1024 * 1024, $"{allocated:N0} バイトを取った");
+    }
+
+    private static void HeaderMagicTo(byte[] bytes)
+        => new byte[] { 0xFD, 0x37, 0x7A, 0x58, 0x5A, 0x00, 0x00, 0x00 }.CopyTo(bytes, 0);
+
     private string WriteXz(byte[] bytes, string extension = "xz")
     {
         var path = PathOf($"{Guid.NewGuid():N}.{extension}");

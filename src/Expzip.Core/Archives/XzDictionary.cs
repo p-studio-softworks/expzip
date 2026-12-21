@@ -149,7 +149,8 @@ internal static class XzDictionary
             throw new InvalidDataException();
         }
 
-        var blocks = new List<long>((int)count);
+        // 件数は索引の長さで抑えてあるが、偽の大きな索引で最初から大きく取らせない。足りなければ List が広げる
+        var blocks = new List<long>((int)Math.Min(count, 1024));
         for (var i = 0UL; i < count; i++)
         {
             var unpadded = ReadNumber(reader);
