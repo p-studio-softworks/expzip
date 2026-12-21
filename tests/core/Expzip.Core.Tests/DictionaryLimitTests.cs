@@ -120,6 +120,23 @@ public sealed class DictionaryLimitTests : IDisposable
     }
 
     [Fact]
+    public void 空の流れを大量に繋げたxzでもスタックを溢れさせずに最初の流れまでたどる()
+    {
+        // 空の流れは 1 本 32 バイト。ループの中で stackalloc していたころは、1 本ごとに
+        // 22 バイトずつスタックが積み上がり、20 万本で 1 MB のスタックを超えて落ちていた
+        var empty = XzSample.Stream();
+        var many = new byte[empty.Length * 200_000];
+        for (var offset = 0; offset < many.Length; offset += empty.Length)
+        {
+            empty.CopyTo(many, offset);
+        }
+
+        var path = WriteXz([.. XzSample.Stream((40, "AAAA"u8.ToArray())), .. many]);
+
+        Assert.Throws<ArchiveTooLargeException>(() => CompressedFile.OpenContent(path, ArchiveFormat.Xz).Dispose());
+    }
+
+    [Fact]
     public void 辞書が大きすぎるtar_xzは読む前に断る()
     {
         var path = WriteXz(XzSample.Stream((40, new byte[1024])), "tar.xz");

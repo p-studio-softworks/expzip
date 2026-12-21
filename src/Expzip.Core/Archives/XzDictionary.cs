@@ -55,7 +55,11 @@ internal static class XzDictionary
     private static void Walk(Stream stream, long start)
     {
         var end = stream.Length;
+        // ループの中で stackalloc すると、流れの数だけスタックが積み上がる。
+        // 小さな流れを大量に繋いだファイルでスタックを溢れさせないよう、ここで 1 回だけ取る
         Span<byte> four = stackalloc byte[4];
+        Span<byte> footer = stackalloc byte[StreamFooterLength];
+        Span<byte> magic = stackalloc byte[6];
 
         // 後ろから 1 本ずつたどる
         while (end > start)
@@ -79,7 +83,6 @@ internal static class XzDictionary
                 throw new InvalidDataException();
             }
 
-            Span<byte> footer = stackalloc byte[StreamFooterLength];
             stream.Position = end - StreamFooterLength;
             stream.ReadExactly(footer);
             if (footer[10] != (byte)'Y' || footer[11] != (byte)'Z')
@@ -108,7 +111,6 @@ internal static class XzDictionary
                 throw new InvalidDataException();
             }
 
-            Span<byte> magic = stackalloc byte[6];
             stream.Position = streamStart;
             stream.ReadExactly(magic);
             if (!magic.SequenceEqual(HeaderMagic))
