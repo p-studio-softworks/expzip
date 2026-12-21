@@ -205,8 +205,13 @@ internal sealed class ExtractOverwrite
     /// 「作る前に無かった」ではなく、Windows が「作った」と答えた段だけを覚える。無いと見てから作るまでの間に、
     /// ほかのプログラムが同じ名前のフォルダーを作っても、それを今回作ったものと取り違えない。
     /// </remarks>
+    /// <exception cref="ReservedNameException">途中を含め、どれかのフォルダーの名前が装置を指す場合 (#517)。</exception>
     public void CreateFolder(string directory)
     {
+        // 1 段ずつ作るときは \\?\ を付けるので、NUL などの名前のフォルダーができてしまう。付けないときも分かりにくい理由で失敗する
+        ReservedNameException.ThrowIfAnyReserved(
+            Path.IsPathFullyQualified(directory) ? directory : Path.Combine(Environment.CurrentDirectory, directory));
+
         if (!(_approved is not null || RecordCreated))
         {
             Directory.CreateDirectory(directory);

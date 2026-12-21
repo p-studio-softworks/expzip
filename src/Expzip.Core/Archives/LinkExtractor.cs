@@ -320,6 +320,8 @@ internal static class LinkExtractor
             return null;
         }
 
+        // 一時的な名前で作ってから名前を変えるので、作る時点では装置の名前に当たらない。先に確かめる (#517)
+        ReservedNameException.ThrowIfAnyReserved(path);
         state.Overwrite.CreateFolder(Path.GetDirectoryName(path)!);
         var temporary = AtomicFile.TemporaryPathFor(path);
 
@@ -418,6 +420,8 @@ internal static class LinkExtractor
             return null;
         }
 
+        // リンクの名前も、NUL などの装置を指す名前なら置かない (#517)。フォルダーは CreateFolder が確かめる
+        ReservedNameException.ThrowIfAnyReserved(path);
         state.Overwrite.CreateFolder(Path.GetDirectoryName(path)!);
 
         if (link.Kind == RarLinkKind.HardLink)

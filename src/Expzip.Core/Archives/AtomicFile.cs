@@ -193,8 +193,9 @@ internal sealed class AtomicFile : IDisposable
     /// </param>
     public static AtomicFile CreateForExtraction(string target, bool overwrite, string? zone, Func<string, bool>? approved = null)
     {
-        // 直接書くときは装置の名前の判定を通らない形 (\\?\) で開くので、先に尋ねる
-        if (ReservedNameException.IsReserved(Path.GetFullPath(target)))
+        // 直接書くときは装置の名前の判定を通らない形 (\\?\) で開くので、先に尋ねる。途中のフォルダーも見る (#517)
+        if (ReservedNameException.IsAnyReserved(
+                Path.IsPathFullyQualified(target) ? target : Path.Combine(Environment.CurrentDirectory, target)))
         {
             throw new ReservedNameException(target);
         }
