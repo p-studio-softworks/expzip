@@ -23,15 +23,13 @@ internal readonly record struct CabEntry(string Name, long Length, DateTime Last
 /// <para>
 /// <c>cabinet.dll</c> は、ファイルの読み書きをこちらの関数で行わせる作り。
 /// 開くファイルを名前ではなく印で渡し、こちらで本物に結び付ける。書庫の中に書かれた
-/// 名前でディスクに直接書かせることは無い。取り出した中身はいったん手元に受け、
-/// ほかの形式と同じ道筋 (<see cref="ExtractState"/>) で書き出す。
+/// 名前でディスクに直接書かせることは無い。取り出した中身は、受け取る側 (<see cref="ExtractState"/> など) が
+/// 読む流れへそのまま流し、ほかの形式と同じ道筋で書き出す。いったん全部を一時ファイルに受けてから写すと、
+/// 同じ中身を 2 回書き、上限の数え方も書き出しと別になる (#516)。
 /// </para>
 /// </remarks>
 internal static class CabReader
 {
-    /// <summary>メモリに受ける大きさの上限。これより大きいものは一時ファイルに受ける。</summary>
-    private const long InMemoryLimit = 16 * 1024 * 1024;
-
     /// <summary>CAB のしるし。</summary>
     public static bool IsCab(string path)
     {
@@ -222,10 +220,9 @@ internal static class CabReader
         private const string First = "0";
 
         private readonly Dictionary<nint, Stream> _files = [];
-        private readonly Dictionary<nint, CabEntry> _entries = [];
+        private readonly Dictionary<nint, Receiver> _receivers = [];
         private nint _next = 1;
         private Exception? _failure;
-        private long _stagedBytes;
 
         // 呼び戻される関数。読み取りの間、捨てられないよう持っておく
         private readonly Native.Alloc _alloc = static size => Marshal.AllocHGlobal((nint)size);
@@ -307,6 +304,15 @@ internal static class CabReader
                 }
 
                 Marshal.FreeHGlobal(error);
+
+                // 途中で打ち切られたファイルは、受け取る側に失敗として伝え、後始末 (書きかけを消す) を終えるまで待つ。
+                // 終わりとして伝えると、途中までの中身が取り出せたことになる
+                foreach (var receiver in _receivers.Values)
+                {
+                    receiver.Abandon(_failure);
+                }
+
+                _receivers.Clear();
 
                 foreach (var file in _files.Values)
                 {
@@ -460,14 +466,16 @@ internal static class CabReader
             {
                 cancellationToken.ThrowIfCancellationRequested();
 
-                if (_entries.ContainsKey(handle))
-                {
-                    _stagedBytes += count;
-                    CancellableCopy.CheckStagedBytes(_stagedBytes);
-                }
-
                 var bytes = Buffer(count);
                 Marshal.Copy(buffer, bytes, 0, (int)count);
+
+                // 取り出すファイルの中身は、受け取る側へそのまま流す。上限は受け取る側が書くときに数える (#516)
+                if (_receivers.TryGetValue(handle, out var receiver))
+                {
+                    receiver.Write(bytes.AsSpan(0, (int)count));
+                    return count;
+                }
+
                 _files[handle].Write(bytes, 0, (int)count);
                 return count;
             }
@@ -571,32 +579,21 @@ internal static class CabReader
                 return 0;
             }
 
-            Stream sink = entry.Length <= InMemoryLimit
-                ? new MemoryStream((int)entry.Length)
-                : new FileStream(
-                    Path.Combine(Path.GetTempPath(), $"Expzip-{Guid.NewGuid():N}.tmp"),
-                    FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None, 81920,
-                    FileOptions.DeleteOnClose);
-
-            var handle = Register(sink);
-            _entries[handle] = entry;
+            // 受け取る側は別のスレッドで動かし、cabinet.dll が書くたびにそこへ流す
+            var handle = _next++;
+            _receivers[handle] = new Receiver(entry, done);
             return handle;
         }
 
-        /// <summary>1 ファイルの終わり。受けた中身を渡してから閉じる。</summary>
+        /// <summary>1 ファイルの終わり。受け取る側に終わりを伝え、受け取り終えるのを待つ。</summary>
         private nint EndFile(IntPtr info)
         {
             var handle = Marshal.ReadIntPtr(info, Native.HandleAt);
 
-            if (!_files.Remove(handle, out var content) || !_entries.Remove(handle, out var entry))
+            if (_receivers.Remove(handle, out var receiver))
             {
-                return 1;
-            }
-
-            using (content)
-            {
-                content.Position = 0;
-                done(entry, content);
+                // 受け取る側の失敗はそのまま返す。知らせの受け口が読み取りを打ち切らせる
+                receiver.Finish();
             }
 
             return 1;
@@ -636,6 +633,218 @@ internal static class CabReader
             catch (ArgumentOutOfRangeException)
             {
                 return default;
+            }
+        }
+    }
+
+    /// <summary>
+    /// 1 ファイルの中身を、cabinet.dll が書くそばから受け取る側へ渡す (#516)。
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// 受け取る側 (<c>done</c>) は別のスレッドで動き、渡した流れを読む。cabinet.dll の書き込みは、
+    /// 渡しきれていない量が <see cref="Capacity"/> を超えると、受け取る側が読むまで待つ。
+    /// 中身をどこにも溜めないので、同じ中身を 2 回書かない。
+    /// </para>
+    /// <para>
+    /// 受け取る側が読まずに終えたとき (飛ばす、上書きしない) や読むのをやめたときは、残りを捨てる。
+    /// 受け取る側が失敗したら、次の書き込みで cabinet.dll に失敗を返して読み取りを打ち切らせる。
+    /// 実行の文脈 (書き出しの上限など) は受け取る側に引き継がれる。
+    /// </para>
+    /// </remarks>
+    private sealed class Receiver
+    {
+        /// <summary>渡しきれていない中身の上限。cabinet.dll は 32 KB ずつ書く。</summary>
+        private const int Capacity = 1024 * 1024;
+
+        private readonly object _gate = new();
+        private readonly Queue<byte[]> _chunks = new();
+        private readonly Task _task;
+        private int _queued;
+        private bool _writerDone;
+        private bool _readerDone;
+        private Exception? _writerFailure;
+
+        public Receiver(CabEntry entry, Action<CabEntry, Stream> done)
+        {
+            _task = Task.Run(() =>
+            {
+                try
+                {
+                    using var content = new ReceiverStream(this, entry.Length);
+                    done(entry, content);
+                }
+                finally
+                {
+                    StopReading();
+                }
+            });
+        }
+
+        /// <summary>cabinet.dll が書いた中身を渡す。受け取る側が失敗していれば、その例外を投げる。</summary>
+        public void Write(ReadOnlySpan<byte> data)
+        {
+            lock (_gate)
+            {
+                while (_queued >= Capacity && !_readerDone)
+                {
+                    Monitor.Wait(_gate);
+                }
+
+                if (!_readerDone)
+                {
+                    _chunks.Enqueue(data.ToArray());
+                    _queued += data.Length;
+                    Monitor.PulseAll(_gate);
+                    return;
+                }
+            }
+
+            // 受け取る側は終えている。失敗していれば打ち切らせ、そうでなければ残りを捨てる
+            if (_task.IsCompleted)
+            {
+                ThrowIfFailed();
+            }
+        }
+
+        /// <summary>ファイルの終わり。受け取る側が終えるのを待ち、失敗していればその例外を投げる。</summary>
+        public void Finish()
+        {
+            lock (_gate)
+            {
+                _writerDone = true;
+                Monitor.PulseAll(_gate);
+            }
+
+            _task.GetAwaiter().GetResult();
+        }
+
+        /// <summary>読み取りが途中で打ち切られた。受け取る側に失敗として伝え、終えるのを待つ。例外は投げない。</summary>
+        public void Abandon(Exception? reason)
+        {
+            lock (_gate)
+            {
+                // 中止は中止として伝える。壊れていると言うと、中止したのに失敗が残る
+                _writerFailure = reason is OperationCanceledException
+                    ? new OperationCanceledException()
+                    : new DamagedDataException(reason ?? new IOException());
+                _writerDone = true;
+                Monitor.PulseAll(_gate);
+            }
+
+            try
+            {
+                _task.GetAwaiter().GetResult();
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                // 読み取りを打ち切った理由のほうを伝える
+            }
+        }
+
+        private void ThrowIfFailed() => _task.GetAwaiter().GetResult();
+
+        private void StopReading()
+        {
+            lock (_gate)
+            {
+                _readerDone = true;
+                _chunks.Clear();
+                _queued = 0;
+                Monitor.PulseAll(_gate);
+            }
+        }
+
+        /// <summary>次の塊を受け取る。終わりなら <see langword="null"/>。</summary>
+        private byte[]? Take()
+        {
+            lock (_gate)
+            {
+                while (_chunks.Count == 0 && !_writerDone)
+                {
+                    Monitor.Wait(_gate);
+                }
+
+                if (_chunks.Count > 0)
+                {
+                    var chunk = _chunks.Dequeue();
+                    _queued -= chunk.Length;
+                    Monitor.PulseAll(_gate);
+                    return chunk;
+                }
+
+                return _writerFailure is { } failure ? throw failure : null;
+            }
+        }
+
+        /// <summary>受け取る側が読む流れ。大きさは CAB に書かれた値。</summary>
+        private sealed class ReceiverStream(Receiver owner, long length) : Stream
+        {
+            private byte[]? _current;
+            private int _offset;
+            private long _position;
+            private bool _ended;
+
+            public override bool CanRead => true;
+
+            public override bool CanSeek => false;
+
+            public override bool CanWrite => false;
+
+            public override long Length => length;
+
+            public override long Position
+            {
+                get => _position;
+                set => throw new NotSupportedException();
+            }
+
+            public override int Read(byte[] buffer, int offset, int count) => Read(buffer.AsSpan(offset, count));
+
+            public override int Read(Span<byte> buffer)
+            {
+                if (buffer.IsEmpty || _ended)
+                {
+                    return 0;
+                }
+
+                if (_current is null || _offset == _current.Length)
+                {
+                    _current = owner.Take();
+                    _offset = 0;
+
+                    if (_current is null)
+                    {
+                        _ended = true;
+                        return 0;
+                    }
+                }
+
+                var count = Math.Min(buffer.Length, _current.Length - _offset);
+                _current.AsSpan(_offset, count).CopyTo(buffer);
+                _offset += count;
+                _position += count;
+                return count;
+            }
+
+            public override void Flush()
+            {
+            }
+
+            public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+
+            public override void SetLength(long value) => throw new NotSupportedException();
+
+            public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+            protected override void Dispose(bool disposing)
+            {
+                if (disposing)
+                {
+                    owner.StopReading();
+                }
+
+                base.Dispose(disposing);
             }
         }
     }

@@ -25,10 +25,11 @@ internal static class CancellableCopy
         return budget;
     }
 
+    /// <remarks>
+    /// 書き出す前に中身をいったん受ける形式も、受けた量ではなく書き出した量だけを、この累計で数える。
+    /// CAB は受けずに書き出す側へそのまま流す (#516)。
+    /// </remarks>
     private static void ConsumeBudget(int bytes) => CurrentBudget.Value?.Consume(bytes);
-
-    /// <summary>CAB / MSI など一時受け皿へ先に書き出す形式で、受け皿の累計書き出し量が上限を超えたら即打ち切る (#494)。</summary>
-    internal static void CheckStagedBytes(long stagedBytes) => CurrentBudget.Value?.CheckStaged(stagedBytes);
 
     /// <summary>
     /// 中断要求を確認しながらコピーする。
@@ -329,15 +330,6 @@ internal sealed class ExtractByteBudget(long limit, Action restore) : IDisposabl
         }
 
         if (Interlocked.Add(ref _written, bytes) > limit)
-        {
-            Interlocked.Exchange(ref _exceeded, 1);
-            throw new OperationCanceledException();
-        }
-    }
-
-    internal void CheckStaged(long stagedBytes)
-    {
-        if (stagedBytes > limit)
         {
             Interlocked.Exchange(ref _exceeded, 1);
             throw new OperationCanceledException();

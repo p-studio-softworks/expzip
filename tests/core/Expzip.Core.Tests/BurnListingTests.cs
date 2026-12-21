@@ -10,7 +10,7 @@ namespace Expzip.Tests;
 /// </summary>
 public sealed class BurnListingTests : IDisposable
 {
-    /// <summary>画面の部品の大きさ。CAB の中身はメモリーに受ける (16 MB まで) ので、伸長すればその分だけ確保する。</summary>
+    /// <summary>画面の部品の大きさ。伸長すれば、そのぶんの中身を受け取る側へ渡す。</summary>
     private const int UxLength = 12 * 1024 * 1024;
 
     private readonly string _root = Directory.CreateDirectory(
@@ -55,7 +55,8 @@ public sealed class BurnListingTests : IDisposable
         var cab = MakeCab("big.cab", compress: false, ("big", new byte[UxLength]));
         using var cancellation = new CancellationTokenSource();
         long read = 0;
-        var visited = false;
+        long received = 0;
+        Exception? stopped = null;
 
         Assert.ThrowsAny<OperationCanceledException>(() => CabReader.Visit(
             () => new WatchedStream(File.OpenRead(cab), count =>
@@ -68,10 +69,29 @@ public sealed class BurnListingTests : IDisposable
             }),
             siblingFolder: null,
             wanted: static _ => true,
-            (_, _) => visited = true,
+            (_, open) =>
+            {
+                // 中身は伸長するそばから届く (#516)。中断されたら、終わりではなく中止として届く
+                using var content = open();
+                var buffer = new byte[81920];
+                try
+                {
+                    int got;
+                    while ((got = content.Read(buffer)) > 0)
+                    {
+                        received += got;
+                    }
+                }
+                catch (Exception ex)
+                {
+                    stopped = ex;
+                    throw;
+                }
+            },
             cancellation.Token));
 
-        Assert.False(visited);
+        Assert.IsType<OperationCanceledException>(stopped);
+        Assert.True(received < UxLength, $"中断したのに {received:N0} バイトを最後まで受け取った");
         Assert.True(read < UxLength / 2, $"中断までに {read:N0} バイトを読んだ");
     }
 
