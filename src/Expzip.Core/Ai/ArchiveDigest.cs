@@ -138,7 +138,7 @@ internal sealed record ArchiveDigest(
 
         int byCount = 0, bySize = 0, tooLong = 0;
 
-        // フォルダ。読み取ってほしいのは構成なので、数では端折らない (上限まで)
+        // フォルダー。読み取ってほしいのは構成なので、数では端折らない (上限まで)
         writer.Line(Strings.RuleDigestFolders(folders.Count));
         var shown = new List<ArchiveFolder>();
         var items = new List<string>();
@@ -147,7 +147,7 @@ internal sealed record ArchiveDigest(
         {
             var folder = folders[at];
 
-            // 出せなかったフォルダの中身は、出せなかった訳で端折った数に入れる
+            // 出せなかったフォルダーの中身は、出せなかった訳で端折った数に入れる
             if (at >= MaxFolders)
             {
                 byCount += folder.Files.Count;
