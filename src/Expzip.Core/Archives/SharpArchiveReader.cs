@@ -196,7 +196,7 @@ internal static class SharpArchiveReader
                     ? null
                     : new ListedLink(
                         folderKind,
-                        entry.LinkTarget is { Length: <= ArchiveLinks.MaxTarget } folderTarget ? folderTarget : null,
+                        entry.LinkTarget is { } folderTarget && ArchiveLinks.FitsTarget(folderTarget) ? folderTarget : null,
                         folderKind == RarLinkKind.HardLink ? false : null,
                         Unsupported: folderKind == RarLinkKind.LegacyUnixSymbolicLink);
                 sequence.Add(done, key, folder: true, folderLink);
@@ -217,7 +217,7 @@ internal static class SharpArchiveReader
                 else
                 {
                     var link = new ListedLink(
-                        kind, entry.LinkTarget is { Length: <= ArchiveLinks.MaxTarget } target ? target : null,
+                        kind, entry.LinkTarget is { } target && ArchiveLinks.FitsTarget(target) ? target : null,
                         kind == RarLinkKind.HardLink ? false : null, Unsupported: kind == RarLinkKind.LegacyUnixSymbolicLink);
                     linkTable[key] = link;
                     sequence.Add(done, key, folder: false, link);

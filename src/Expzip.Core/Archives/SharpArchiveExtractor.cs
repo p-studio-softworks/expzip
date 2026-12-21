@@ -546,7 +546,7 @@ internal static class SharpArchiveExtractor
                     // 種類を読めなかった。シンボリックリンクかハードリンクか分からないので展開しない
                     state.FailLink(key, Strings.LinkKindNotExtracted);
                 }
-                else if (entry.LinkTarget is not { Length: > 0 and <= ArchiveLinks.MaxTarget } target)
+                else if (entry.LinkTarget is not { Length: > 0 } target || !ArchiveLinks.FitsTarget(target))
                 {
                     state.FailLink(key, Strings.LinkTargetUnreadable);
                 }

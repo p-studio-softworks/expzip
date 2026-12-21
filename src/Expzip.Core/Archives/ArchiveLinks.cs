@@ -41,8 +41,15 @@ internal sealed record CollectedLink(string Name, string Target, bool ToFolder);
 /// </summary>
 internal static class ArchiveLinks
 {
-    /// <summary>指す先として読む長さの上限。これより長いものは展開しない。</summary>
+    /// <summary>指す先として読む長さの上限 (UTF-8 のバイト数)。これより長いものは展開しない。</summary>
     public const int MaxTarget = 4096;
+
+    /// <summary>
+    /// 見出しから文字として読んだ指す先 (tar) が、上限の中か (#518)。中身から読む形式 (ZIP、7z) と同じく、UTF-8 のバイト数で比べる。
+    /// </summary>
+    /// <remarks>文字数で比べると、日本語の指す先では中身から読む形式の 3 倍まで通っていた。</remarks>
+    public static bool FitsTarget(string target)
+        => target.Length <= MaxTarget && Encoding.UTF8.GetByteCount(target) <= MaxTarget;
 
     /// <summary>7z の、Unix の属性があることを示す印 (FILE_ATTRIBUTE_UNIX_EXTENSION)。上位 16 ビットが Unix の mode。</summary>
     private const uint SevenZipUnixExtension = 0x8000;
