@@ -198,7 +198,7 @@ Here is how Expzip deals with problems that are well known in archivers.
 **What is not done yet** (listed openly)
 
 - **The executable has no digital signature**. The first time you run it, Windows may show a warning (SmartScreen)
-- Expzip does not check **whether the destination folder already contains a hidden route to somewhere else**
+- **If the destination folder already contains a hidden route to somewhere else**, Expzip asks before extracting. If you answer "Yes", files are written beyond that route. When a self-extracting archive is extracted on the recipient's PC, it does not ask
 - **Files that are too large cannot be virus-checked**. In that case Expzip says they could not be checked
 - **Passwords are remembered only while Expzip is running**. They are never saved to a file, but they do stay in memory while it runs
 - Files taken out temporarily are deleted on exit, but **they cannot be deleted while another program still has them open**. Those are deleted the next time Expzip starts
