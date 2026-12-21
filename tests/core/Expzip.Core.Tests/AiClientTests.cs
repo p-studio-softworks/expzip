@@ -24,13 +24,13 @@ public sealed class AiClientTests
     [InlineData("http://127.1.2.3/v1", "http://127.1.2.3/v1/chat/completions")]
     [InlineData("http://[::1]:8080/v1", "http://[::1]:8080/v1/chat/completions")]
     // この PC の外への http も使える。保存するときに確かめ、送る前の画面に示す
-    [InlineData("http://192.168.1.10:11434/v1", "http://192.168.1.10:11434/v1/chat/completions")]
+    [InlineData("http://10.0.0.5:11434/v1", "http://10.0.0.5:11434/v1/chat/completions")]
     [InlineData("http://api.example.com/v1/", "http://api.example.com/v1/chat/completions")]
     public void 使える場所は送り先に整える(string endpoint, string expected)
         => Assert.Equal(expected, AiClient.ToRequestUri(endpoint));
 
     [Theory]
-    [InlineData("http://192.168.1.10:11434/v1", true)]
+    [InlineData("http://10.0.0.5:11434/v1", true)]
     [InlineData("http://api.example.com/v1", true)]
     [InlineData("http://localhost.evil.example/v1", true)]
     [InlineData("http://127.0.0.1.nip.io/v1", true)]

@@ -415,7 +415,7 @@ try {
     $app = Start-Expzip @($libs)
     Open-AiItem $app '書庫のルールを推定…' | Out-Null
     $dialog = Find-Window $app '書庫のルールを推定'
-    Check '窓が開く' ($null -ne $dialog)
+    Check 'ウィンドウが開く' ($null -ne $dialog)
     if ($dialog) {
         $size = (ById $dialog 'PayloadText').Current.Name
         Check '暗号化されていないと言う' ($size -match '(?m)^接続先: 192\.0\.2\.10:8080 \(暗号化されていません\) / モデル名: nise-model\r?$') $size
