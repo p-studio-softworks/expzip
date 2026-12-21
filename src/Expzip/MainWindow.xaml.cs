@@ -10461,6 +10461,12 @@ public partial class MainWindow : Window
             text += " / " + Strings.RuleAuditSkippedShort(audit.Skipped.Count, audit.RuleCount);
         }
 
+        // 時間切れで一部を調べられなかったルールも、数だけは言う (#519)
+        if (audit is { TimedOut.Count: > 0 })
+        {
+            text += " / " + Strings.RuleAuditTimedOutShort(audit.TimedOut.Count);
+        }
+
         return text;
     }
 

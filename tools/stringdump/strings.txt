@@ -2575,6 +2575,14 @@ RuleAuditSource (rules: 5, from: 見本.zip, at: 2026-09-10 14:30)
   ja  5 件のルールで検査しました (お手本: ⟦見本.zip⟧、2026/09/10 14:30)。
   en  Applied 5 rule(s) (learned from ⟦見本.zip⟧ on 2026/09/10 14:30).
 
+RuleAuditTimedOut (rules: 5)
+  ja  ただし、5 件のルールは、名前を調べるのに時間がかかりすぎたため、一部の項目を調べられませんでした。
+  en  However, 5 rule(s) could not check some items, because checking the names took too long.
+
+RuleAuditTimedOutShort (rules: 5)
+  ja  5 件のルールは一部を調べられませんでした
+  en  5 rule(s) could not check some items
+
 RuleAuditTitle (archiveName: 資料.zip)
   ja  ルールの検査結果 - ⟦資料.zip⟧
   en  Rule check - ⟦資料.zip⟧
@@ -2966,6 +2974,10 @@ RuleNotAppliedUnreadable
 RuleNothingToCheck
   ja  対象なし
   en  Nothing to check
+
+RulePartlyChecked
+  ja  一部を調べられなかった
+  en  Some items not checked
 
 RulePayload (bytes: 18432, byCount: 3, maxNames: 3, bySize: 3, maxKilobytes: 3, tooLong: 3, maxNameBytes: 3)
   ja  送信する名前は最大 3 個のため、3 個は送信しません。送信する量は合計 3 KB までのため、名前 3 個は送信しません。名前かフォルダーのパスが 3 バイトを超えるため、3 個は送信しません。合計 18,432 バイトです。

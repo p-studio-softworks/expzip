@@ -61,10 +61,11 @@ internal static class RuleChecker
         {
             var missing = new List<string>();
             var places = 0;
+            var timedOut = 0;
 
             EachFolder(contents.Root, folder =>
             {
-                if (!Here(rule, folder.FullPath))
+                if (!Here(rule, folder.FullPath, ref timedOut))
                 {
                     return;
                 }
@@ -78,7 +79,7 @@ internal static class RuleChecker
             });
 
             // 場所に合うフォルダが1つも無ければ、あるべきかどうかを言えない
-            return new RuleResult(rule, missing.Count == 0, missing, places);
+            return new RuleResult(rule, missing.Count == 0, missing, places, timedOut);
         }
 
         var deep = wanted.Contains('/');
@@ -112,48 +113,91 @@ internal static class RuleChecker
         {
             var missing = new List<string>();
             var places = 0;
+            var timedOut = 0;
 
             EachFolder(contents.Root, folder =>
             {
-                if (!Here(rule, folder.FullPath))
+                if (!Here(rule, folder.FullPath, ref timedOut))
                 {
                     return;
                 }
 
                 places++;
 
-                var shown = (rule.Scope != RuleScope.Folders
-                        && folder.Files.Any(f => Fits(shape, f.Name)))
-                    || (rule.Scope != RuleScope.Files
-                        && folder.Folders.Any(f => Fits(shape, f.Name)));
+                var names = (rule.Scope != RuleScope.Folders ? folder.Files.Select(static f => f.Name) : [])
+                    .Concat(rule.Scope != RuleScope.Files ? folder.Folders.Select(static f => f.Name) : []);
+                var unsure = 0;
+                var shown = false;
 
-                if (!shown)
+                foreach (var name in names)
                 {
-                    missing.Add(folder.FullPath);
+                    if (Fits(shape, name) is not { } fits)
+                    {
+                        unsure++;
+                        continue;
+                    }
+
+                    if (fits)
+                    {
+                        shown = true;
+                        break;
+                    }
                 }
+
+                if (shown)
+                {
+                    return;
+                }
+
+                // 調べきれなかった名前があれば、足りないとは言えない (#519)
+                if (unsure > 0)
+                {
+                    timedOut += unsure;
+                    return;
+                }
+
+                missing.Add(folder.FullPath);
             });
 
-            return new RuleResult(rule, missing.Count == 0, missing, places);
+            return new RuleResult(rule, missing.Count == 0, missing, places, timedOut);
         }
 
         var found = false;
+        var undecided = 0;
 
         Walk(contents.Root, rule.Scope == RuleScope.Root, (_, _, name, isFolder) =>
         {
-            if ((rule.Scope == RuleScope.Folders && !isFolder)
+            if (found
+                || (rule.Scope == RuleScope.Folders && !isFolder)
                 || (rule.Scope == RuleScope.Files && isFolder))
             {
                 return;
             }
 
-            found |= Fits(shape, name);
+            if (Fits(shape, name) is { } fits)
+            {
+                found = fits;
+            }
+            else
+            {
+                undecided++;
+            }
         });
 
-        return new RuleResult(rule, found, [], 1);
+        // 見つからなくても、調べきれなかった名前があれば、無いとは言えない (#519)
+        return found
+            ? new RuleResult(rule, true, [], 1)
+            : new RuleResult(rule, undecided > 0, [], 1, undecided);
     }
 
-    /// <summary>その形に当たるか。時間切れは当たらなかったほうへ倒す (#83)。</summary>
-    private static bool Fits(Regex shape, string name)
+    /// <summary>その形に当たるか。時間切れは <see langword="null"/> (#519)。</summary>
+    /// <remarks>
+    /// **時間切れは、合うとも合わないとも決めない。**どちらかに倒すと、違反の有無が
+    /// 時間切れで決まってしまう。以前は「名前の形」(<see cref="Pattern"/>) は合うほうへ、
+    /// 「この形のものがある」は合わないほうへ倒していて、向きも揃っていなかった。
+    /// 呼ぶ側は違反に数えずに、<see cref="RuleResult.TimedOut"/> として数える。
+    /// </remarks>
+    private static bool? Fits(Regex shape, string name)
     {
         try
         {
@@ -161,7 +205,7 @@ internal static class RuleChecker
         }
         catch (RegexMatchTimeoutException)
         {
-            return false;
+            return null;
         }
     }
 
@@ -212,6 +256,7 @@ internal static class RuleChecker
     {
         var violations = new List<string>();
         var applied = 0;
+        var timedOut = 0;
 
         Walk(contents.Root, rootOnly: false, (parent, path, name, isFolder) =>
         {
@@ -221,7 +266,7 @@ internal static class RuleChecker
                 return;
             }
 
-            if (!Here(rule, parent))
+            if (!Here(rule, parent, ref timedOut))
             {
                 return;
             }
@@ -234,7 +279,7 @@ internal static class RuleChecker
             }
         });
 
-        return new RuleResult(rule, violations.Count == 0, violations, applied);
+        return new RuleResult(rule, violations.Count == 0, violations, applied, timedOut);
     }
 
     /// <summary>「名前がこの形」を見る。外れたものが違反。</summary>
@@ -247,6 +292,7 @@ internal static class RuleChecker
 
         var violations = new List<string>();
         var applied = 0;
+        var timedOut = 0;
 
         // 場所が指定されていれば、ルート直下かどうかではなく場所で絞る (#81)
         var rootOnly = rule.WherePattern is null && rule.Scope == RuleScope.Root;
@@ -255,27 +301,27 @@ internal static class RuleChecker
         {
             if ((rule.Scope == RuleScope.Folders && !isFolder)
                 || (rule.Scope == RuleScope.Files && isFolder)
-                || !Here(rule, parent))
+                || !Here(rule, parent, ref timedOut))
             {
                 return;
             }
 
             applied++;
 
-            try
+            switch (Fits(pattern, name))
             {
-                if (!pattern.IsMatch(name))
-                {
+                case false:
                     violations.Add(path);
-                }
-            }
-            catch (RegexMatchTimeoutException)
-            {
-                // 時間切れは「守っていない証拠」にはならない。触れずに置く
+                    break;
+
+                case null:
+                    // 時間切れは「守っていない証拠」にはならない。違反にせず、数えて出す (#519)
+                    timedOut++;
+                    break;
             }
         });
 
-        return new RuleResult(rule, violations.Count == 0, violations, applied);
+        return new RuleResult(rule, violations.Count == 0, violations, applied, timedOut);
     }
 
     private static bool Extension(ArchiveRule rule, string name)
@@ -319,23 +365,30 @@ internal static class RuleChecker
     /// 分けて受け取り、分けて当てる。時間切れは当てないほうへ倒す。
     /// </remarks>
     /// <summary>その場所に当たるか。数え上げ (#84) からも使う。</summary>
-    public static bool Inside(ArchiveRule rule, string path) => Here(rule, path);
+    public static bool Inside(ArchiveRule rule, string path)
+    {
+        var timedOut = 0;
+        return Here(rule, path, ref timedOut);
+    }
 
-    private static bool Here(ArchiveRule rule, string parent)
+    /// <remarks>
+    /// 時間切れの場所は当てる先にしない。違反の根拠にしないためで、
+    /// 名前の形の時間切れ (<see cref="Fits"/>) と同じ向き。数は <paramref name="timedOut"/> に足す (#519)。
+    /// </remarks>
+    private static bool Here(ArchiveRule rule, string parent, ref int timedOut)
     {
         if (rule.WherePattern is not { } inside)
         {
             return true;
         }
 
-        try
+        if (Fits(inside, parent) is { } here)
         {
-            return inside.IsMatch(parent);
+            return here;
         }
-        catch (RegexMatchTimeoutException)
-        {
-            return false;
-        }
+
+        timedOut++;
+        return false;
     }
 }
 
@@ -344,5 +397,9 @@ internal static class RuleChecker
 /// <param name="Satisfied">守られていたか。</param>
 /// <param name="Violations">破っている項目の書庫内パス。「必ずある」では空。</param>
 /// <param name="Applied">当てた項目の数。0 なら、この書庫では確かめようがなかった。</param>
+/// <param name="TimedOut">
+/// 正規表現が時間切れになり、調べられなかった項目の数 (#519)。違反には数えない。
+/// 0 でなければ、守られていても「全部を確かめた」とは言えない。
+/// </param>
 internal readonly record struct RuleResult(
-    ArchiveRule Rule, bool Satisfied, IReadOnlyList<string> Violations, int Applied);
+    ArchiveRule Rule, bool Satisfied, IReadOnlyList<string> Violations, int Applied, int TimedOut = 0);

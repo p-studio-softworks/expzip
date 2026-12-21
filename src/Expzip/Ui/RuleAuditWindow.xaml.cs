@@ -198,9 +198,22 @@ public partial class RuleAuditWindow : Window
             : Strings.RuleAuditFound(_audit.BrokenCount, _audit.Unmet.Count);
 
         // 調べられなかったものがあれば、見出しのすぐ下で断る (#178)
+        // 時間切れで一部を調べられなかったものも、同じ場所で断る (#519)
         var skipped = _audit.Skipped.Count;
-        SkippedLine.Text = skipped > 0 ? Strings.RuleAuditSkipped(skipped, _audit.RuleCount) : string.Empty;
-        SkippedLine.Visibility = skipped > 0 ? Visibility.Visible : Visibility.Collapsed;
+        var timedOut = _audit.TimedOut.Count;
+        var lines = new List<string>();
+        if (skipped > 0)
+        {
+            lines.Add(Strings.RuleAuditSkipped(skipped, _audit.RuleCount));
+        }
+
+        if (timedOut > 0)
+        {
+            lines.Add(Strings.RuleAuditTimedOut(timedOut));
+        }
+
+        SkippedLine.Text = string.Join(Environment.NewLine, lines);
+        SkippedLine.Visibility = skipped + timedOut > 0 ? Visibility.Visible : Visibility.Collapsed;
 
         SourceLine.Text = Strings.RuleAuditSource(
             _audit.RuleCount, _audit.LearnedFrom, _audit.LearnedAt);
@@ -277,6 +290,21 @@ public partial class RuleAuditWindow : Window
                 Glyph = GlyphSkipped,
                 AccentKey = string.Empty,
                 KindText = Strings.RuleNoPlace,
+                Target = rule.WhereText,
+                Message = Describe(rule),
+                CanHandle = false,
+            });
+        }
+
+        // 時間切れで一部を調べられなかったものも、同じ形で最後に並べる (#519)
+        foreach (var rule in _audit.TimedOut)
+        {
+            rows.Add(new Row
+            {
+                Marks = _handled,
+                Glyph = GlyphSkipped,
+                AccentKey = string.Empty,
+                KindText = Strings.RulePartlyChecked,
                 Target = rule.WhereText,
                 Message = Describe(rule),
                 CanHandle = false,

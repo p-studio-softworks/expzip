@@ -113,14 +113,15 @@ internal sealed class RuleRow : INotifyPropertyChanged
     {
         var result = RuleChecker.Check(rule, contents);
 
+        // 時間切れで調べきれなかったものは、守られているとも対象なしとも言わない (#519)
         if (result.Applied == 0)
         {
-            return Strings.RuleNothingToCheck;
+            return result.TimedOut > 0 ? Strings.RulePartlyChecked : Strings.RuleNothingToCheck;
         }
 
         if (result.Satisfied)
         {
-            return Strings.RuleHolds;
+            return result.TimedOut > 0 ? Strings.RulePartlyChecked : Strings.RuleHolds;
         }
 
         return result.Violations.Count == 0

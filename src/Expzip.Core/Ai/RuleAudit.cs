@@ -25,6 +25,11 @@ namespace Expzip.Ai;
 /// 黙って飛ばすと、調べて問題が無かったのか、調べられなかったのかが分からない。
 /// 別の作りの書庫に当てると、ほとんどの決まりがここに来る。
 /// </para>
+/// <para>
+/// **正規表現が時間切れになった決まりも別に持つ** (#519)。違反には数えないが、
+/// 守られていても全部を確かめたとは言えない。当てはまる場所が無かったのとは
+/// 理由が違うので、<see cref="Skipped"/> とは混ぜない。
+/// </para>
 /// </remarks>
 internal sealed class RuleAudit
 {
@@ -34,7 +39,8 @@ internal sealed class RuleAudit
         IReadOnlyList<RuleResult> results,
         Dictionary<string, List<ArchiveRule>> broken,
         List<ArchiveRule> unmet,
-        List<ArchiveRule> skipped)
+        List<ArchiveRule> skipped,
+        List<ArchiveRule> timedOut)
     {
         LearnedFrom = learnedFrom;
         LearnedAt = learnedAt;
@@ -42,6 +48,7 @@ internal sealed class RuleAudit
         Broken = broken;
         Unmet = unmet;
         Skipped = skipped;
+        TimedOut = timedOut;
     }
 
     /// <summary>お手本にした書庫の名前。</summary>
@@ -63,6 +70,12 @@ internal sealed class RuleAudit
     /// 当てはまる場所が無く、調べられなかった決まり (#178)。違反には数えない。
     /// </summary>
     public IReadOnlyList<ArchiveRule> Skipped { get; }
+
+    /// <summary>
+    /// 正規表現が時間切れになり、一部の項目を調べられなかった決まり (#519)。
+    /// 時間切れの項目は違反に数えない。ほかの項目の違反はそのまま出す。
+    /// </summary>
+    public IReadOnlyList<ArchiveRule> TimedOut { get; }
 
     /// <summary>当てた決まりの数。</summary>
     public int RuleCount => Results.Count;
@@ -109,13 +122,25 @@ internal sealed class RuleAudit
         var broken = new Dictionary<string, List<ArchiveRule>>(StringComparer.OrdinalIgnoreCase);
         var unmet = new List<ArchiveRule>();
         var skipped = new List<ArchiveRule>();
+        var timedOut = new List<ArchiveRule>();
 
         foreach (var result in results)
         {
-            // 当てる先が無い。守られているとも破られているとも言えない (#178)
+            // 時間切れで調べきれなかった。当てる先が無かったのとは別に数える (#519)
+            if (result.TimedOut > 0)
+            {
+                timedOut.Add(result.Rule);
+            }
+
+            // 当てる先が無い。守られているとも破られているとも言えない (#178)。
+            // 場所の時間切れで当てる先が無くなったものは、時間切れのほうだけに数える
             if (result.Applied == 0)
             {
-                skipped.Add(result.Rule);
+                if (result.TimedOut == 0)
+                {
+                    skipped.Add(result.Rule);
+                }
+
                 continue;
             }
 
@@ -142,7 +167,7 @@ internal sealed class RuleAudit
             }
         }
 
-        return new RuleAudit(learnedFrom, learnedAt, results, broken, unmet, skipped);
+        return new RuleAudit(learnedFrom, learnedAt, results, broken, unmet, skipped, timedOut);
     }
 
     /// <summary>その項目が破っている決まり。破っていなければ <see langword="null"/>。</summary>

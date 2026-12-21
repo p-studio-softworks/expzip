@@ -1404,6 +1404,12 @@ internal static partial class Strings
     /// <summary>当てる先が1つも無い。守られているとは言えない (#26)。</summary>
     public static string RuleNothingToCheck => Pick("対象なし", "Nothing to check");
 
+    /// <summary>
+    /// 正規表現が時間切れになり、一部の項目を調べられなかった (#519)。
+    /// ルールの一覧の当てた結果と、検査結果の行の種類に出す。守られているとは言えない。
+    /// </summary>
+    public static string RulePartlyChecked => Pick("一部を調べられなかった", "Some items not checked");
+
     /// <summary>採らなかった候補が、なぜ採られなかったか (#80)。</summary>
     public static string RuleDropBroken => Pick("除外 (お手本の書庫が守っていない)", "Not taken (model breaks it)");
 
@@ -1675,6 +1681,19 @@ internal static partial class Strings
     public static string RuleAuditSkippedShort(int skipped, int rules) => Pick(
         $"{rules:N0} 件のルールのうち {skipped:N0} 件は調べられませんでした",
         $"{skipped:N0} of {rules:N0} rules could not be checked");
+
+    /// <summary>
+    /// 時間がかかりすぎて、一部の項目を調べられなかったルールの数。検査結果のウィンドウの見出しの下に出す (#519)。
+    /// 違反には数えていないので、違反が無くても全部を確かめたとは思わせない。
+    /// </summary>
+    public static string RuleAuditTimedOut(int rules) => Pick(
+        $"ただし、{rules:N0} 件のルールは、名前を調べるのに時間がかかりすぎたため、一部の項目を調べられませんでした。",
+        $"However, {rules:N0} rule(s) could not check some items, because checking the names took too long.");
+
+    /// <summary>時間がかかりすぎて、一部の項目を調べられなかったルールの数。ステータスバーに出す (#519)。</summary>
+    public static string RuleAuditTimedOutShort(int rules) => Pick(
+        $"{rules:N0} 件のルールは一部を調べられませんでした",
+        $"{rules:N0} rule(s) could not check some items");
 
     /// <summary>
     /// ルールのファイルの読み込めないルールの数。メニューから検査したときにステータスバーに出す (#421)。
