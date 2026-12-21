@@ -40,12 +40,7 @@ function Check-Mark($App, [string]$Label, $Done) {
 function Enter-Password($App, [string]$Text) {
     $dialog = Find-Window $App 'パスワード'
     if ($null -eq $dialog) { return $false }
-    $box = ByType $dialog $script:ControlType::Edit | Select-Object -First 1
-    $box.SetFocus()
-    Start-Sleep -Milliseconds 200
-    if ($Text.Length -gt 0) { [System.Windows.Forms.SendKeys]::SendWait($Text) }
-    [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
-    Start-Sleep -Milliseconds 900
+    Send-PasswordKeys $dialog $Text
     return $true
 }
 

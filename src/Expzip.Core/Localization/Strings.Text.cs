@@ -823,6 +823,21 @@ internal static partial class Strings
 
     public static string PasswordCancel => Pick("キャンセル", "Cancel");
 
+    /// <summary>付けるパスワードを、確認のためにもう一度入力してもらう欄の見出し (#527)。</summary>
+    public static string PasswordConfirmPrompt => Pick(
+        "確認のため、もう一度入力してください。",
+        "Enter it again to confirm.");
+
+    /// <summary>確認の欄が 1 つ目の欄と一致しないとき (#527)。</summary>
+    public static string PasswordMismatch => Pick(
+        "2 つの欄のパスワードが一致しません。確認の欄にもう一度入力してください。",
+        "The passwords in the two boxes do not match. Enter it again in the confirmation box.");
+
+    /// <summary>付けるパスワードが短いとき (#527)。止めはせず、知らせるだけ。</summary>
+    public static string PasswordShortWarning(int length) => Pick(
+        $"{length} 文字より短いパスワードは、推測されやすくなります。",
+        $"A password shorter than {length} characters is easier to guess.");
+
     public static string AskPassword(string archiveName) => Pick(
         $"「{archiveName}」はパスワードで保護されています。",
         $"\"{archiveName}\" is protected with a password.");

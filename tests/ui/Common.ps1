@@ -1080,6 +1080,21 @@ function Get-WindowCenter($App) {
 
 # ------------------------------------------------------------------ Windows の窓
 
+# パスワードのウィンドウの欄に打ち込んで、Enter で確定する。伏せ字の欄は値を直接入れられないのでキーで打つ。
+# 付けるパスワードを尋ねるときは、確認の欄 (#527) にも同じものを打つ。$Confirm を渡すと、確認の欄にはそれを打つ
+# ($Confirm に型を付けない。[string] にすると、省いたときの $null が空の文字になる)
+function Send-PasswordKeys($Dialog, [string]$Text, $Confirm = $null) {
+    $boxes = @(ByType $Dialog $script:ControlType::Edit)
+    for ($i = 0; $i -lt $boxes.Count; $i++) {
+        $value = if ($i -gt 0 -and $null -ne $Confirm) { [string]$Confirm } else { $Text }
+        $boxes[$i].SetFocus()
+        Start-Sleep -Milliseconds 200
+        if ($value.Length -gt 0) { [System.Windows.Forms.SendKeys]::SendWait($value) }
+    }
+    [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
+    Start-Sleep -Milliseconds 900
+}
+
 # 保存する窓の名前の欄に入っている値
 function Get-FileDialogName($App, [string]$Title) {
     $dialog = Find-Window $App $Title 15000

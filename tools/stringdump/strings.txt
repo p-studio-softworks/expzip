@@ -2239,9 +2239,17 @@ PasswordCheckUnreadable (reason: C:\Users\user\Desktop\資料.zip へのアク�
       | 
       | ⟦Access to C:\Users\user\Desktop\資料.zip was denied.⟧
 
+PasswordConfirmPrompt
+  ja  確認のため、もう一度入力してください。
+  en  Enter it again to confirm.
+
 PasswordDialogTitle
   ja  パスワード
   en  Password
+
+PasswordMismatch
+  ja  2 つの欄のパスワードが一致しません。確認の欄にもう一度入力してください。
+  en  The passwords in the two boxes do not match. Enter it again in the confirmation box.
 
 PasswordNotSupported
   ja  パスワードが必要です。パスワード付き書庫の展開には対応していません。
@@ -2262,6 +2270,10 @@ PasswordSet
 PasswordSetAes
   ja  パスワードを設定しました (AES-256)
   en  The password was set (AES-256)
+
+PasswordShortWarning (length: 3)
+  ja  3 文字より短いパスワードは、推測されやすくなります。
+  en  A password shorter than 3 characters is easier to guess.
 
 PasswordTooltip
   ja  パスワードを設定・変更・削除

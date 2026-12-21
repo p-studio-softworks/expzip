@@ -138,12 +138,7 @@ $secret = 'Kagi-2026'
 function Answer-Password($App) {
     $dialog = Find-Window $App 'パスワード' 3000
     if ($null -eq $dialog) { return }
-    $box = ByType $dialog $script:ControlType::Edit | Select-Object -First 1
-    $box.SetFocus()
-    Start-Sleep -Milliseconds 200
-    [System.Windows.Forms.SendKeys]::SendWait($secret)
-    [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
-    Start-Sleep -Milliseconds 900
+    Send-PasswordKeys $dialog $secret
 }
 
 function Test-MacDrops([string]$Archive, $App) {

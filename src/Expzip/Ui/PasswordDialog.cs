@@ -1,4 +1,5 @@
 ﻿using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Input;
 using Expzip.Localization;
@@ -14,7 +15,19 @@ namespace Expzip.Ui;
 /// </remarks>
 internal sealed class PasswordDialog : Window
 {
+    /// <summary>これより短いパスワードを付けようとしたら、推測されやすいと知らせる (#527)。</summary>
+    internal const int ShortLength = 8;
+
     private readonly PasswordBox _input;
+
+    /// <summary>これから付けるパスワードを、確認のためにもう一度入力する欄 (#527)。尋ねるだけのときは無い。</summary>
+    private readonly PasswordBox? _confirm;
+
+    /// <summary>パスワードが短いときの知らせ (#527)。</summary>
+    private readonly TextBlock? _shortNote;
+
+    /// <summary>2 つの欄が一致しないときの知らせ (#527)。</summary>
+    private readonly TextBlock? _mismatchNote;
 
     private readonly bool _allowEmpty;
 
@@ -26,11 +39,12 @@ internal sealed class PasswordDialog : Window
 
     /// <summary>
     /// これから付けるパスワードを尋ねる (#63)。空のまま確定でき、その場合は外す意味になる。
+    /// 打ち間違えたまま付けると中身を展開できなくなるので、もう一度入力してもらう (#527)。
     /// </summary>
     public static PasswordDialog Change(Window owner, string message)
-        => new(owner, message, allowEmpty: true);
+        => new(owner, message, allowEmpty: true, confirm: true);
 
-    private PasswordDialog(Window owner, string message, bool allowEmpty)
+    private PasswordDialog(Window owner, string message, bool allowEmpty, bool confirm = false)
     {
         _allowEmpty = allowEmpty;
         Owner = owner;
@@ -85,6 +99,58 @@ internal sealed class PasswordDialog : Window
         var layout = new StackPanel { Margin = new Thickness(16) };
         layout.Children.Add(caption);
         layout.Children.Add(_input);
+
+        if (confirm)
+        {
+            // 知らせの文字の色は決めない。暗い表示やハイコントラストでも、ふつうの文字と同じく読める (仕様書 4.9節)
+            _shortNote = new TextBlock
+            {
+                Text = Strings.PasswordShortWarning(ShortLength),
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0, 6, 0, 0),
+                Visibility = Visibility.Collapsed,
+            };
+            AutomationProperties.SetAutomationId(_shortNote, "PasswordShortNote");
+
+            var confirmCaption = new TextBlock
+            {
+                Text = Strings.PasswordConfirmPrompt,
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0, 12, 0, 0),
+            };
+
+            var confirmBox = new PasswordBox { Margin = new Thickness(0, 8, 0, 0), Padding = new Thickness(4, 3, 4, 3) };
+            confirmBox.KeyDown += OnConfirmKeyDown;
+            AutomationProperties.SetAutomationId(confirmBox, "PasswordConfirm");
+            AutomationProperties.SetLabeledBy(confirmBox, confirmCaption);
+            _confirm = confirmBox;
+
+            var mismatch = new TextBlock
+            {
+                Text = Strings.PasswordMismatch,
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0, 6, 0, 0),
+                Visibility = Visibility.Collapsed,
+            };
+            AutomationProperties.SetAutomationId(mismatch, "PasswordMismatchNote");
+            _mismatchNote = mismatch;
+
+            // 打ち直し始めたら、一致しないという知らせは引っ込める
+            _input.PasswordChanged += (_, _) => ShowNotes();
+            confirmBox.PasswordChanged += (_, _) =>
+            {
+                if (confirmBox.Password.Length > 0)
+                {
+                    mismatch.Visibility = Visibility.Collapsed;
+                }
+            };
+
+            layout.Children.Add(_shortNote);
+            layout.Children.Add(confirmCaption);
+            layout.Children.Add(confirmBox);
+            layout.Children.Add(mismatch);
+        }
+
         layout.Children.Add(buttons);
         Content = layout;
 
@@ -103,11 +169,53 @@ internal sealed class PasswordDialog : Window
         }
 
         e.Handled = true;
+
+        // 確認の欄があれば、そちらへ移る。1 つ目の欄の Enter で、確かめずに閉じない (#527)
+        if (_confirm is not null)
+        {
+            _confirm.Focus();
+            return;
+        }
+
         Close(true);
+    }
+
+    private void OnConfirmKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key != Key.Enter)
+        {
+            return;
+        }
+
+        e.Handled = true;
+        Close(true);
+    }
+
+    /// <summary>短いパスワードの知らせを、入力に合わせて出し入れする (#527)。</summary>
+    /// <remarks>空はパスワードを外す意味なので、短いとは言わない。</remarks>
+    private void ShowNotes()
+    {
+        if (_shortNote is null)
+        {
+            return;
+        }
+
+        var length = _input.Password.Length;
+        _shortNote.Visibility = length is > 0 and < ShortLength ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private void Close(bool accepted)
     {
+        // 2 つの欄が一致しなければ閉じない。確認の欄を空にして、そこからもう一度入力してもらう (#527)
+        if (accepted && _confirm is not null && _mismatchNote is not null
+            && !string.Equals(_input.Password, _confirm.Password, StringComparison.Ordinal))
+        {
+            _confirm.Clear();
+            _mismatchNote.Visibility = Visibility.Visible;
+            _confirm.Focus();
+            return;
+        }
+
         Password = accepted && (_allowEmpty || _input.Password.Length > 0) ? _input.Password : null;
         DialogResult = accepted && Password is not null;
         Close();

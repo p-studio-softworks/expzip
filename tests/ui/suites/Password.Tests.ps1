@@ -18,7 +18,7 @@ function Get-FirstEntryFlags([string]$Path) {
     }
 }
 
-# パスワードの窓に打ち込んで確定する。伏せ字の欄は値を直接入れられないのでキーで打つ
+# パスワードの窓に打ち込んで確定する。付けるパスワードを尋ねるときは、確認の欄にも打つ (#527)
 function Enter-Password($App, [string]$Text) {
     $dialog = Find-Window $App 'パスワード'
     if ($null -eq $dialog) { return $null }
@@ -29,12 +29,15 @@ function Enter-Password($App, [string]$Text) {
     $script:ShortButtons = @(ByType $dialog $script:ControlType::Button |
         Where-Object { $_.Current.BoundingRectangle.Height -lt $box.Current.BoundingRectangle.Height - 2 } |
         ForEach-Object { '{0} {1:0} / 入力欄 {2:0}' -f $_.Current.Name, $_.Current.BoundingRectangle.Height, $box.Current.BoundingRectangle.Height })
-    $box.SetFocus()
-    Start-Sleep -Milliseconds 200
-    if ($Text.Length -gt 0) { [System.Windows.Forms.SendKeys]::SendWait($Text) }
-    [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
-    Start-Sleep -Milliseconds 900
+    $script:PasswordBoxes = @(ByType $dialog $script:ControlType::Edit).Count
+    Send-PasswordKeys $dialog $Text
     return $prompt.Replace("`r`n", "`n")
+}
+
+# 知らせの文字が見えているか (#527)。隠しているときは UI オートメーションに出ないか、画面の外になる
+function Test-NoteShown($Dialog, [string]$Id) {
+    $note = ById $Dialog $Id
+    return ($null -ne $note -and -not $note.Current.IsOffscreen)
 }
 
 # 見えている錠前の印 (#128)
@@ -47,8 +50,48 @@ $plainLeft = Get-NameLeft $app 'report.txt'
 # 平文のうちに書き換えておく。パスワードを設定したら、この書き換えも戻せない (#509)
 Rename-Row $app 'extra.txt' 'extra2.txt' | Out-Null
 Wait-Idle $app
+
+# 打ち間違えたまま付けると展開できなくなる。確認の欄が一致するまで閉じない (#527)
+Push (ById $app.Window 'PasswordButton')
+$dialog = Find-Window $app 'パスワード'
+$boxes = @(if ($dialog) { ByType $dialog $script:ControlType::Edit })
+Check '確認の欄がある' ($boxes.Count -eq 2) $boxes.Count
+Check '確認の欄の見出し' ($dialog -and ((Texts $dialog) -match '確認のため、もう一度入力してください。')) $(if ($dialog) { Texts $dialog })
+Check '初めは短いと知らせない' ($dialog -and -not (Test-NoteShown $dialog 'PasswordShortNote'))
+if ($boxes.Count -eq 2) {
+    $boxes[0].SetFocus()
+    Start-Sleep -Milliseconds 200
+    [System.Windows.Forms.SendKeys]::SendWait('Kagi-20')
+    Start-Sleep -Milliseconds 400
+    Check '7 文字なら短いと知らせる' (Test-NoteShown $dialog 'PasswordShortNote')
+    $note = ById $dialog 'PasswordShortNote'
+    Check '短いときの知らせの文' ($note -and $note.Current.Name -eq '8 文字より短いパスワードは、推測されやすくなります。') $(if ($note) { $note.Current.Name })
+    [System.Windows.Forms.SendKeys]::SendWait('2')
+    Start-Sleep -Milliseconds 400
+    Check '8 文字になると知らせが消える' (-not (Test-NoteShown $dialog 'PasswordShortNote'))
+    # 1 つ目の欄の Enter では閉じずに、確認の欄へ移る
+    [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
+    Start-Sleep -Milliseconds 400
+    $focused = [System.Windows.Automation.AutomationElement]::FocusedElement.Current.AutomationId
+    Check 'Enter で確認の欄へ移る' ($focused -eq 'PasswordConfirm') $focused
+    [System.Windows.Forms.SendKeys]::SendWait('Kagi-203{ENTER}')
+    Start-Sleep -Milliseconds 600
+    Check '一致しなければ閉じない' ($null -ne (Find-Window $app 'パスワード' 1000))
+    Check '一致しないと知らせる' (Test-NoteShown $dialog 'PasswordMismatchNote')
+    $note = ById $dialog 'PasswordMismatchNote'
+    Check '一致しないときの知らせの文' ($note -and $note.Current.Name -eq '2 つの欄のパスワードが一致しません。確認の欄にもう一度入力してください。') $(if ($note) { $note.Current.Name })
+    $focused = [System.Windows.Automation.AutomationElement]::FocusedElement.Current.AutomationId
+    Check '確認の欄から打ち直せる' ($focused -eq 'PasswordConfirm') $focused
+    [System.Windows.Forms.SendKeys]::SendWait('{ESC}')
+    Check 'キャンセルで閉じる' (Test-WindowGone $app 'パスワード')
+}
+Wait-Idle $app
+$flags = Get-FirstEntryFlags $archive
+Check '一致しないままでは設定しない' (-not $flags.Encrypted) "印 $($flags.Encrypted) / 方式 $($flags.Method)"
+
 Push (ById $app.Window 'PasswordButton')
 $prompt = Enter-Password $app $secret
+Check '設定するときは欄が 2 つ' ($script:PasswordBoxes -eq 2) $script:PasswordBoxes
 Check '窓が開く' ($null -ne $prompt)
 Check 'ボタンの字が切れない高さ' ($script:ShortButtons.Count -eq 0) ($script:ShortButtons -join ', ')
 Check '尋ね方' ($prompt -match '^「資料\.zip」に設定するパスワードを入力してください。') $prompt
@@ -91,6 +134,7 @@ Check '錠前が付いても名前の位置は変わらない' ([Math]::Abs($loc
 Rename-Row $app 'notes.txt' 'memo.txt' | Out-Null
 $prompt = Enter-Password $app 'machigai'
 Check '尋ねる' ($prompt -match '^「資料\.zip」はパスワードで保護されています。') $prompt
+Check '尋ねるだけのときは確認の欄が無い' ($script:PasswordBoxes -eq 1) $script:PasswordBoxes
 $prompt = Enter-Password $app $secret
 Check '違えば尋ね直す' ($prompt -match '^パスワードが違います。') $prompt
 Wait-Idle $app

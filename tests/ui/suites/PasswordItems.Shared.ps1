@@ -11,12 +11,7 @@ function Enter-Password($App, [string]$Text, [int]$TimeoutMs = 8000) {
     $dialog = Find-Window $App 'パスワード' $TimeoutMs
     if ($null -eq $dialog) { return $null }
     $prompt = (ByType $dialog $script:ControlType::Text | ForEach-Object { $_.Current.Name }) -join "`n"
-    $box = ByType $dialog $script:ControlType::Edit | Select-Object -First 1
-    $box.SetFocus()
-    Start-Sleep -Milliseconds 200
-    [System.Windows.Forms.SendKeys]::SendWait($Text)
-    [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
-    Start-Sleep -Milliseconds 900
+    Send-PasswordKeys $dialog $Text
     return $prompt.Replace("`r`n", "`n")
 }
 
