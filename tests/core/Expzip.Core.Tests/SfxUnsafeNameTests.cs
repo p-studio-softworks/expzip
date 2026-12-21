@@ -101,7 +101,6 @@ public sealed class SfxUnsafeNameTests : IDisposable
     public void 二バイト目が区切りの文字を含む名前は断らない()
     {
         // CP932 の「表」「ソ」は 2 バイト目が 0x5C (\)。バイトのまま区切ると空の要素ができてしまう
-        Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
         var shiftJis = Encoding.GetEncoding(932);
         var zip = Path.Combine(_root, "sjis.zip");
         using (var archive = new ZipArchive(File.Create(zip), ZipArchiveMode.Create, leaveOpen: false, shiftJis))

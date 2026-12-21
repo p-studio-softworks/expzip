@@ -9,8 +9,6 @@ namespace Expzip.Tests;
 /// </summary>
 public sealed class NameReadingTests
 {
-    static NameReadingTests() => Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
-
     // 「资料/报告.txt」。中国語 (簡体字) の名前
     private const string ChineseFolder = "资料";
     private const string ChineseFile = "报告.txt";

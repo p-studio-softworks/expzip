@@ -272,7 +272,6 @@ public sealed class ZipUnicodePathInspectionTests : IDisposable
     [Fact]
     public void CP932の通常名と一致する0x7075では誤検知しない()
     {
-        Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
         var cp932 = Encoding.GetEncoding(932);
         var nameBytes = cp932.GetBytes("資料/日本語.txt");
         var extra = MakeUnicodeExtra("資料/日本語.txt", nameBytes);

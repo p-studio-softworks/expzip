@@ -304,7 +304,6 @@ public sealed class LinkCompressionTests : IDisposable
     {
         // UTF-8 の印が無く、UTF-8 として読めない名前 (古い日本語の書庫) がある書庫は、並列の道を使わずに 1 つずつ圧縮する
         var zip = Path.Combine(_root, "slow.zip");
-        Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
         using (var output = new ZipOutputStream(File.Create(zip), StringCodec.FromCodePage(932)))
         {
             output.PutNextEntry(new ZipEntry("日本語.txt") { IsUnicodeText = false });
