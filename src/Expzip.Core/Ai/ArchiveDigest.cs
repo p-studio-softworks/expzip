@@ -1,4 +1,5 @@
-﻿using System.IO;
+﻿using System.Globalization;
+using System.IO;
 using System.Text;
 using Expzip.Archives;
 using Expzip.Localization;
@@ -13,6 +14,12 @@ namespace Expzip.Ai;
 /// **送るのはファイル名とフォルダ構成だけで、ファイルの中身は一切送らない**
 /// (仕様書 10.4節、確定方針)。ここで作った文字列がそのまま送られるものであり、
 /// 送る前に利用者にそのまま見せる。見せられない形では作らない。
+/// </para>
+/// <para>
+/// **名前は JSON の文字列にして並べる** (#512)。名前は書庫を作った人が自由に付けられるので、
+/// 改行を入れて見出しを装ったり、AI への指示のような文を書いたりできる。文字列の中に閉じ込め、
+/// 制御文字と書式文字はエスケープして、一覧の形を名前の側から崩せないようにする。
+/// 一覧がデータであって指示ではないことは、頼み方 (<c>RulePromptSystem</c>) にも書く。
 /// </para>
 /// <para>
 /// **全部は送らない。**この PC にある zip 126 個を数えたところ、エントリ数は
@@ -75,83 +82,48 @@ internal sealed record ArchiveDigest(string Text, int Folders, int Files, int Om
         Collect(contents.Root, folders);
         folders.Sort(static (a, b) => string.CompareOrdinal(a.FullPath, b.FullPath));
 
-        var builder = new StringBuilder();
-        builder.Append(Strings.RuleDigestArchive(Path.GetFileName(contents.FilePath)));
-        builder.Append('\n');
-        builder.Append(Strings.RuleDigestCounts(contents.FileCount, folders.Count));
-        builder.Append("\n\n");
+        var writer = new Writer();
+        writer.Line(Strings.RuleDigestArchive(Quote(Path.GetFileName(contents.FilePath))));
+        writer.Line(Strings.RuleDigestCounts(contents.FileCount, folders.Count));
+        writer.Line(string.Empty);
 
         var omitted = 0;
 
         // フォルダ。読み取ってほしいのは構成なので、ここは端折らない
-        builder.Append(Strings.RuleDigestFolders(folders.Count));
-        builder.Append('\n');
-
-        if (folders.Count == 0)
-        {
-            builder.Append(Strings.RuleDigestNoFolders);
-            builder.Append('\n');
-        }
-
-        foreach (var folder in folders.Take(MaxFolders))
-        {
-            builder.Append(folder.FullPath);
-            builder.Append('\n');
-        }
+        writer.Line(Strings.RuleDigestFolders(folders.Count));
+        writer.Array([.. folders.Take(MaxFolders).Select(static folder => Quote(folder.FullPath))]);
 
         if (folders.Count > MaxFolders)
         {
-            builder.Append(Strings.RuleDigestMoreFolders(folders.Count - MaxFolders));
-            builder.Append('\n');
+            writer.Line(Strings.RuleDigestMoreFolders(folders.Count - MaxFolders));
         }
 
         // 拡張子ごとの数。名前を間引いても、ここに分布が残る
-        builder.Append('\n');
-        builder.Append(Strings.RuleDigestExtensions);
-        builder.Append('\n');
-
-        foreach (var (extension, count) in CountExtensions(contents.Root))
-        {
-            builder.Append(extension);
-            builder.Append(' ');
-            builder.Append(count);
-            builder.Append('\n');
-        }
+        writer.Line(string.Empty);
+        writer.Line(Strings.RuleDigestExtensions);
+        writer.Object([.. CountExtensions(contents.Root)
+            .Select(static p => Quote(p.Key) + ": " + p.Value.ToString(CultureInfo.InvariantCulture))]);
 
         // ルート直下のファイル。ここを端折ると「ルートに何が必須か」が読めない
         var budget = MaxFiles;
         var root = contents.Root.Files.Select(static f => f.Name)
             .OrderBy(static n => n, StringComparer.Ordinal).ToList();
 
-        builder.Append('\n');
-        builder.Append(Strings.RuleDigestRoot(root.Count));
-        builder.Append('\n');
-
-        if (root.Count == 0)
-        {
-            builder.Append(Strings.RuleDigestNoRootFiles);
-            builder.Append('\n');
-        }
-
-        foreach (var name in root.Take(budget))
-        {
-            builder.Append(name);
-            builder.Append('\n');
-        }
+        writer.Line(string.Empty);
+        writer.Line(Strings.RuleDigestRoot(root.Count));
+        writer.Array([.. root.Take(budget).Select(Quote)]);
 
         if (root.Count > budget)
         {
             omitted += root.Count - budget;
-            builder.Append(Strings.RuleDigestMoreFiles(root.Count - budget));
-            builder.Append('\n');
+            writer.Line(Strings.RuleDigestMoreFiles(root.Count - budget));
         }
 
         budget -= Math.Min(budget, root.Count);
 
         // 深いところは、まず各フォルダから数個ずつ。余ったら端折った所へ配り直す (#99)
-        builder.Append('\n');
-        builder.Append(Strings.RuleDigestSamples);
-        builder.Append('\n');
+        writer.Line(string.Empty);
+        writer.Line(Strings.RuleDigestSamples);
 
         var deep = folders.Take(MaxFolders).ToList();
         var takes = Share(deep, budget);
@@ -171,31 +143,73 @@ internal sealed record ArchiveDigest(string Text, int Folders, int Files, int Om
             }
 
             var names = folder.Files.Select(static f => f.Name)
-                .OrderBy(static n => n, StringComparer.Ordinal).Take(take);
-
-            builder.Append(folder.FullPath);
-            builder.Append("/: ");
-            builder.Append(string.Join(", ", names));
+                .OrderBy(static n => n, StringComparer.Ordinal).Take(take).Select(Quote);
+            var line = Quote(folder.FullPath) + ": [" + string.Join(", ", names) + "]";
 
             if (folder.Files.Count > take)
             {
-                builder.Append(' ');
-                builder.Append(Strings.RuleDigestMoreHere(folder.Files.Count - take));
+                line += " " + Strings.RuleDigestMoreHere(folder.Files.Count - take);
             }
 
-            builder.Append('\n');
+            writer.Line(line);
         }
 
         if (omitted > 0)
         {
-            builder.Append('\n');
-            builder.Append(Strings.RuleDigestOmitted(omitted, MaxFiles));
-            builder.Append('\n');
+            writer.Line(string.Empty);
+            writer.Line(Strings.RuleDigestOmitted(omitted, MaxFiles));
         }
 
         return new ArchiveDigest(
-            builder.ToString(), folders.Count, contents.FileCount, omitted);
+            writer.ToString(), folders.Count, contents.FileCount, omitted);
     }
+
+    /// <summary>
+    /// 名前を JSON の文字列にする (#512)。
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// <c>"</c> と <c>\</c> のほか、**制御文字、書式文字 (向きを変える文字や幅の無い文字)、行と段落の区切り、
+    /// 対になっていないサロゲートは <c>\uXXXX</c> にする**。改行で一覧の行を装われないようにし、
+    /// 送る前に見せる一覧で、見えない文字が並びを入れ替えて見せることも防ぐ。
+    /// </para>
+    /// <para>
+    /// **日本語などはそのまま載せる** (仕様書 10.4 節)。<c>\uXXXX</c> に開くと 1 文字が 6 バイトになる。
+    /// </para>
+    /// </remarks>
+    internal static string Quote(string value)
+    {
+        var builder = new StringBuilder(value.Length + 2);
+        builder.Append('"');
+
+        for (var at = 0; at < value.Length; at++)
+        {
+            var c = value[at];
+
+            if (c == '"' || c == '\\')
+            {
+                builder.Append('\\').Append(c);
+            }
+            else if (char.IsHighSurrogate(c) && at + 1 < value.Length && char.IsLowSurrogate(value[at + 1]))
+            {
+                builder.Append(c).Append(value[++at]);
+            }
+            else if (MustEscape(c))
+            {
+                builder.Append("\\u").Append(((int)c).ToString("x4", CultureInfo.InvariantCulture));
+            }
+            else
+            {
+                builder.Append(c);
+            }
+        }
+
+        return builder.Append('"').ToString();
+    }
+
+    private static bool MustEscape(char c)
+        => char.IsSurrogate(c) || char.GetUnicodeCategory(c) is UnicodeCategory.Control
+            or UnicodeCategory.Format or UnicodeCategory.LineSeparator or UnicodeCategory.ParagraphSeparator;
 
     /// <summary>
     /// 残りの枠を、フォルダに配る (#99)。
@@ -281,5 +295,41 @@ internal sealed record ArchiveDigest(string Text, int Folders, int Files, int Om
                 Walk(child);
             }
         }
+    }
+
+    /// <summary>送る文字列を組み立てる。</summary>
+    private sealed class Writer
+    {
+        private readonly StringBuilder _text = new();
+
+        public void Line(string line) => _text.Append(line).Append('\n');
+
+        /// <summary>名前を JSON の配列として載せる。</summary>
+        public void Array(List<string> items) => Block('[', ']', items);
+
+        /// <summary>「名前: 数」を JSON のオブジェクトとして載せる。</summary>
+        public void Object(List<string> items) => Block('{', '}', items);
+
+        private void Block(char open, char close, List<string> items)
+        {
+            if (items.Count == 0)
+            {
+                Line($"{open}{close}");
+                return;
+            }
+
+            Line(open.ToString());
+
+            // 最後の行の「,」は付けない
+            for (var at = 0; at < items.Count; at++)
+            {
+                _text.Append("  ").Append(items[at]);
+                _text.Append(at + 1 < items.Count ? ",\n" : "\n");
+            }
+
+            Line(close.ToString());
+        }
+
+        public override string ToString() => _text.ToString();
     }
 }

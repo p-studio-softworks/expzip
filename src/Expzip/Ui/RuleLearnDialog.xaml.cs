@@ -274,7 +274,9 @@ public partial class RuleLearnDialog : Window
                 continue;
             }
 
-            _rows.Add(new RuleRow(rule, true, _sample));
+            // 新しい候補は使わない状態で並べる (#512)。答えは書庫の中の名前に引きずられうるので、
+            // 人が選んだものだけを使う。Expzip が補ったものも、AI が指した場所から作るので同じ
+            _rows.Add(new RuleRow(rule, false, _sample));
             added++;
         }
 
