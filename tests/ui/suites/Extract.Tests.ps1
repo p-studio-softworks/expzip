@@ -172,7 +172,7 @@ $box = Find-MessageBox $app 30000
 if ($box) { Close-MessageBox $box 'はい(Y)' }
 $result = Find-MessageBox $app 30000
 if ($result) { Close-MessageBox $result 'OK' }
-Check 'はいならリンクの先に書く (#329)' ((Read-Text (Join-Path $away '本文.txt')) -eq 'honbun' -and (Test-Path (Join-Path $linked 'メモ.txt'))) ((Get-ChildItem $linked, $away -Recurse | ForEach-Object { $_.FullName }) -join ', ')
+Check 'はいならリンクの先に書く (#329)' ((Get-Content (Join-Path $away '本文.txt') -Raw -Encoding UTF8) -eq 'honbun' -and (Test-Path (Join-Path $linked 'メモ.txt'))) ((Get-ChildItem $linked, $away -Recurse | ForEach-Object { $_.FullName }) -join ', ')
 Stop-Expzip $app
 
 Complete-Suite
