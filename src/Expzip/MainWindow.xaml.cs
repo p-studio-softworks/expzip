@@ -5344,9 +5344,10 @@ public partial class MainWindow : Window
         SetBusy(true);
         StatusMessage.Text = Strings.SfxCreating;
 
+        bool markLost;
         try
         {
-            await Task.Run(
+            markLost = await Task.Run(
                 () => SfxWriter.Create(
                     archivePath,
                     destination.Path,
@@ -5377,12 +5378,25 @@ public partial class MainWindow : Window
         }
 
         StatusMessage.Text = Strings.SfxDone(destination.Path, TryGetLength(destination.Path));
+
+        // 名前を変えたことと、MotW を保存できなかったこと (#523) は、1 つのダイアログにまとめて出す
+        var notices = new List<string>();
         if (destination.Stripped)
+        {
+            notices.Add(Strings.SfxNameStripped(Path.GetFileName(destination.Path)));
+        }
+
+        if (markLost)
+        {
+            notices.Add(Strings.SfxMarkNotSaved);
+        }
+
+        if (notices.Count > 0)
         {
             MessageBox.Show(
                 this,
-                Strings.SfxNameStripped(Path.GetFileName(destination.Path)),
-                AppName, MessageBoxButton.OK, MessageBoxImage.Information);
+                string.Join(Environment.NewLine + Environment.NewLine, notices),
+                AppName, MessageBoxButton.OK, markLost ? MessageBoxImage.Warning : MessageBoxImage.Information);
         }
     }
 
@@ -6678,7 +6692,7 @@ public partial class MainWindow : Window
 
                     if (succeeded && !IsBusy)
                     {
-                        ShowDragLinksNotice(completedExtract, arrived: true);
+                        ShowDragArrivedNotices(completedExtract);
                     }
                 }
             });
@@ -6751,7 +6765,7 @@ public partial class MainWindow : Window
                     else
                     {
                         StatusMessage.Text = Strings.DragExtracted(syncCount);
-                        ShowDragLinksNotice(syncExtract, arrived: true);
+                        ShowDragArrivedNotices(syncExtract);
                     }
                 }
             }
@@ -6792,6 +6806,26 @@ public partial class MainWindow : Window
 
         Measure(root);
         return totalBytes;
+    }
+
+    /// <summary>
+    /// ドラッグで落とされたあとに知らせる。リンクのこと (#367) と、MotW を保存できなかったこと (#523)。
+    /// </summary>
+    /// <remarks>
+    /// MotW は、ほかの取り出しと同じく、取り出しは止めずに落とされたあとで 1 回だけ知らせる。
+    /// 一時フォルダーのファイルに付かなければ、落とした先にも付かない。
+    /// </remarks>
+    private void ShowDragArrivedNotices(ExtractResult extracted)
+    {
+        ShowDragLinksNotice(extracted, arrived: true);
+
+        if (extracted.MarkLost)
+        {
+            MessageBox.Show(
+                this,
+                Strings.DragMarkNotSaved,
+                AppName, MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
     }
 
     /// <summary>

@@ -1054,6 +1054,10 @@ DragLinksNotice (notTaken: 見本, mayNotArrive: 見本)
       | 
       | To take links out as links, use Extract.
 
+DragMarkNotSaved
+  ja  一時フォルダーのドライブに、インターネットから入手したことを示す情報 (Mark of the Web) を保存できませんでした。ドラッグで取り出したファイルを開くときに Windows の警告が出ないことがあります。
+  en  The drive of the temporary folder could not store the Mark of the Web, which shows that files came from the internet. Windows may not warn you when you open the files you dragged out.
+
 DragNotExtracted (details: 見本)
   ja  展開できない項目があるため、選んだ項目をドラッグでは展開できません。
       | 
@@ -3539,6 +3543,10 @@ SfxFailed (path: C:\Users\user\Desktop\資料.zip, reason: C:\Users\user\Desktop
 SfxFilter
   ja  自己解凍書庫 (*.exe)|*.exe
   en  Self-extracting archives (*.exe)|*.exe
+
+SfxMarkNotSaved
+  ja  このドライブには、インターネットから入手したことを示す情報 (Mark of the Web) を保存できません。作成した自己解凍書庫を開くときに Windows の警告が出ないことがあります。
+  en  This drive cannot store the Mark of the Web, which shows that files came from the internet. Windows may not warn you when you open the self-extracting archive you created.
 
 SfxNameOnlyBidi
   ja  文字の向きを変える特殊な文字を除くとファイル名が空になるため、自己解凍書庫を作成できません。

@@ -2254,6 +2254,20 @@ internal static partial class Strings
         "This drive cannot store the Mark of the Web, which shows that files came from the internet. "
         + "Windows may not warn you when you open the extracted files.");
 
+    /// <summary>ドラッグで取り出したファイルに、区分 3 以上の MotW を保存できなかったとき (#523)。</summary>
+    public static string DragMarkNotSaved => Pick(
+        "一時フォルダーのドライブに、インターネットから入手したことを示す情報 (Mark of the Web) を保存できませんでした。"
+        + "ドラッグで取り出したファイルを開くときに Windows の警告が出ないことがあります。",
+        "The drive of the temporary folder could not store the Mark of the Web, which shows that files came from the internet. "
+        + "Windows may not warn you when you open the files you dragged out.");
+
+    /// <summary>作った自己解凍書庫に、区分 3 以上の MotW を保存できなかったとき (#523)。</summary>
+    public static string SfxMarkNotSaved => Pick(
+        "このドライブには、インターネットから入手したことを示す情報 (Mark of the Web) を保存できません。"
+        + "作成した自己解凍書庫を開くときに Windows の警告が出ないことがあります。",
+        "This drive cannot store the Mark of the Web, which shows that files came from the internet. "
+        + "Windows may not warn you when you open the self-extracting archive you created.");
+
     /// <summary>一時フォルダーに MotW を付けられないまま、実行ファイルを開こうとしたとき (#321)。</summary>
     public static string ConfirmExecutableWithoutMark(string fileName) => Pick(
         $"{fileName}{Environment.NewLine}{Environment.NewLine}"

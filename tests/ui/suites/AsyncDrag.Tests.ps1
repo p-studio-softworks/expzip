@@ -123,6 +123,9 @@ if ($explorer) {
         Check '中身が一致する' ((Read-Text $dropped) -eq 'motw-body')
         $zone = Get-Content -Path ($dropped + ':Zone.Identifier') -Raw -ErrorAction SilentlyContinue
         Check 'MotW (ZoneId=3) が引き継がれる' ($zone -match 'ZoneId=3') $zone
+        $box = Find-MessageBox $app 3000
+        Check 'MotW を保存できたときは警告を出さない (#523)' ($null -eq $box) $(if ($box) { $box.Text })
+        if ($box) { Close-MessageBox $box 'OK' }
     }
     $cleaned = Wait-Until -TimeoutMs 10000 {
         $dirs = @(Get-ChildItem (Join-Path $env:TEMP 'Expzip') -Directory -ErrorAction SilentlyContinue |
@@ -133,6 +136,38 @@ if ($explorer) {
     Close-ExplorerWindow $explorer
 }
 Stop-Expzip $app -Force
+
+Section '一時フォルダーに MotW を保存できないときは落としたあとで知らせる (#523)'
+# 下のファイルの代替データストリームだけを書けなくした一時フォルダー。exFAT などと同じく、MotW だけが付かない
+$me = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+$noMarkTemp = New-Folder 'nomark-temp'
+icacls $noMarkTemp /deny "*${me}:(OI)(IO)(WD)" | Out-Null
+$oldTemp = $env:TEMP
+$oldTmp = $env:TMP
+$env:TEMP = $noMarkTemp
+$env:TMP = $noMarkTemp
+try {
+    $app = Start-Expzip @($motwZip)
+}
+finally {
+    $env:TEMP = $oldTemp
+    $env:TMP = $oldTmp
+}
+$destNoMark = New-Folder 'async-nomark'
+$explorer = Open-Explorer $app $destNoMark
+Check 'エクスプローラーが開く' ($null -ne $explorer)
+if ($explorer) {
+    Invoke-DragOut $app $explorer '日本語メモ.txt'
+    $dropped = Join-Path $destNoMark '日本語メモ.txt'
+    Check 'ファイルは届く' ([bool](Wait-Until -TimeoutMs 15000 { Test-Path $dropped }))
+    $box = Find-MessageBox $app 15000
+    $dragWarning = '一時フォルダーのドライブに、インターネットから入手したことを示す情報 \(Mark of the Web\) を保存できませんでした。ドラッグで取り出したファイルを開くときに'
+    Check '落としたあとで警告を出す' ($box -and $box.Text -match $dragWarning) $(if ($box) { $box.Text })
+    if ($box) { Close-MessageBox $box 'OK' }
+    Close-ExplorerWindow $explorer
+}
+Stop-Expzip $app -Force
+icacls $noMarkTemp /remove:d "*$me" | Out-Null
 
 # 2. #435 大文字と小文字だけ違うファイルの順ドラッグと同時ドラッグ衝突
 Section '大文字小文字違いの順ドラッグと同時ドラッグ衝突 (#435)'

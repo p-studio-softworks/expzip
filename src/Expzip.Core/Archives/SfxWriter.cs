@@ -260,9 +260,13 @@ internal static class SfxWriter
     /// <param name="cancellationToken">中断用。</param>
     /// <param name="overwrite">同じ名前の既にあるファイルを置き換えてよいか。名前から文字を除いて変えたときは <see langword="false"/> (#380)。</param>
     /// <param name="names">UTF-8 の印の無い名前の読み方。書庫を開いたときの読み方を渡す (#504)。省くと既定の読み方。</param>
+    /// <returns>
+    /// 書庫に付いていた区分 3 以上の MotW を、作った自己解凍書庫に保存できなかったら <see langword="true"/> (#523)。
+    /// 取り出しと同じく作るのは止めず、呼んだ側が知らせる。
+    /// </returns>
     /// <exception cref="IOException">読み書きに失敗した場合。</exception>
     /// <exception cref="OperationCanceledException">中断された場合。</exception>
-    public static void Create(
+    public static bool Create(
         string archivePath,
         string destinationPath,
         CancellationToken cancellationToken = default,
@@ -338,6 +342,11 @@ internal static class SfxWriter
             {
                 throw new SfxNameException(Path.GetFileName(destinationPath));
             }
+
+            // 付けられなかった、または付けたように見えて残らなかった (#523)。取り出しと同じ見張りで確かめる
+            var watch = new MarkWatch();
+            watch.Committed(output, destinationPath);
+            return watch.Lost;
         }
     }
 }

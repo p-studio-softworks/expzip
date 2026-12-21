@@ -406,6 +406,34 @@ $text = Invoke-Overwrite $app $out
 Check 'ふつうのフォルダーでは出さない' ($text -notmatch $warning) $text
 Stop-Expzip $app
 
+# 自己解凍書庫を作るときも、MotW を保存できなければ知らせる (#523)
+$sfxWarning = 'このドライブには、インターネットから入手したことを示す情報 \(Mark of the Web\) を保存できません。作成した自己解凍書庫を開くときに'
+$sfxOut = New-Folder 'nomark_sfx'
+Deny-Marks $sfxOut
+$app = Start-Expzip @($zip)
+Push (ById $app.Window 'SfxButton')
+$sfx = Join-Path $sfxOut 'net.exe'
+Check '自己解凍書庫の保存先を尋ねる' (Complete-FileDialog $app '自己解凍書庫として保存' $sfx)
+$box = Find-MessageBox $app 15000
+Check '自己解凍書庫でも警告を出す' ($box -and $box.Text -match $sfxWarning) $(if ($box) { $box.Text })
+if ($box) { Close-MessageBox $box 'OK' }
+Wait-Idle $app
+Check '自己解凍書庫は作る' (Test-Path $sfx)
+Stop-Expzip $app
+Allow-Marks $sfxOut
+
+$app = Start-Expzip @($zip)
+Push (ById $app.Window 'SfxButton')
+$sfx = Join-Path $out 'net.exe'
+Complete-FileDialog $app '自己解凍書庫として保存' $sfx | Out-Null
+Wait-Idle $app
+$box = Find-MessageBox $app 3000
+Check 'ふつうのフォルダーでは自己解凍書庫でも出さない' ($null -eq $box) $(if ($box) { $box.Text })
+if ($box) { Close-MessageBox $box 'OK' }
+$zone = (Get-Content -LiteralPath $sfx -Stream Zone.Identifier -ErrorAction SilentlyContinue) -join "`n"
+Check '自己解凍書庫に MotW が付く' ($zone -match 'ZoneId=3') $zone
+Stop-Expzip $app
+
 # 一時フォルダーに MotW を付けられないとき、実行ファイルを開く前に確かめる
 $exeZip = New-TestZip (Join-Path $script:Work 'run.zip') ([ordered]@{ 'run.bat' = 'exit' })
 Set-Content -LiteralPath $exeZip -Stream Zone.Identifier -Value "[ZoneTransfer]`r`nZoneId=3"
