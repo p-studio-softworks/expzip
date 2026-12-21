@@ -146,4 +146,33 @@ if ($box) {
 Check 'そのフォルダーだけが出る' ((Test-Path -PathType Container (Join-Path $treeOnly 'e')) -and @(Get-ChildItem $treeOnly).Count -eq 1) ((Get-ChildItem $treeOnly | ForEach-Object { $_.Name }) -join ', ')
 Stop-Expzip $app
 
+Section '展開先の中のリンクが展開先の外へつながるとき (#529)'
+# 展開先の「報告」を、展開先の外のフォルダーを指すジャンクションにしておく
+$linked = Join-Path $script:Work 'linked'
+$away = Join-Path $script:Work 'away'
+New-Item -ItemType Directory -Force -Path $linked, $away | Out-Null
+cmd /c mklink /J "$(Join-Path $linked '報告')" "$away" | Out-Null
+$app = Start-Expzip @($archive)
+Push (ById $app.Window 'ExtractButton')
+Complete-FileDialog $app '書庫全体の展開先を選択' $linked | Out-Null
+$box = Find-MessageBox $app 30000
+Check '外へつながると知らせる' ($box -and $box.Text -match '展開先の外のフォルダーにつながっています') $(if ($box) { $box.Text })
+if ($box) {
+    # つながる先は実際の場所で出す。一時フォルダーのパスの書き方 (短い名前など) によらないよう、末尾だけを見る
+    Check 'リンクとつながる先を挙げる' ($box.Text -match '(?m)^\s*報告 → .*\\away\r?$') $box.Text
+    Check '口は はい / いいえ' ($box.Buttons.Count -eq 2) ($box.Buttons -join ', ')
+    Close-MessageBox $box 'いいえ(N)'
+}
+Wait-Idle $app
+Check 'いいえなら何も展開しない' ((@(Get-ChildItem $away).Count -eq 0) -and -not (Test-Path (Join-Path $linked 'メモ.txt'))) ((Get-ChildItem $linked, $away -Recurse | ForEach-Object { $_.FullName }) -join ', ')
+
+Push (ById $app.Window 'ExtractButton')
+Complete-FileDialog $app '書庫全体の展開先を選択' $linked | Out-Null
+$box = Find-MessageBox $app 30000
+if ($box) { Close-MessageBox $box 'はい(Y)' }
+$result = Find-MessageBox $app 30000
+if ($result) { Close-MessageBox $result 'OK' }
+Check 'はいならリンクの先に書く (#329)' ((Read-Text (Join-Path $away '本文.txt')) -eq 'honbun' -and (Test-Path (Join-Path $linked 'メモ.txt'))) ((Get-ChildItem $linked, $away -Recurse | ForEach-Object { $_.FullName }) -join ', ')
+Stop-Expzip $app
+
 Complete-Suite

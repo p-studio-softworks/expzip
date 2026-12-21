@@ -7592,26 +7592,58 @@ public partial class MainWindow : Window
         // 本当に同じ名前があるときだけ確認する。展開先に何か入っているだけで
         // 尋ねるのは、関係のないファイルを見て驚かせるだけになる (#48)
         List<ExtractConflict> conflicts;
+        List<LeavingLink> leaving;
         try
         {
             Mouse.OverrideCursor = Cursors.Wait;
             // 中身の木はここで取っておく。Contents はタブの選択から引くため、裏の糸からは読めない (#107)
             var root = Contents.Root;
             var sequence = Contents.Sequence;
-            conflicts = await Task.Run(() =>
+            (conflicts, leaving) = await Task.Run(() =>
             {
                 var (files, folders) = EntrySelection.NamesIn(root, selection, sequence);
-                return ArchiveExtractor.FindConflicts(files, destination, basePath, folders);
+                List<LeavingLink> links;
+                try
+                {
+                    links = ArchiveExtractor.FindLinksLeaving(files, destination, basePath, folders);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    // 調べられなければ尋ねない。前からあるリンクはそのまま通る (#329) ので、今までと同じ動きになる
+                    links = [];
+                }
+
+                return (ArchiveExtractor.FindConflicts(files, destination, basePath, folders), links);
             });
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             // 調べられなくても、確認に挙げていないファイルは展開で置き換えない
             conflicts = [];
+            leaving = [];
         }
         finally
         {
             Mouse.OverrideCursor = null;
+        }
+
+        // 展開先の中に前からあるリンクが、展開先の外へつながっていれば、書き込む前に知らせる (#529)。
+        // 意図して置いたリンクは使えるように通す (#329) が、外へ書くことは黙ってしない。
+        // 初めに選ばれているのは「いいえ」。見ないで Enter キーを押しても、外へは書かない
+        if (leaving.Count > 0)
+        {
+            var destinationRoot = Path.GetFullPath(destination);
+            var preview = string.Join(Environment.NewLine, leaving.Take(5)
+                .Select(l => Strings.LinkLeavingLine(Path.GetRelativePath(destinationRoot, l.Link), l.Target)));
+            var more = leaving.Count > 5 ? Strings.More(leaving.Count - 5) : string.Empty;
+
+            var go = MessageBox.Show(
+                this, Strings.ConfirmLinksLeaving(leaving.Count, preview, more), AppName,
+                MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No);
+            if (go != MessageBoxResult.Yes)
+            {
+                return;
+            }
         }
 
         // 置き換えるのは、確認に挙げて「はい」と答えたファイルだけ (#353)。何も挙がらなければ何も置き換えない

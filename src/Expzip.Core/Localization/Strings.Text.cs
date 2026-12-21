@@ -2457,6 +2457,25 @@ internal static partial class Strings
         + "The item with the same name in the archive (and, for a folder, everything in it) will not be extracted."
         + $"{Environment.NewLine}{preview}{more}");
 
+    /// <summary>
+    /// 展開先の中に前からあるリンクが、展開先の外のフォルダーへつながっているとき (#529)。上書きの確認より前に尋ねる。
+    /// 初めに選ばれているのは「いいえ」。
+    /// </summary>
+    public static string ConfirmLinksLeaving(int count, string preview, string more) => Pick(
+        $"展開先の中にある次の {count:N0} 個のリンク (ジャンクションまたはシンボリックリンク) は、展開先の外のフォルダーにつながっています。"
+        + "書庫の中のファイルのうち、このリンクの中に入るものは、リンクの先に書き込まれます。"
+        + $"{Environment.NewLine}{preview}{more}{Environment.NewLine}{Environment.NewLine}続行しますか?",
+        $"The following {count:N0} {Plural(count, "link (a junction or a symbolic link)", "links (junctions or symbolic links)")} "
+        + $"in the destination {Plural(count, "leads to a folder", "lead to folders")} outside it. "
+        + $"Files from the archive that go inside {Plural(count, "this link", "these links")} "
+        + $"will be written where {Plural(count, "it leads", "they lead")}."
+        + $"{Environment.NewLine}{preview}{more}{Environment.NewLine}{Environment.NewLine}Continue?");
+
+    /// <summary><see cref="ConfirmLinksLeaving"/> に並べる 1 行 (#529)。</summary>
+    public static string LinkLeavingLine(string link, string? target) => target is not null
+        ? $"  {link} → {target}"
+        : Pick($"  {link} → (つながる先を確かめられませんでした)", $"  {link} → (could not check where it leads)");
+
     /// <summary>上書きの確認で、上書きできないものしか無いとき (#372)。「はい」で残りを展開する。</summary>
     public static string ConfirmExtractWithBlocked(string blocked) => Pick(
         $"{blocked}{Environment.NewLine}{Environment.NewLine}残りを展開しますか?",

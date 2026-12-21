@@ -713,6 +713,33 @@ ConfirmExtractWithBlocked (blocked: 見本)
       | 
       | Extract the rest?
 
+ConfirmLinksLeaving (count: 3, preview:   報告書.pdf ⏎   写真.jpg ⏎   メモ.txt, more: (空))
+  ja  展開先の中にある次の 3 個のリンク (ジャンクションまたはシンボリックリンク) は、展開先の外のフォルダーにつながっています。書庫の中のファイルのうち、このリンクの中に入るものは、リンクの先に書き込まれます。
+      | ⟦  報告書.pdf
+      |   写真.jpg
+      |   メモ.txt⟧
+      | 
+      | 続行しますか?
+  en  The following 3 links (junctions or symbolic links) in the destination lead to folders outside it. Files from the archive that go inside these links will be written where they lead.
+      | ⟦  報告書.pdf
+      |   写真.jpg
+      |   メモ.txt⟧
+      | 
+      | Continue?
+ConfirmLinksLeaving (count: 1, preview:   報告書.pdf ⏎   写真.jpg ⏎   メモ.txt, more: (空))
+  ja  展開先の中にある次の 1 個のリンク (ジャンクションまたはシンボリックリンク) は、展開先の外のフォルダーにつながっています。書庫の中のファイルのうち、このリンクの中に入るものは、リンクの先に書き込まれます。
+      | ⟦  報告書.pdf
+      |   写真.jpg
+      |   メモ.txt⟧
+      | 
+      | 続行しますか?
+  en  The following 1 link (a junction or a symbolic link) in the destination leads to a folder outside it. Files from the archive that go inside this link will be written where it leads.
+      | ⟦  報告書.pdf
+      |   写真.jpg
+      |   メモ.txt⟧
+      | 
+      | Continue?
+
 ConfirmOverwrite (count: 3, preview:   報告書.pdf ⏎   写真.jpg ⏎   メモ.txt, more:  ⏎   ほか 7 個)
   ja  展開先に同じ名前のファイルが 3 個あります。上書きしますか?
       | 
@@ -1812,6 +1839,13 @@ LinkKindNotSupported
 LinkKindUnknown
   ja  このリンクがファイルとフォルダーのどちらを指すかが書庫から分からないため、展開しませんでした。
   en  The archive does not show whether this link points to a file or a folder, so it was not extracted.
+
+LinkLeavingLine (link: 見本, target: 画像/2024/写真.jpg)
+  ja    ⟦見本⟧ → ⟦画像/2024/写真.jpg⟧
+  en    ⟦見本⟧ → ⟦画像/2024/写真.jpg⟧
+LinkLeavingLine (link: 見本, target: (なし))
+  ja    ⟦見本⟧ → (つながる先を確かめられませんでした)
+  en    ⟦見本⟧ → (could not check where it leads)
 
 LinkLine (name: 報告書.pdf, target: 画像/2024/写真.jpg)
   ja    ⟦報告書.pdf⟧ → ⟦画像/2024/写真.jpg⟧

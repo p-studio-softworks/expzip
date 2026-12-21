@@ -152,6 +152,11 @@ public enum RejectReason
     UnderLink,
 }
 
+/// <summary>展開先の中に前からあって、展開先の外へつながるリンク (#529)。展開の前の確認に挙げる。</summary>
+/// <param name="Link">リンクのフルパス。</param>
+/// <param name="Target">つながる先。確かめられなければ <see langword="null"/>。</param>
+internal sealed record LeavingLink(string Link, string? Target);
+
 /// <summary>展開先に同じ名前のものがある項目 (#353、#372)。上書きの確認に挙げる。</summary>
 /// <param name="Name">書庫の中の名前。</param>
 /// <param name="Target">展開先にある同じ名前のもののフルパス。途中のフォルダーの名前にあるファイルなら、そのファイル。</param>
@@ -973,6 +978,121 @@ internal static class ArchiveExtractor
 
         return conflicts;
     }
+
+    /// <summary>
+    /// 展開先の中に前からあるリンク (ジャンクション、シンボリックリンク) のうち、展開する項目の書き出し先までの途中にあって、
+    /// 展開先の外へつながるもの (#529)。展開の前に確認で知らせる。
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// 前からあるリンクは、意図して置いたものとして、そのまま通る (#329)。外へつながるものだけを挙げる。
+    /// 展開先の中を指すリンクは挙げず、その先もたどって調べる。
+    /// </para>
+    /// <para>
+    /// 指す先は、まずリンクそのものから読む。ネットワーク (<c>\\サーバー\共有</c>) を指すものは、開かずに外とする。
+    /// 開くと接続し、Windows の認証の情報を送ることがあるため (<see cref="DiskLinks"/> と同じ)。
+    /// ほかは開いて実際の場所を取り、リンクの先のリンクもたどる。開けなければ、リンクから読んだ指す先で比べる。
+    /// </para>
+    /// <para>
+    /// 展開先そのものがリンクでも挙げない。展開先として選んだ場所だから。比べるときは、展開先の実際の場所を使う。
+    /// </para>
+    /// </remarks>
+    /// <param name="entryNames">展開するファイルの項目の、書庫の中の名前。</param>
+    /// <param name="folderNames">展開するフォルダーの項目の、書庫の中の名前。</param>
+    /// <returns>外へつながるリンク。見つけた順。同じリンクは 1 回だけ。</returns>
+    public static List<LeavingLink> FindLinksLeaving(
+        IEnumerable<string> entryNames, string destinationDirectory, string? basePath,
+        IEnumerable<string>? folderNames = null)
+    {
+        var found = new List<LeavingLink>();
+        var root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(destinationDirectory));
+        if (!OperatingSystem.IsWindows() || !Directory.Exists(root))
+        {
+            return found;
+        }
+
+        var realRoot = DiskLinks.FinalPathOf(root) ?? root;
+
+        // 調べたフォルダーと、その下へ進むか (無い、ファイル、外へつながるリンクなら進まない)
+        var walked = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var name in entryNames.Concat(folderNames ?? []))
+        {
+            if (TargetFor(root, name, basePath) is not { } target
+                || Path.GetDirectoryName(target) is not { } folder
+                || folder.Length <= root.Length
+                || !DiskLinks.IsSameOrInside(folder, root))
+            {
+                continue;
+            }
+
+            var current = root;
+            foreach (var part in Path.GetRelativePath(root, folder).Split(Path.DirectorySeparatorChar))
+            {
+                current = Path.Join(current, part);
+                if (!walked.TryGetValue(current, out var onward))
+                {
+                    onward = Walk(current, realRoot, found);
+                    walked[current] = onward;
+                }
+
+                if (!onward)
+                {
+                    break;
+                }
+            }
+        }
+
+        return found;
+    }
+
+    /// <summary>フォルダーを 1 段調べる。外へつながるリンクなら <paramref name="found"/> に足す。</summary>
+    /// <returns>その下へ進むか。</returns>
+    private static bool Walk(string folder, string realRoot, List<LeavingLink> found)
+    {
+        if (DiskLinks.Describe(folder) is not { IsDirectory: true } item)
+        {
+            return false;
+        }
+
+        if (!item.IsNameSurrogate)
+        {
+            return true;
+        }
+
+        string? place;
+        if (DiskLinks.ReadTarget(item) is not { } read)
+        {
+            // 指す先を読めないリンク。開いて実際の場所を取る
+            place = DiskLinks.FinalPathOf(folder);
+        }
+        else
+        {
+            var readable = Readable(read.Target);
+            if (read.Relative)
+            {
+                readable = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(folder)!, readable));
+            }
+
+            place = readable.StartsWith(@"\\", StringComparison.Ordinal)
+                ? readable
+                : DiskLinks.FinalPathOf(folder) ?? readable;
+        }
+
+        if (place is not null && DiskLinks.IsSameOrInside(place, realRoot))
+        {
+            return true;
+        }
+
+        found.Add(new LeavingLink(folder, place));
+        return false;
+    }
+
+    /// <summary>リンクから読んだ指す先 (<c>\??\C:\…</c> など) を、ふだんのパスの形にする。</summary>
+    private static string Readable(string target)
+        => target.StartsWith(@"\??\UNC\", StringComparison.OrdinalIgnoreCase) ? @"\\" + target[8..]
+            : target.StartsWith(@"\??\", StringComparison.Ordinal) ? target[4..]
+            : target;
 
     /// <summary>
     /// 途中のフォルダーの名前にある、展開先のファイル。無ければ <see langword="null"/>。既にあるフォルダーが見つかったところで止める。
