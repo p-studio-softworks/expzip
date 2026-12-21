@@ -7,6 +7,8 @@
     トップには入口の build.cmd だけを置き、中身はこのフォルダーに入れてある (#129)。
 
     必要なもの: .NET 10 SDK (https://dotnet.microsoft.com/download)
+    配布用のビルドには、配布用の lock ファイルを作ったときと同じバージョンの .NET が付いた SDK が要る。
+    違えば、ビルドの前に知らせて止める (#531)。
     ほかに用意するものは無い。圧縮の処理も含め、必要なものはすべて exe の中に入る。
 
 .PARAMETER Test
@@ -56,6 +58,62 @@ if (-not ($sdks | Where-Object { $_ -match '^10\.' })) {
     exit 1
 }
 
+# 配布用のビルドに使う .NET SDK が、配布用の lock ファイルと合うか (#531)。
+# lock ファイルの Microsoft.NET.ILLink.Tasks のバージョンは、SDK に付いている .NET のバージョンで決まる。
+# 違うと、古くても新しくても、復元が NU1004 で止まり、何が起きたのか分からない。
+# 必要なバージョンは lock ファイルから読むので、Update-LockFiles.ps1 で作り直せば、ここも合わせて変わる
+function Get-LockedILLinkVersion {
+    $lock = Join-Path $repo 'src\Expzip\packages.win-x64.lock.json'
+    if (-not (Test-Path $lock)) { return $null }
+    $json = Get-Content $lock -Raw -Encoding UTF8 | ConvertFrom-Json
+    foreach ($framework in $json.dependencies.PSObject.Properties) {
+        $illink = $framework.Value.'Microsoft.NET.ILLink.Tasks'
+        if ($illink -and $illink.resolved) { return [string]$illink.resolved }
+    }
+    return $null
+}
+
+function Get-SdkILLinkVersion {
+    # dotnet は、今のフォルダーから上へ global.json を探して SDK を選ぶので、リポジトリの中で尋ねる
+    Push-Location $repo
+    try {
+        $version = (& dotnet --version | Select-Object -First 1)
+        $line = & dotnet --list-sdks | Where-Object { $_.StartsWith("$version [") } | Select-Object -First 1
+    }
+    finally {
+        Pop-Location
+    }
+    if (-not $version -or -not $line -or $line -notmatch '\[(.+)\]$') { return $null }
+    $props = Join-Path (Join-Path $Matches[1] $version) 'Microsoft.NETCoreSdk.BundledVersions.props'
+    if (-not (Test-Path $props)) { return $null }
+    $text = Get-Content $props -Raw
+    if ($text -notmatch 'KnownILLinkPack Include="Microsoft\.NET\.ILLink\.Tasks"\s+TargetFramework="net10\.0"\s+ILLinkPackVersion="([^"]+)"') {
+        return $null
+    }
+    return [pscustomobject]@{ Sdk = $version; ILLink = $Matches[1] }
+}
+
+if (-not $Debug) {
+    $locked = Get-LockedILLinkVersion
+    $sdk = Get-SdkILLinkVersion
+    if (-not $locked -or -not $sdk) {
+        Write-Host '.NET SDK のバージョンが lock ファイルと合うかを確かめられませんでした。このままビルドします。'
+    }
+    elseif ($sdk.ILLink -ne $locked) {
+        Write-Host "配布用のビルドには、.NET $locked が付いた .NET SDK が必要です (src\Expzip\packages.win-x64.lock.json の Microsoft.NET.ILLink.Tasks)。"
+        Write-Host "この PC で使われる .NET SDK $($sdk.Sdk) には、.NET $($sdk.ILLink) が付いています。"
+        $older = $false
+        try { $older = [version]$sdk.ILLink -lt [version]$locked } catch { }
+        if ($older) {
+            Write-Host '.NET 10 SDK を更新してください。'
+        }
+        else {
+            Write-Host "lock ファイルを作ったときより新しい SDK です。build\Update-LockFiles.ps1 で lock ファイルを作り直すか、.NET $locked が付いた .NET SDK を入れて global.json で選んでください。"
+        }
+        exit 1
+    }
+}
+
 # 動いている Expzip があると、作った exe を置き換えられない
 $running = @(Get-Process Expzip -ErrorAction SilentlyContinue |
     Where-Object { $_.Path -and ($_.Path -ieq $exe) })
@@ -103,7 +161,12 @@ else {
     # ReadyToRun に使う crossgen のパッケージが控えと同じかは、発行の中で crossgen を動かす前に
     # Expzip.csproj の CheckCrossgenPin が確かめる (#398)
     & dotnet publish (Join-Path $repo 'src\Expzip') -p:PublishProfile=win-x64 -nologo
-    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    if ($LASTEXITCODE -ne 0) {
+        $code = $LASTEXITCODE
+        # SDK のバージョンは上で確かめたが、確かめられなかったときや、ほかのパッケージが違うときも NU1004 で止まる (#531)
+        Write-Host 'NU1004 で止まったときは、.NET SDK かパッケージが、lock ファイルを作った PC と違います。build\Update-LockFiles.ps1 の説明を読んでください。'
+        exit $code
+    }
 
     # lock ファイルが無いと、復元は止まらずに新しく作る (#323)。コミットしたものと違えば、
     # 中身を固定していないパッケージが入ったかもしれないので配らない
