@@ -58,29 +58,37 @@ internal sealed class TempWorkspace : IDisposable
 
     /// <summary>置き場を作る。</summary>
     /// <exception cref="IOException">一時フォルダに書き込めない場合。</exception>
-    public static TempWorkspace Create()
+    public static TempWorkspace Create() => Create(Root);
+
+    /// <summary>親のフォルダーを指定して置き場を作る (テスト用、#520)。</summary>
+    /// <exception cref="IOException">一時フォルダに書き込めない場合。</exception>
+    internal static TempWorkspace Create(string root)
     {
-        System.IO.Directory.CreateDirectory(Root);
+        System.IO.Directory.CreateDirectory(root);
 
-        // 同時に起動された場合や、同じ秒に再起動された場合に名前がぶつかりうる
-        for (var attempt = 0; attempt < 20; attempt++)
+        // 親のフォルダーがジャンクションやシンボリックリンクなら使わない (#520)。
+        // 取り出したファイルが、指す先の別の場所に置かれてしまう
+        if (IsReparsePointPath(root))
         {
-            var name = $"{SessionPrefix}{Environment.ProcessId}-{DateTime.Now:yyyyMMdd-HHmmss}"
-                       + (attempt == 0 ? string.Empty : $"-{attempt}");
-            var directory = Path.Combine(Root, name);
+            throw new IOException(Strings.TempWorkspaceFailed(root));
+        }
 
-            // 既にあるフォルダは使わない。消し残した過去の置き場を引き継いでしまうと、
-            // 古い取り出し済みファイルをそのまま開いてしまううえ、片付けの印も
-            // 使用中の置き場に残ったままになる。
-            if (System.IO.Directory.Exists(directory))
+        for (var attempt = 0; attempt < 5; attempt++)
+        {
+            // 名前は推測できないものにする (#520)。プロセス番号と時刻の名前は、起動する前に
+            // 同じ名前のフォルダーやリンクを置いておける
+            var directory = Path.Combine(root, SessionPrefix + Guid.NewGuid().ToString("N"));
+
+            // 既にあるものは使わず、新しく作ったフォルダーだけを使う。作ったあとにリンクになっていれば
+            // 使わない (#520)。消し残した過去の置き場を引き継ぐと、古い取り出し済みファイルを
+            // そのまま開いてしまううえ、片付けの印も使用中の置き場に残ったままになる
+            if (!TryCreateFreshDirectory(directory))
             {
                 continue;
             }
 
             try
             {
-                System.IO.Directory.CreateDirectory(directory);
-
                 // CreateNew にして、僅かな時間差で他のインスタンスに先を越された
                 // 場合にも横取りしないようにする。
                 // DeleteOnClose にしておくと、強制終了でハンドルが閉じられた際にも
@@ -97,7 +105,7 @@ internal sealed class TempWorkspace : IDisposable
             }
         }
 
-        throw new IOException(Strings.TempWorkspaceFailed(Root));
+        throw new IOException(Strings.TempWorkspaceFailed(root));
     }
 
     /// <summary>
@@ -105,6 +113,7 @@ internal sealed class TempWorkspace : IDisposable
     /// 書庫ごとに分けるのは、別々の書庫に同じ名前のファイルが入っていても
     /// 上書きし合わないようにするため。
     /// </summary>
+    /// <exception cref="IOException">作れなかった場合。同じ名前のものが既にある場合も含む (#520)。</exception>
     public string DirectoryFor(string archivePath)
     {
         if (_byArchive.TryGetValue(archivePath, out var existing))
@@ -119,9 +128,21 @@ internal sealed class TempWorkspace : IDisposable
         var directory = Path.Combine(
             Directory, $"{id:00}-{Sanitize(Path.GetFileNameWithoutExtension(archivePath))}");
 
-        System.IO.Directory.CreateDirectory(directory);
+        CreateFreshOrThrow(directory);
         _byArchive[archivePath] = directory;
         return directory;
+    }
+
+    /// <summary>
+    /// 新しいフォルダーを作る。既にあるもの、作ったあとにリンクになっているものは使わずに例外にする (#520)。
+    /// </summary>
+    /// <exception cref="IOException">作れなかった場合。</exception>
+    private static void CreateFreshOrThrow(string directory)
+    {
+        if (!TryCreateFreshDirectory(directory))
+        {
+            throw new IOException(Strings.TempWorkspaceFailed(directory));
+        }
     }
 
     /// <summary>
@@ -137,7 +158,7 @@ internal sealed class TempWorkspace : IDisposable
     {
         var directory = ReserveScratchDirectory(label);
 
-        System.IO.Directory.CreateDirectory(directory);
+        CreateFreshOrThrow(directory);
         return directory;
     }
 
