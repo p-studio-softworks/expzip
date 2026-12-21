@@ -4624,14 +4624,22 @@ public partial class MainWindow : Window
         // 書き戻しは親の書庫全体を 1 つのパスワードで作り直すので、この項目のパスワードが黙って変わるため。
         // 親のタブを閉じたときと同じく、「名前を付けて保存」だけにする
         var otherPassword = _otherPasswordTemps.Contains(target);
-        if (otherPassword)
+
+        // 親が書き換えられない書庫 (7z などの形式、自己解凍、分割、名前の読み方を選び直したもの) なら、
+        // 上書きの保存は必ず失敗する (#525)。先に「保存」を出して、押したあとやタブを閉じるときに断らないよう、
+        // 開いた時点で「名前を付けて保存」だけにする
+        var parentReadOnly = Contents is not { IsEditable: true };
+
+        if (otherPassword || parentReadOnly)
         {
             nest.Orphan();
         }
 
-        if (await OpenArchiveAsync(target, inNewTab: true, nest: nest) && otherPassword)
+        if (await OpenArchiveAsync(target, inNewTab: true, nest: nest) && nest.Orphaned)
         {
-            StatusMessage.Text = Strings.NestOtherPassword(entry.Name, Path.GetFileName(parentPath));
+            StatusMessage.Text = parentReadOnly
+                ? Strings.NestParentReadOnly(entry.Name, Path.GetFileName(parentPath))
+                : Strings.NestOtherPassword(entry.Name, Path.GetFileName(parentPath));
         }
     }
 

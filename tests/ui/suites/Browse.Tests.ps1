@@ -224,6 +224,36 @@ $save = ById $app.Window 'SaveButton'
 Check '保存の口が消える' (($null -eq $save) -or $save.Current.IsOffscreen)
 Stop-Expzip $app
 
+Section '書き換えられない書庫の中の書庫は名前を付けて保存だけ (#525)'
+# 親の tar は書き換えられない。上書きの「保存」を出さず、開いた時点で「名前を付けて保存」だけにする
+# tar の中の名前は ASCII にする。tar.exe が日本語の名前をどの文字コードで書くかに左右されない
+$tarSource = Join-Path $script:Work 'tar-src'
+New-Item -ItemType Directory -Force $tarSource | Out-Null
+New-TestZip (Join-Path $tarSource 'inner.zip') ([ordered]@{ 'メモ.txt' = 'memo' }) | Out-Null
+$tar = Join-Path $script:Work '読取.tar'
+& "$env:SystemRoot\System32\tar.exe" -cf $tar -C $tarSource 'inner.zip'
+$app = Start-Expzip @($tar)
+Select-Row $app 'inner.zip' | Out-Null
+Send-Keys $app '{ENTER}'
+Wait-Idle $app
+Check '新しいタブで開く' ((Get-Tabs $app).Count -eq 2) ((@(Get-Tabs $app | ForEach-Object { $_.Current.Name })) -join ', ')
+$status = Get-Status $app
+Check '名前を付けて保存だけと知らせる' ($status -eq '読取.tar は書き換えられないため、inner.zip は「名前を付けて保存」でのみ保存できます') $status
+$save = ById $app.Window 'SaveButton'
+Check '保存のボタンは名前を付けて保存' ($save -and $save.Current.Name -eq '名前を付けて保存') $(if ($save) { $save.Current.Name })
+# Ctrl+S でも上書きへは進まず、名前を付けて保存のダイアログが開く
+$savedAs = Join-Path $script:Work 'inner-保存.zip'
+Send-Keys $app '^s'
+Check '名前を付けて保存のダイアログで保存できる' (Complete-FileDialog $app '中の書庫に名前を付けて保存' $savedAs)
+$saved = Wait-Until -TimeoutMs 8000 { Test-Path -LiteralPath $savedAs }
+Check '別のファイルに保存される' ($saved -and ((Get-ZipNames $savedAs) -contains 'メモ.txt'))
+# 親への反映は尋ねずにタブを閉じる
+Send-Keys $app '^w'
+$box = Find-MessageBox $app 3000
+Check '閉じるときに反映を尋ねない' ($null -eq $box) $(if ($box) { $box.Text })
+if ($box) { Close-MessageBox $box 'いいえ(N)' }
+Stop-Expzip $app
+
 Section '中の書庫のタブは親のすぐ右に開く (#206)'
 $deep = New-TestZip (Join-Path $script:Work 'deep-src.zip') ([ordered]@{ '奥メモ.txt' = 'deep' })
 $middle = New-TestZip (Join-Path $script:Work 'middle-src.zip') ([ordered]@{ '奥.zip' = [System.IO.File]::ReadAllBytes($deep) })

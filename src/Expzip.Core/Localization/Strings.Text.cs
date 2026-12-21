@@ -2127,6 +2127,11 @@ internal static partial class Strings
         $"{name} には {parentName} のほかの項目と別のパスワードが付いているため、「名前を付けて保存」でのみ保存できます",
         $"{name} has a different password from the other items in {parentName}, so it can only be saved as a separate file");
 
+    /// <summary>親の書庫が書き換えられないため、中の書庫を上書きで保存できないときの知らせ (#525)。</summary>
+    public static string NestParentReadOnly(string name, string parentName) => Pick(
+        $"{parentName} は書き換えられないため、{name} は「名前を付けて保存」でのみ保存できます",
+        $"{parentName} cannot be modified, so {name} can only be saved as a separate file");
+
     /// <summary>親のタブが閉じられ、上書き保存ができなくなったときの知らせ (#30)。</summary>
     public static string NestOrphaned(string name, string parentName) => Pick(
         $"{parentName} のタブが閉じられたため、{name} は「名前を付けて保存」でのみ保存できます",

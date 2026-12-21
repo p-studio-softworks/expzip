@@ -2084,6 +2084,10 @@ NestParentClosed (parentName: 外側.zip)
   ja  ⟦外側.zip⟧ のタブが閉じられているため、反映できません。⟦外側.zip⟧ を開き直してから、もう一度保存してください。
   en  The tab for ⟦外側.zip⟧ has been closed, so the changes cannot be put back. Open ⟦外側.zip⟧ again and save once more.
 
+NestParentReadOnly (name: 報告書.pdf, parentName: 外側.zip)
+  ja  ⟦外側.zip⟧ は書き換えられないため、⟦報告書.pdf⟧ は「名前を付けて保存」でのみ保存できます
+  en  ⟦外側.zip⟧ cannot be modified, so ⟦報告書.pdf⟧ can only be saved as a separate file
+
 NestSaveAsFailed (path: C:\Users\user\Desktop\資料.zip, reason: C:\Users\user\Desktop\資料.zip へのアクセスが拒否されました。)
   ja  ⟦C:\Users\user\Desktop\資料.zip⟧ に保存できませんでした。
       | 
