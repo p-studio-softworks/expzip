@@ -215,7 +215,9 @@ internal static class CommandRunner
     /// </summary>
     private static void Validate(List<CompressJob> jobs, bool overwrite, List<string> problems)
     {
-        // 大文字小文字だけの違いは同じファイル。GetFullPath を通したので書き方の違いは消えている
+        // 実際の場所で比べる (#528)。GetFullPath を通しても、短い名前 (8.3)、ジャンクションやシンボリックリンク、
+        // subst のドライブを通した書き方の違いは残る。同じ書庫を 2 回作ると、後の行が前の行の書庫を置き換える。
+        // 大文字小文字だけの違いも同じファイル
         var seen = new Dictionary<string, int?>(StringComparer.OrdinalIgnoreCase);
 
         foreach (var job in jobs)
@@ -252,14 +254,15 @@ internal static class CommandRunner
                 Report(Strings.CommandTargetFolderNotFound(job.Target));
             }
 
-            if (!seen.TryAdd(job.Target, job.Line))
+            var target = DiskLinks.Canonical(job.Target);
+
+            if (!seen.TryAdd(target, job.Line))
             {
-                Report(Strings.CommandTargetDuplicate(job.Target, seen[job.Target] ?? 0));
+                Report(Strings.CommandTargetDuplicate(job.Target, seen[target] ?? 0));
             }
 
             // ほかの行のソースも見る。そのフォルダーを圧縮する順番によって、中身が変わってしまう。
             // 実際の場所で比べる。ソースがリンクでも、指す先の中に書庫を作る指定はエラーにする (#366)
-            var target = DiskLinks.Canonical(job.Target);
             foreach (var other in jobs)
             {
                 if (IsSameOrInside(target, DiskLinks.Canonical(other.Source)))

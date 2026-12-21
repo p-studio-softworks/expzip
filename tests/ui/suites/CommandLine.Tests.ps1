@@ -143,6 +143,14 @@ Write-Bytes $list "$file,$out\dup2.zip`r`n$folder,$out\sub\..\dup2.zip`r`n" $utf
 $r = Invoke-Cli @('--list', $list)
 Check '書き方が違っても同じ書庫' ($r.Code -eq 2 -and $r.Err -match '同じ書庫') "$($r.Code) $($r.Err)"
 
+# ジャンクションを通しても、実際の場所が同じなら同じ書庫 (#528)。見逃すと、後の行が前の行の書庫を置き換える
+$outLink = Join-Path $script:Work 'out-link'
+New-Item -ItemType Junction -Path $outLink -Target $out | Out-Null
+Write-Bytes $list "$file,$out\dup3.zip`r`n$folder,$outLink\dup3.zip`r`n" $utf8
+$r = Invoke-Cli @('--list', $list)
+Check 'ジャンクションを通しても同じ書庫' ($r.Code -eq 2 -and $r.Err -match '2 行目: 同じ書庫が 1 行目にもあります') "$($r.Code) $($r.Err)"
+Check '  作らない' (-not (Test-Path "$out\dup3.zip"))
+
 Write-Bytes $list "$file,$out\ok.zip`r`njust-one-column`r`n$file,$out\b.zip,extra`r`n`"$file,$out\c.zip`r`n" $utf8
 $r = Invoke-Cli @('--list', $list)
 Check '形式の間違いを行番号付きで全部出す' ($r.Code -eq 2 -and $r.Err -match '2 行目' -and $r.Err -match '3 行目' -and $r.Err -match '4 行目') "$($r.Code) $($r.Err)"
