@@ -1191,16 +1191,42 @@ internal static partial class Strings
     /// 全部を送るときに「すべての名前を送信します」とは言わない (#146)。送るものは上に
     /// そのまま並んでいるので自明。**省くときだけ、何が送られないかを言う。**
     /// そちらは並びを見ても分からない。
+    /// <para>
+    /// 上限は数のほかに、全体の大きさと名前 1 つの長さがある (#513)。**効いた上限ごとに、何個を省いたかを書く**。
+    /// </para>
     /// </remarks>
-    public static string RulePayload(int bytes, int omitted, int total) => omitted == 0
-        ? Pick($"送信するのは合計 {bytes:N0} バイトです。",
-            $"{bytes:N0} bytes are sent in total.")
-        : Pick($"送信する名前は最大 {total:N0} 個のため、"
-            + $"{omitted:N0} 個は送信しません。"
-            + $"合計 {bytes:N0} バイトです。",
-            $"At most {total:N0} names are sent in all, "
-            + $"so {omitted:N0} of them are left out. "
-            + $"{bytes:N0} bytes in total.");
+    public static string RulePayload(
+        int bytes, int byCount, int maxNames, int bySize, int maxKilobytes, int tooLong, int maxNameBytes)
+    {
+        if (byCount + bySize + tooLong == 0)
+        {
+            return Pick($"送信するのは合計 {bytes:N0} バイトです。",
+                $"{bytes:N0} bytes are sent in total.");
+        }
+
+        var text = new System.Text.StringBuilder();
+
+        if (byCount > 0)
+        {
+            text.Append(Pick($"送信する名前は最大 {maxNames:N0} 個のため、{byCount:N0} 個は送信しません。",
+                $"At most {maxNames:N0} names are sent in all, so {byCount:N0} of them are left out. "));
+        }
+
+        if (bySize > 0)
+        {
+            text.Append(Pick($"送信する量は合計 {maxKilobytes:N0} KB までのため、名前 {bySize:N0} 個は送信しません。",
+                $"At most {maxKilobytes:N0} KB is sent in all, so {bySize:N0} names are left out. "));
+        }
+
+        if (tooLong > 0)
+        {
+            text.Append(Pick($"名前かフォルダーのパスが {maxNameBytes:N0} バイトを超えるため、{tooLong:N0} 個は送信しません。",
+                $"{tooLong:N0} names are left out because the name or its folder path is over {maxNameBytes:N0} bytes. "));
+        }
+
+        text.Append(Pick($"合計 {bytes:N0} バイトです。", $"{bytes:N0} bytes in total."));
+        return text.ToString();
+    }
 
     /// <summary>送るものの断り。AI連携の設定と同じ書きぶりにする (#24)。</summary>
     public static string RulePrivacyShort => Pick(
@@ -1829,9 +1855,14 @@ internal static partial class Strings
     public static string RuleDigestMoreFolders(int count) => Pick(
         $"(ほか {count:N0} 個は送らない)", $"({count:N0} more not sent)");
 
-    public static string RuleDigestExtensions => Pick(
-        "## 拡張子ごとのファイル数 (端折らない)",
-        "## File count per extension (complete)");
+    /// <remarks>上限は、効くことがまれでも書く (#513)。「端折らない」と書いて端折ると嘘になる。</remarks>
+    public static string RuleDigestExtensions(int max) => Pick(
+        $"## 拡張子ごとのファイル数 (多い順に {max:N0} 種類まで)",
+        $"## File count per extension (the {max:N0} most common)");
+
+    public static string RuleDigestMoreExtensions(int kinds, int files) => Pick(
+        $"(ほか {kinds:N0} 種類、{files:N0} 個は送らない)",
+        $"({kinds:N0} more extension(s), {files:N0} file(s), not sent)");
 
     public static string RuleDigestNoExtension => Pick("(拡張子なし)", "(no extension)");
 
@@ -1853,15 +1884,14 @@ internal static partial class Strings
         $"…ほか {count:N0} 個", $"...and {count:N0} more");
 
     /// <remarks>
-    /// **効いた上限だけを書く** (#99)。1フォルダあたりの数は配る順番の決め方に
-    /// なったので、端折りが出るのは**全体の枠を使い切ったときだけ**になった。
+    /// 1フォルダあたりの数は配る順番の決め方でしかない (#99) ので、理由には書かない。
+    /// 効いた上限は数・大きさ・名前の長さの 3 つになった (#513) が、AI に要るのは
+    /// 「見えていない名前がある」ことだけなので、ここでは分けない。分けるのは送る前の画面 (<see cref="RulePayload"/>)。
     /// </remarks>
-    public static string RuleDigestOmitted(int count, int total) => Pick(
-        $"※ 名前 {count:N0} 個は送っていない "
-        + $"(全体で最大 {total:N0} 個までのため)。"
+    public static string RuleDigestOmitted(int count) => Pick(
+        $"※ 名前 {count:N0} 個は送っていない (送る量に上限があるため)。"
         + "ここに出ていない名前を根拠にしないこと。",
-        $"Note: {count:N0} names are not included "
-        + $"({total:N0} names at most in total). "
+        $"Note: {count:N0} names are not included (there is a limit on what is sent). "
         + "Do not base any rule on names that are not shown here.");
 
     /// <summary>AI への頼み方 (#25)。答えられる形をあらかじめ絞る。</summary>

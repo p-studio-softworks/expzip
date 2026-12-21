@@ -127,7 +127,8 @@ public partial class RuleLearnDialog : Window
                 AiClient.IsUnencrypted(_options.Endpoint))
             + Environment.NewLine
             + Strings.RulePayload(
-                _digest.Bytes, _digest.Omitted, ArchiveDigest.TotalLimit);
+                _digest.Bytes, _digest.ByCount, ArchiveDigest.TotalLimit,
+                _digest.BySize, ArchiveDigest.MaxBytes / 1024, _digest.TooLong, ArchiveDigest.MaxNameBytes);
         NoticeText.Text = Strings.RuleProposalNotice;
         // 押せる見出しだと分かる形が他に無いので、説明を添える (#94)
         UseColumn.Header = new TextBlock

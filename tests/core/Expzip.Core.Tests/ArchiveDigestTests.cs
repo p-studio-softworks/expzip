@@ -7,7 +7,7 @@ using Expzip.Archives;
 namespace Expzip.Tests;
 
 /// <summary>
-/// AI に送る書庫の一覧 (#25) で、名前を JSON の文字列にすること (#512)。
+/// AI に送る書庫の一覧 (#25) で、名前を JSON の文字列にすること (#512) と、大きさの上限 (#513)。
 /// </summary>
 /// <remarks>
 /// AI には何も送らない。送る文字列を組み立てるところだけを確かめる。
@@ -108,6 +108,120 @@ public sealed class ArchiveDigestTests : IDisposable
         Assert.Single(Lines(digest), static l => l == "{}");
     }
 
+    // ------------------------------------------------------------------ 大きさの上限 (#513)
+
+    [Fact]
+    public void 長すぎる名前は送らず数える()
+    {
+        var longName = new string('x', ArchiveDigest.MaxNameBytes) + ".txt";
+        var longFolder = new string('f', ArchiveDigest.MaxNameBytes + 1);
+        var digest = Build(
+            ("README.md", 1), (longName, 1), ($"{longFolder}/a.txt", 1), ($"{longFolder}/b.txt", 1),
+            ("docs/" + longName, 1), ("docs/guide.md", 1));
+
+        Assert.DoesNotContain(longName, digest.Text, StringComparison.Ordinal);
+        Assert.DoesNotContain(longFolder, digest.Text, StringComparison.Ordinal);
+        Assert.Equal(4, digest.TooLong);
+        Assert.Equal(0, digest.ByCount);
+        Assert.Equal(0, digest.BySize);
+        Assert.Contains("\"docs\": [\"guide.md\"]", digest.Text, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void 上限ちょうどの長さの名前は送る()
+    {
+        // 日本語は 1 文字 3 バイト。170 文字 + ".t" で 512 バイト
+        var name = new string('資', 170) + ".t";
+        Assert.Equal(ArchiveDigest.MaxNameBytes, Encoding.UTF8.GetByteCount(name));
+
+        var digest = Build((name, 1));
+        Assert.Contains(ArchiveDigest.Quote(name), digest.Text, StringComparison.Ordinal);
+        Assert.Equal(0, digest.Omitted);
+    }
+
+    [Fact]
+    public void 長い名前を並べても全体の上限を超えない()
+    {
+        // 名前 1 つは上限の内側。フォルダー 200 個とファイル 300 個を全部載せると 64 KB を大きく超える
+        var entries = new List<(string, int)>();
+        for (var folder = 0; folder < 220; folder++)
+        {
+            var path = $"{folder:D3}" + new string('階', 150);
+            for (var file = 0; file < 3; file++)
+            {
+                entries.Add(($"{path}/{file}" + new string('名', 160) + ".txt", 1));
+            }
+        }
+
+        for (var file = 0; file < 150; file++)
+        {
+            entries.Add(($"{file:D3}" + new string('根', 160) + ".md", 1));
+        }
+
+        var digest = Build([.. entries]);
+
+        Assert.True(digest.Bytes <= ArchiveDigest.MaxBytes, $"{digest.Bytes} バイト");
+        Assert.True(digest.BySize > 0);
+        Assert.Equal(0, digest.TooLong);
+        Assert.Equal(220 * 3 + 150, digest.Files);
+
+        // 送らなかったことと、その数を文中に書く。数は内訳の合計と同じ
+        Assert.Contains(Expzip.Localization.Strings.RuleDigestOmitted(digest.Omitted), digest.Text, StringComparison.Ordinal);
+
+        // 端折っても、配列と行の形は崩れない
+        foreach (var block in Blocks(digest, '[', ']'))
+        {
+            JsonSerializer.Deserialize<string[]>(block);
+        }
+    }
+
+    [Fact]
+    public void 送った名前と送らなかった名前の数が合う()
+    {
+        var entries = new List<(string, int)>();
+        for (var folder = 0; folder < 210; folder++)
+        {
+            for (var file = 0; file < 4; file++)
+            {
+                entries.Add(($"f{folder:D3}/n{file}.txt", 1));
+            }
+        }
+
+        for (var file = 0; file < 20; file++)
+        {
+            entries.Add(($"r{file:D2}.txt", 1));
+        }
+
+        var digest = Build([.. entries]);
+        var sent = CountSentFiles(digest);
+
+        Assert.Equal(300, sent);
+        Assert.Equal(digest.Files, sent + digest.Omitted);
+        Assert.Equal(0, digest.BySize);
+        Assert.Equal(digest.Files - 300, digest.ByCount);
+    }
+
+    [Fact]
+    public void 拡張子は多い順に上限の種類まで出し_残りは数だけ書く()
+    {
+        var entries = new List<(string, int)>();
+        for (var kind = 0; kind < ArchiveDigest.MaxExtensions + 10; kind++)
+        {
+            // 少ない番号ほど多い
+            for (var file = 0; file < (kind < 10 ? 3 : 1); file++)
+            {
+                entries.Add(($"x{kind}_{file}.e{kind:D2}", 1));
+            }
+        }
+
+        var digest = Build([.. entries]);
+        var extensions = JsonSerializer.Deserialize<Dictionary<string, int>>(Assert.Single(Blocks(digest, '{', '}')))!;
+
+        Assert.Equal(ArchiveDigest.MaxExtensions, extensions.Count);
+        Assert.Equal(3, extensions[".e00"]);
+        Assert.Contains(Expzip.Localization.Strings.RuleDigestMoreExtensions(10, 10), digest.Text, StringComparison.Ordinal);
+    }
+
     // ------------------------------------------------------------------ 手伝い
 
     private ArchiveDigest Build(params (string Name, int Size)[] entries)
@@ -156,5 +270,21 @@ public sealed class ArchiveDigestTests : IDisposable
         }
 
         return blocks;
+    }
+
+    /// <summary>ルート直下の配列と、各フォルダーの行に載ったファイル名の数。</summary>
+    private static int CountSentFiles(ArchiveDigest digest)
+    {
+        var root = JsonSerializer.Deserialize<string[]>(Blocks(digest, '[', ']')[1])!.Length;
+        var deep = 0;
+
+        foreach (var line in Lines(digest).Where(static l => l.StartsWith('"') && l.Contains("\": [", StringComparison.Ordinal)))
+        {
+            var start = line.IndexOf(": [", StringComparison.Ordinal) + 2;
+            var end = line.LastIndexOf(']');
+            deep += JsonSerializer.Deserialize<string[]>(line[start..(end + 1)])!.Length;
+        }
+
+        return root + deep;
     }
 }

@@ -44,15 +44,28 @@ namespace Expzip.Ai;
 ///     何百個も要らない。
 ///   </item>
 ///   <item>
-///     **拡張子ごとの数は端折らない**。名前を間引いても分布は残る。
+///     **拡張子ごとの数は、多い順に <see cref="MaxExtensions"/> 種類まで** (#513)。
+///     名前を間引いても分布は残る。
 ///   </item>
 /// </list>
+/// <para>
+/// **数のほかに、大きさにも上限を設ける** (#513)。数だけでは、名前 1 つを長くされると
+/// 送る量がいくらでも膨らむ (zip の名前は 65,535 バイトまで書ける)。上限は、名前 1 つ
+/// (<see cref="MaxNameBytes"/>) と全体 (<see cref="MaxBytes"/>) の 2 つ。
+/// </para>
 /// <para>
 /// 端折った数は文中に書く。AI に「これで全部だ」と思わせると、出てこなかった
 /// 名前を根拠に「この拡張子は含めない」と言い出す。
 /// </para>
 /// </remarks>
-internal sealed record ArchiveDigest(string Text, int Folders, int Files, int Omitted)
+/// <param name="Text">送る文字列。</param>
+/// <param name="Folders">書庫の中のフォルダーの数。</param>
+/// <param name="Files">書庫の中のファイルの数。</param>
+/// <param name="ByCount">名前の数の上限で送らなかったファイル名の数。</param>
+/// <param name="BySize">全体の大きさの上限で送らなかったファイル名の数。</param>
+/// <param name="TooLong">長すぎて送らなかったファイル名の数。長すぎるフォルダーの中のファイルも数える。</param>
+internal sealed record ArchiveDigest(
+    string Text, int Folders, int Files, int ByCount, int BySize, int TooLong)
 {
     /// <summary>出すフォルダの上限。</summary>
     private const int MaxFolders = 200;
@@ -69,8 +82,44 @@ internal sealed record ArchiveDigest(string Text, int Folders, int Files, int Om
     /// </remarks>
     private const int PerFolder = 5;
 
+    /// <summary>送る文字列全体の上限 (UTF-8 のバイト数) (#513)。</summary>
+    /// <remarks>
+    /// この PC にある zip 形式の書庫 1,192 個 (jar、nupkg、vsix を含む) で、数の上限だけで削ったときの
+    /// 送る量は、中央値 1.0 KB、99% 点 16 KB、最大 30 KB だった。その倍を取る。名前が日本語なら
+    /// 1 文字 3 バイトになるので、同じ書庫でも量は増える。超えた分は端折った数に入れて文中に書く。
+    /// </remarks>
+    public const int MaxBytes = 64 * 1024;
+
+    /// <summary>名前 1 つの上限 (UTF-8 のバイト数) (#513)。超える名前は送らない。</summary>
+    /// <remarks>
+    /// 同じ 1,192 個で、ファイル名は最大 106 バイト (99.9% 点 82 バイト)、フォルダーのパスは
+    /// 最大 139 バイト (99.9% 点 113 バイト) だった。日本語の名前 (1 文字 3 バイト) でも
+    /// 約 170 文字まで通るように、512 バイトにする。途中で切って送ると、切れた名前を根拠に
+    /// ルールを作られるので、切らずに送らない。
+    /// </remarks>
+    public const int MaxNameBytes = 512;
+
+    /// <summary>出す拡張子の種類の上限 (#513)。多い順に出す。</summary>
+    /// <remarks>
+    /// 同じ 1,192 個で、拡張子の種類は中央値 7、99% 点 21、最大 33 だった。
+    /// 名前を変えれば拡張子はいくらでも増やせるので、全部は出さない。
+    /// </remarks>
+    public const int MaxExtensions = 50;
+
+    /// <summary>
+    /// 見出しや「ほか N 個」の行のために、名前に使わずに残しておくバイト数。
+    /// </summary>
+    /// <remarks>
+    /// 名前は <see cref="MaxBytes"/> からこれを引いた中に収め、決まった文はこの中に収める。
+    /// 決まった文は見出し 4 つと端折りの知らせで、合わせても数百バイトに収まる。
+    /// </remarks>
+    private const int Reserve = 1024;
+
     /// <summary>出すファイル名の合計。端折った理由を画面に出すのに使う (#70)。</summary>
     public static int TotalLimit => MaxFiles;
+
+    /// <summary>送らなかったファイル名の数。</summary>
+    public int Omitted => ByCount + BySize + TooLong;
 
     /// <summary>実際に送るバイト数。</summary>
     public int Bytes => Encoding.UTF8.GetByteCount(Text);
@@ -87,22 +136,70 @@ internal sealed record ArchiveDigest(string Text, int Folders, int Files, int Om
         writer.Line(Strings.RuleDigestCounts(contents.FileCount, folders.Count));
         writer.Line(string.Empty);
 
-        var omitted = 0;
+        int byCount = 0, bySize = 0, tooLong = 0;
 
-        // フォルダ。読み取ってほしいのは構成なので、ここは端折らない
+        // フォルダ。読み取ってほしいのは構成なので、数では端折らない (上限まで)
         writer.Line(Strings.RuleDigestFolders(folders.Count));
-        writer.Array([.. folders.Take(MaxFolders).Select(static folder => Quote(folder.FullPath))]);
+        var shown = new List<ArchiveFolder>();
+        var items = new List<string>();
 
-        if (folders.Count > MaxFolders)
+        for (var at = 0; at < folders.Count; at++)
         {
-            writer.Line(Strings.RuleDigestMoreFolders(folders.Count - MaxFolders));
+            var folder = folders[at];
+
+            // 出せなかったフォルダの中身は、出せなかった訳で端折った数に入れる
+            if (at >= MaxFolders)
+            {
+                byCount += folder.Files.Count;
+            }
+            else if (TooLongName(folder.FullPath))
+            {
+                tooLong += folder.Files.Count;
+            }
+            else if (!writer.TryTake(ItemBytes(Quote(folder.FullPath))))
+            {
+                bySize += folder.Files.Count;
+            }
+            else
+            {
+                shown.Add(folder);
+                items.Add(Quote(folder.FullPath));
+            }
+        }
+
+        writer.Array(items);
+
+        if (folders.Count > shown.Count)
+        {
+            writer.Line(Strings.RuleDigestMoreFolders(folders.Count - shown.Count));
         }
 
         // 拡張子ごとの数。名前を間引いても、ここに分布が残る
         writer.Line(string.Empty);
-        writer.Line(Strings.RuleDigestExtensions);
-        writer.Object([.. CountExtensions(contents.Root)
-            .Select(static p => Quote(p.Key) + ": " + p.Value.ToString(CultureInfo.InvariantCulture))]);
+        writer.Line(Strings.RuleDigestExtensions(MaxExtensions));
+        items.Clear();
+        int restKinds = 0, restFiles = 0;
+
+        foreach (var (extension, count) in CountExtensions(contents.Root))
+        {
+            var item = Quote(extension) + ": " + count.ToString(CultureInfo.InvariantCulture);
+
+            if (items.Count >= MaxExtensions || TooLongName(extension) || !writer.TryTake(ItemBytes(item)))
+            {
+                restKinds++;
+                restFiles += count;
+                continue;
+            }
+
+            items.Add(item);
+        }
+
+        writer.Object(items);
+
+        if (restKinds > 0)
+        {
+            writer.Line(Strings.RuleDigestMoreExtensions(restKinds, restFiles));
+        }
 
         // ルート直下のファイル。ここを端折ると「ルートに何が必須か」が読めない
         var budget = MaxFiles;
@@ -111,57 +208,102 @@ internal sealed record ArchiveDigest(string Text, int Folders, int Files, int Om
 
         writer.Line(string.Empty);
         writer.Line(Strings.RuleDigestRoot(root.Count));
-        writer.Array([.. root.Take(budget).Select(Quote)]);
+        items.Clear();
 
-        if (root.Count > budget)
+        foreach (var name in root)
         {
-            omitted += root.Count - budget;
-            writer.Line(Strings.RuleDigestMoreFiles(root.Count - budget));
+            if (TooLongName(name))
+            {
+                tooLong++;
+            }
+            else if (items.Count >= budget)
+            {
+                byCount++;
+            }
+            else if (!writer.TryTake(ItemBytes(Quote(name))))
+            {
+                bySize++;
+            }
+            else
+            {
+                items.Add(Quote(name));
+            }
         }
 
-        budget -= Math.Min(budget, root.Count);
+        writer.Array(items);
+
+        if (root.Count > items.Count)
+        {
+            writer.Line(Strings.RuleDigestMoreFiles(root.Count - items.Count));
+        }
+
+        budget -= items.Count;
 
         // 深いところは、まず各フォルダから数個ずつ。余ったら端折った所へ配り直す (#99)
         writer.Line(string.Empty);
         writer.Line(Strings.RuleDigestSamples);
 
-        var deep = folders.Take(MaxFolders).ToList();
-        var takes = Share(deep, budget);
+        var names = new List<List<string>>(shown.Count);
 
-        // 出せなかったフォルダの中身も、端折った数に入れる
-        omitted += folders.Skip(MaxFolders).Sum(static folder => folder.Files.Count);
-
-        for (var at = 0; at < deep.Count; at++)
+        foreach (var folder in shown)
         {
-            var folder = deep[at];
+            var usable = new List<string>(folder.Files.Count);
+
+            foreach (var file in folder.Files)
+            {
+                if (TooLongName(file.Name))
+                {
+                    tooLong++;
+                }
+                else
+                {
+                    usable.Add(file.Name);
+                }
+            }
+
+            usable.Sort(StringComparer.Ordinal);
+            names.Add(usable);
+        }
+
+        var takes = Share(names, budget);
+
+        for (var at = 0; at < shown.Count; at++)
+        {
+            var here = names[at];
             var take = takes[at];
-            omitted += folder.Files.Count - take;
+            byCount += here.Count - take;
 
             if (take == 0)
             {
                 continue;
             }
 
-            var names = folder.Files.Select(static f => f.Name)
-                .OrderBy(static n => n, StringComparer.Ordinal).Take(take).Select(Quote);
-            var line = Quote(folder.FullPath) + ": [" + string.Join(", ", names) + "]";
+            var quoted = here.Take(take).Select(Quote).ToList();
+            var path = Quote(shown[at].FullPath);
 
-            if (folder.Files.Count > take)
+            // 全体の上限に掛かったら、この行に載せる名前を減らす
+            while (take > 0 && !writer.TryTake(SampleBytes(path, quoted, take, here.Count - take)))
             {
-                line += " " + Strings.RuleDigestMoreHere(folder.Files.Count - take);
+                take--;
+                bySize++;
             }
 
-            writer.Line(line);
+            if (take > 0)
+            {
+                writer.Taken(SampleLine(path, quoted, take, here.Count - take));
+            }
         }
+
+        var omitted = byCount + bySize + tooLong;
 
         if (omitted > 0)
         {
             writer.Line(string.Empty);
-            writer.Line(Strings.RuleDigestOmitted(omitted, MaxFiles));
+            writer.Line(Strings.RuleDigestOmitted(omitted));
         }
 
         return new ArchiveDigest(
-            writer.ToString(), folders.Count, contents.FileCount, omitted);
+            writer.ToString(), folders.Count, contents.FileCount, byCount, bySize, tooLong);
     }
 
     /// <summary>
@@ -211,6 +353,20 @@ internal sealed record ArchiveDigest(string Text, int Folders, int Files, int Om
         => char.IsSurrogate(c) || char.GetUnicodeCategory(c) is UnicodeCategory.Control
             or UnicodeCategory.Format or UnicodeCategory.LineSeparator or UnicodeCategory.ParagraphSeparator;
 
+    private static bool TooLongName(string name) => Encoding.UTF8.GetByteCount(name) > MaxNameBytes;
+
+    /// <summary>配列の 1 行 (字下げと「,」と改行を含む) のバイト数。</summary>
+    private static int ItemBytes(string item) => Encoding.UTF8.GetByteCount(item) + 4;
+
+    private static string SampleLine(string path, List<string> quoted, int take, int more)
+    {
+        var line = path + ": [" + string.Join(", ", quoted.Take(take)) + "]";
+        return more > 0 ? line + " " + Strings.RuleDigestMoreHere(more) : line;
+    }
+
+    private static int SampleBytes(string path, List<string> quoted, int take, int more)
+        => Encoding.UTF8.GetByteCount(SampleLine(path, quoted, take, more)) + 1;
+
     /// <summary>
     /// 残りの枠を、フォルダに配る (#99)。
     /// </summary>
@@ -230,13 +386,13 @@ internal sealed record ArchiveDigest(string Text, int Folders, int Files, int Om
     /// </para>
     /// </remarks>
     /// <returns><paramref name="folders"/> と同じ並びの、フォルダごとに出す数。</returns>
-    private static int[] Share(List<ArchiveFolder> folders, int budget)
+    private static int[] Share(List<List<string>> folders, int budget)
     {
         var takes = new int[folders.Count];
 
         for (var at = 0; at < folders.Count && budget > 0; at++)
         {
-            takes[at] = Math.Min(Math.Min(PerFolder, budget), folders[at].Files.Count);
+            takes[at] = Math.Min(Math.Min(PerFolder, budget), folders[at].Count);
             budget -= takes[at];
         }
 
@@ -248,7 +404,7 @@ internal sealed record ArchiveDigest(string Text, int Folders, int Files, int Om
 
             for (var at = 0; at < folders.Count && budget > 0; at++)
             {
-                if (takes[at] >= folders[at].Files.Count)
+                if (takes[at] >= folders[at].Count)
                 {
                     continue;
                 }
@@ -297,17 +453,44 @@ internal sealed record ArchiveDigest(string Text, int Folders, int Files, int Om
         }
     }
 
-    /// <summary>送る文字列を組み立てる。</summary>
+    /// <summary>
+    /// 送る文字列を組み立てながら、名前に使ったバイト数を数える (#513)。
+    /// </summary>
+    /// <remarks>
+    /// 名前は <see cref="TryTake"/> で枠を取ってから載せる。見出しなど決まった文は枠を見ずに載せるが、
+    /// 数えてはおくので、そのぶん名前に使える枠が減る。名前が枠を使い切ったあとの決まった文は、
+    /// <see cref="Reserve"/> の中に収まる。
+    /// </remarks>
     private sealed class Writer
     {
         private readonly StringBuilder _text = new();
+        private int _used;
 
-        public void Line(string line) => _text.Append(line).Append('\n');
+        public void Line(string line)
+        {
+            _text.Append(line).Append('\n');
+            _used += Encoding.UTF8.GetByteCount(line) + 1;
+        }
 
-        /// <summary>名前を JSON の配列として載せる。</summary>
+        /// <summary>名前に使う枠を取る。取れなければ何もしない。</summary>
+        public bool TryTake(int bytes)
+        {
+            if (_used + bytes > MaxBytes - Reserve)
+            {
+                return false;
+            }
+
+            _used += bytes;
+            return true;
+        }
+
+        /// <summary><see cref="TryTake"/> で枠を取った 1 行を載せる。もう数えない。</summary>
+        public void Taken(string line) => _text.Append(line).Append('\n');
+
+        /// <summary><see cref="TryTake"/> で枠を取った名前を、JSON の配列として載せる。</summary>
         public void Array(List<string> items) => Block('[', ']', items);
 
-        /// <summary>「名前: 数」を JSON のオブジェクトとして載せる。</summary>
+        /// <summary><see cref="TryTake"/> で枠を取った「名前: 数」を、JSON のオブジェクトとして載せる。</summary>
         public void Object(List<string> items) => Block('{', '}', items);
 
         private void Block(char open, char close, List<string> items)
@@ -320,7 +503,7 @@ internal sealed record ArchiveDigest(string Text, int Folders, int Files, int Om
 
             Line(open.ToString());
 
-            // 最後の行の「,」は付けない
+            // 枠は 1 行あたり字下げ 2 つと「,」と改行で数えてある。最後の行の「,」は付けない
             for (var at = 0; at < items.Count; at++)
             {
                 _text.Append("  ").Append(items[at]);

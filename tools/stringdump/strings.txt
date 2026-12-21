@@ -2695,13 +2695,17 @@ RuleDigestCounts (files: 42, folders: 6)
   ja  ファイル 42 個、フォルダー 6 個
   en  42 file(s), 6 folder(s)
 
-RuleDigestExtensions
-  ja  ## 拡張子ごとのファイル数 (端折らない)
-  en  ## File count per extension (complete)
+RuleDigestExtensions (max: 3)
+  ja  ## 拡張子ごとのファイル数 (多い順に 3 種類まで)
+  en  ## File count per extension (the 3 most common)
 
 RuleDigestFolders (count: 3)
   ja  ## フォルダー (3 個)
   en  ## Folders (3)
+
+RuleDigestMoreExtensions (kinds: 3, files: 42)
+  ja  (ほか 3 種類、42 個は送らない)
+  en  (3 more extension(s), 42 file(s), not sent)
 
 RuleDigestMoreFiles (count: 3)
   ja  (ほか 3 個は送らない)
@@ -2719,9 +2723,9 @@ RuleDigestNoExtension
   ja  (拡張子なし)
   en  (no extension)
 
-RuleDigestOmitted (count: 3, total: 120)
-  ja  ※ 名前 3 個は送っていない (全体で最大 120 個までのため)。ここに出ていない名前を根拠にしないこと。
-  en  Note: 3 names are not included (120 names at most in total). Do not base any rule on names that are not shown here.
+RuleDigestOmitted (count: 3)
+  ja  ※ 名前 3 個は送っていない (送る量に上限があるため)。ここに出ていない名前を根拠にしないこと。
+  en  Note: 3 names are not included (there is a limit on what is sent). Do not base any rule on names that are not shown here.
 
 RuleDigestRoot (count: 3)
   ja  ## ルート直下のファイル (3 個)
@@ -2963,12 +2967,18 @@ RuleNothingToCheck
   ja  対象なし
   en  Nothing to check
 
-RulePayload (bytes: 18432, omitted: 38, total: 120)
-  ja  送信する名前は最大 120 個のため、38 個は送信しません。合計 18,432 バイトです。
-  en  At most 120 names are sent in all, so 38 of them are left out. 18,432 bytes in total.
-RulePayload (bytes: 18432, omitted: 0, total: 120)
-  ja  送信するのは合計 18,432 バイトです。
-  en  18,432 bytes are sent in total.
+RulePayload (bytes: 18432, byCount: 3, maxNames: 3, bySize: 3, maxKilobytes: 3, tooLong: 3, maxNameBytes: 3)
+  ja  送信する名前は最大 3 個のため、3 個は送信しません。送信する量は合計 3 KB までのため、名前 3 個は送信しません。名前かフォルダーのパスが 3 バイトを超えるため、3 個は送信しません。合計 18,432 バイトです。
+  en  At most 3 names are sent in all, so 3 of them are left out. At most 3 KB is sent in all, so 3 names are left out. 3 names are left out because the name or its folder path is over 3 bytes. 18,432 bytes in total.
+RulePayload (bytes: 18432, byCount: 0, maxNames: 3, bySize: 3, maxKilobytes: 3, tooLong: 3, maxNameBytes: 3)
+  ja  送信する量は合計 3 KB までのため、名前 3 個は送信しません。名前かフォルダーのパスが 3 バイトを超えるため、3 個は送信しません。合計 18,432 バイトです。
+  en  At most 3 KB is sent in all, so 3 names are left out. 3 names are left out because the name or its folder path is over 3 bytes. 18,432 bytes in total.
+RulePayload (bytes: 18432, byCount: 3, maxNames: 3, bySize: 0, maxKilobytes: 3, tooLong: 3, maxNameBytes: 3)
+  ja  送信する名前は最大 3 個のため、3 個は送信しません。名前かフォルダーのパスが 3 バイトを超えるため、3 個は送信しません。合計 18,432 バイトです。
+  en  At most 3 names are sent in all, so 3 of them are left out. 3 names are left out because the name or its folder path is over 3 bytes. 18,432 bytes in total.
+RulePayload (bytes: 18432, byCount: 3, maxNames: 3, bySize: 3, maxKilobytes: 3, tooLong: 0, maxNameBytes: 3)
+  ja  送信する名前は最大 3 個のため、3 個は送信しません。送信する量は合計 3 KB までのため、名前 3 個は送信しません。合計 18,432 バイトです。
+  en  At most 3 names are sent in all, so 3 of them are left out. At most 3 KB is sent in all, so 3 names are left out. 18,432 bytes in total.
 
 RulePrivacyShort
   ja  設定したAIに上記の書庫詳細を送信してルールを推定します。ファイルの中身は送信しません。
