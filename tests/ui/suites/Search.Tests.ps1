@@ -105,6 +105,18 @@ Check 'Backspace で探す前のフォルダーへ戻る' ((Crumbs $app) -eq '�
 Check '中身も戻る' ((Rows $app) -eq 'photo.jpg') (Rows $app)
 Check '欄も空になる' ((ValueOf $box) -eq '') (ValueOf $box)
 
+Section '欄の中の Alt+↑ で戻る (#526)'
+# 欄から手を離さずに Alt+↑ を押す。「上へ」で img の親へ移らず、探す前に見ていた img へ戻る
+Type-Search $app 'txt'
+Check '探している' ((Crumbs $app) -eq '探す.zip > 「txt」の検索結果') (Crumbs $app)
+Check '欄の中にいる' ((Focused) -eq 'SearchBox') (Focused)
+Send-Keys $app '%{UP}'
+Check 'Alt+↑ で探す前のフォルダーへ戻る' ((Crumbs $app) -eq '探す.zip > img') (Crumbs $app)
+Check '中身も戻る' ((Rows $app) -eq 'photo.jpg') (Rows $app)
+Check '欄が空になる' ((ValueOf $box) -eq '') (ValueOf $box)
+Check '場所の列が消える' (-not ((Headers $app) -contains '場所')) ((Headers $app) -join ', ')
+Check '一覧へ移る' ((Focused) -ne 'SearchBox') (Focused)
+
 Section '結果のフォルダーに入る'
 Type-Search $app 'report'
 Select-Row $app 'report' | Out-Null

@@ -8891,6 +8891,14 @@ public partial class MainWindow : Window
                 FocusList(selectFirst: false);
                 break;
 
+            // Alt+↑ でも探すのをやめて、探す前に見ていたフォルダーへ戻る (#526、仕様書 4.1節)。
+            // 文字の欄ではウィンドウの「上へ」が働かないので、ここで受ける。Esc と同じく一覧へ移る
+            case Key.System when e.SystemKey == Key.Up && Keyboard.Modifiers == ModifierKeys.Alt:
+                e.Handled = true;
+                LeaveSearch();
+                FocusList(selectFirst: false);
+                break;
+
             // Enter と ↓ で結果へ移る。欄から手を離さずに、そのまま選んで開ける
             case Key.Enter or Key.Down when Keyboard.Modifiers == ModifierKeys.None:
                 e.Handled = true;
