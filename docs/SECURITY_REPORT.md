@@ -108,7 +108,7 @@ Expzip は、展開する前に書庫を調べる機能を持つ。**21種類**�
 | `EscapingPath` / `SuspiciousPath` | Zip Slip (1.1 と同じ判定を共有) |
 | `ZipBomb` / `HighRatio` | 展開爆弾。展開後が元の100倍を超えると報告する |
 | `BidiOverride` | 右横書き記号による拡張子偽装 |
-| `ExecutableExtension` | 開くと実行されうる拡張子 |
+| `ExecutableExtension` / `DiskImageExtension` / `HelpExtension` | 開くと実行されうる拡張子。ディスクイメージ (`.iso` など) とヘルプ (`.chm`) は、開くと何が起きるかが違うので分けて報告する (#533) |
 | `CaseCollision` | 大小文字だけ違う名前。展開先で片方が失われる |
 | `ReservedName` / `TrailingSpaceOrDot` / `ControlCharacter` / `InvalidCharacter` | Windows で作れない名前、紛らわしい名前 |
 

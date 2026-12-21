@@ -96,4 +96,58 @@ public sealed class RiskyFileTypesTests : IDisposable
         var finding = Assert.Single(report.Findings, f => f.Issue == InspectionIssue.ExecutableExtension);
         Assert.Equal(".exe", finding.Detail);
     }
+
+    [Theory]
+    [InlineData("x.iso", nameof(RiskyFileKind.DiskImage))]
+    [InlineData("x.vhd", nameof(RiskyFileKind.DiskImage))]
+    [InlineData("x.vhdx", nameof(RiskyFileKind.DiskImage))]
+    [InlineData("X.ISO. ", nameof(RiskyFileKind.DiskImage))]
+    [InlineData("x.chm", nameof(RiskyFileKind.Help))]
+    [InlineData("x.CHM.", nameof(RiskyFileKind.Help))]
+    [InlineData("x.exe", nameof(RiskyFileKind.Program))]
+    [InlineData("x.reg", nameof(RiskyFileKind.Program))]
+    [InlineData("x.inf", nameof(RiskyFileKind.Program))]
+    [InlineData("x.lnk", nameof(RiskyFileKind.Program))]
+    [InlineData("x.url", nameof(RiskyFileKind.Program))]
+    [InlineData("x.scf", nameof(RiskyFileKind.Program))]
+    [InlineData("x.msix", nameof(RiskyFileKind.Program))]
+    [InlineData("x.iso.exe", nameof(RiskyFileKind.Program))]
+    public void 開くと何が起きるかで種類を分ける(string name, string expected)
+    {
+        // #533
+        Assert.Equal(Enum.Parse<RiskyFileKind>(expected), RiskyFileTypes.KindOf(name));
+    }
+
+    [Fact]
+    public void 書庫の検査はディスクイメージとヘルプを別の種類で報告する()
+    {
+        // #533。種類ごとに件数をまとめるので、文の違うものを同じ種類に混ぜない
+        var archive = Path.Combine(_folder, "kinds.zip");
+        using (var zip = ZipFile.Open(archive, ZipArchiveMode.Create))
+        {
+            foreach (var name in new[] { "setup.exe", "disk.iso", "disk.vhdx", "help.chm", "settings.reg", "link.lnk" })
+            {
+                using var stream = zip.CreateEntry(name).Open();
+                stream.Write("DATA"u8);
+            }
+        }
+
+        var cancel = TestContext.Current.CancellationToken;
+        var contents = ArchiveReader.Open(archive, NameReading.Default, null, cancel);
+        var report = ArchiveInspector.Inspect(contents, null, cancellationToken: cancel);
+
+        string[] Targets(InspectionIssue issue)
+            => report.Findings.Where(f => f.Issue == issue).Select(f => f.Target).Order(StringComparer.Ordinal).ToArray();
+
+        Assert.Equal(["link.lnk", "settings.reg", "setup.exe"], Targets(InspectionIssue.ExecutableExtension));
+        Assert.Equal(["disk.iso", "disk.vhdx"], Targets(InspectionIssue.DiskImageExtension));
+        Assert.Equal(["help.chm"], Targets(InspectionIssue.HelpExtension));
+        Assert.All(
+            report.Findings.Where(f => f.Issue is InspectionIssue.DiskImageExtension or InspectionIssue.HelpExtension),
+            f =>
+            {
+                Assert.Equal(InspectionSeverity.Warning, f.Severity);
+                Assert.Equal(InspectionCheck.Safety, f.Check);
+            });
+    }
 }

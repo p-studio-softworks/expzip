@@ -34,6 +34,18 @@ internal static class RiskyFileTypes
         ".iso", ".vhd", ".vhdx",
     };
 
+    /// <summary>開くとドライブとしてつながるもの (#533)。確認と検査の文を分ける。</summary>
+    private static readonly HashSet<string> DiskImage = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".iso", ".vhd", ".vhdx",
+    };
+
+    /// <summary>開くとヘルプのウィンドウが出て、中のスクリプトが動くことがあるもの (#533)。</summary>
+    private static readonly HashSet<string> Help = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".chm",
+    };
+
     /// <summary>
     /// 拡張子を足す。画面の側が、起動したときに呼ぶ。開く前の確認と検査の両方に効く。
     /// </summary>
@@ -51,8 +63,36 @@ internal static class RiskyFileTypes
     }
 
     /// <summary>
+    /// 開くと何が起きる種類か (#533)。<see cref="IsExecutable"/> が真になる名前について、確認と検査の文を選ぶのに使う。
+    /// </summary>
+    /// <remarks>
+    /// ディスクイメージとヘルプ以外は、設定を書き換えるもの (<c>.reg</c>) や別のファイルを指すもの (<c>.lnk</c>) も含めて
+    /// <see cref="RiskyFileKind.Program"/> にする。
+    /// </remarks>
+    public static RiskyFileKind KindOf(string fileName)
+    {
+        var extension = Extension(fileName);
+        return DiskImage.Contains(extension) ? RiskyFileKind.DiskImage
+            : Help.Contains(extension) ? RiskyFileKind.Help
+            : RiskyFileKind.Program;
+    }
+
+    /// <summary>
     /// 名前の末尾の「.」と空白を Windows と同じく落としたあとの拡張子 (#502)。
     /// 実行されうる種類かを報告するときは、この拡張子を見せる。
     /// </summary>
     public static string Extension(string fileName) => Path.GetExtension(fileName.TrimEnd('.', ' '));
+}
+
+/// <summary>開くと実行されうるファイルが、開くと何をする種類か (#533)。</summary>
+internal enum RiskyFileKind
+{
+    /// <summary>プログラムとして実行されるもの。スクリプト、設定を書き換えるもの、別のファイルを指すものも含む。</summary>
+    Program,
+
+    /// <summary>開くとドライブとしてつながるディスクイメージ (<c>.iso</c> <c>.vhd</c> <c>.vhdx</c>)。</summary>
+    DiskImage,
+
+    /// <summary>開くと中のスクリプトが動くことがあるヘルプ (<c>.chm</c>)。</summary>
+    Help,
 }

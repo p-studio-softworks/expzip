@@ -7241,7 +7241,7 @@ public partial class MainWindow : Window
     private bool ConfirmExecutable(string fileName)
         => MessageBox.Show(
             this,
-            Strings.ConfirmExecutable(fileName),
+            Strings.ConfirmExecutable(fileName, RiskyFileTypes.KindOf(fileName)),
             AppName,
             MessageBoxButton.OKCancel,
             MessageBoxImage.Warning,

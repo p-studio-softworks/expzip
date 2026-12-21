@@ -2263,13 +2263,30 @@ internal static partial class Strings
         + $"{sourceName}{Environment.NewLine}{Environment.NewLine}"
         + "This item is placed under a link in the archive.");
 
-    public static string ConfirmExecutable(string fileName) => Pick(
+    /// <summary>
+    /// 実行されうるファイルを開く前の確認 (#12)。開くと何が起きるかは、種類ごとに言い分ける (#533)。
+    /// </summary>
+    public static string ConfirmExecutable(string fileName, RiskyFileKind kind) => Pick(
         $"{fileName}{Environment.NewLine}{Environment.NewLine}"
-        + "このファイルを開くとプログラムとして実行されます。入手元が不明な書庫の場合は、開かないでください。"
+        + kind switch
+        {
+            RiskyFileKind.DiskImage =>
+                "このファイルを開くとドライブとしてつながり、中のファイルを開くときに Windows の警告が出ないことがあります。",
+            RiskyFileKind.Help => "このファイルを開くと、中のスクリプトが実行されることがあります。",
+            _ => "このファイルを開くとプログラムとして実行されます。",
+        }
+        + "入手元が不明な書庫の場合は、開かないでください。"
         + $"{Environment.NewLine}{Environment.NewLine}"
         + "続行しますか?",
         $"{fileName}{Environment.NewLine}{Environment.NewLine}"
-        + $"Opening this file will run it.{Environment.NewLine}"
+        + kind switch
+        {
+            RiskyFileKind.DiskImage =>
+                "Opening this file connects it as a drive, and Windows may not warn you when you open the files in it.",
+            RiskyFileKind.Help => "Opening this file may run scripts inside it.",
+            _ => "Opening this file will run it.",
+        }
+        + $"{Environment.NewLine}"
         + $"Do not open it if you are unsure where the archive came from."
         + $"{Environment.NewLine}{Environment.NewLine}Continue?");
 
@@ -3031,6 +3048,15 @@ internal static partial class Strings
         InspectionIssue.ExecutableExtension => Pick(
             $"開くとプログラムとして実行される種類のファイルです{Paren(detail)}",
             $"Opening this runs it instead of showing its contents{Paren(detail)}"),
+
+        InspectionIssue.DiskImageExtension => Pick(
+            $"開くとドライブとしてつながる種類のファイルです{Paren(detail)}。中のファイルを開くときに Windows の警告が出ないことがあります",
+            $"Opening this connects it as a drive{Paren(detail)}. "
+            + "Windows may not warn you when you open the files in it."),
+
+        InspectionIssue.HelpExtension => Pick(
+            $"開くと中のスクリプトが実行されることがある種類のファイルです{Paren(detail)}",
+            $"Opening this may run scripts inside it{Paren(detail)}"),
 
         InspectionIssue.LinkOutside => Pick(
             $"展開先の外を指すリンクです{Paren(detail)}",

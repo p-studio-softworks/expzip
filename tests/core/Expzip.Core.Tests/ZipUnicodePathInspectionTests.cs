@@ -348,6 +348,8 @@ public sealed class ZipUnicodePathInspectionTests : IDisposable
     [InlineData("dir/a*b.txt", nameof(InspectionIssue.InvalidCharacter))]
     [InlineData("report\u202Efdp.exe", nameof(InspectionIssue.BidiOverride))]
     [InlineData("setup.exe", nameof(InspectionIssue.ExecutableExtension))]
+    [InlineData("disk.iso", nameof(InspectionIssue.DiskImageExtension))]
+    [InlineData("help.chm", nameof(InspectionIssue.HelpExtension))]
     public void 追加欄側の名前にも安全検査を適用する(string unicodeName, string expectedIssueName)
     {
         var expectedIssue = Enum.Parse<InspectionIssue>(expectedIssueName);

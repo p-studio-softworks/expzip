@@ -680,7 +680,7 @@ ConfirmDelete (count: 3, preview:   報告書.pdf ⏎   写真.jpg ⏎   メモ.
       | 
       | This cannot be undone. Delete them?
 
-ConfirmExecutable (fileName: 資料.zip)
+ConfirmExecutable (fileName: 資料.zip, kind: Program)
   ja  ⟦資料.zip⟧
       | 
       | このファイルを開くとプログラムとして実行されます。入手元が不明な書庫の場合は、開かないでください。
@@ -689,6 +689,30 @@ ConfirmExecutable (fileName: 資料.zip)
   en  ⟦資料.zip⟧
       | 
       | Opening this file will run it.
+      | Do not open it if you are unsure where the archive came from.
+      | 
+      | Continue?
+ConfirmExecutable (fileName: 資料.zip, kind: DiskImage)
+  ja  ⟦資料.zip⟧
+      | 
+      | このファイルを開くとドライブとしてつながり、中のファイルを開くときに Windows の警告が出ないことがあります。入手元が不明な書庫の場合は、開かないでください。
+      | 
+      | 続行しますか?
+  en  ⟦資料.zip⟧
+      | 
+      | Opening this file connects it as a drive, and Windows may not warn you when you open the files in it.
+      | Do not open it if you are unsure where the archive came from.
+      | 
+      | Continue?
+ConfirmExecutable (fileName: 資料.zip, kind: Help)
+  ja  ⟦資料.zip⟧
+      | 
+      | このファイルを開くと、中のスクリプトが実行されることがあります。入手元が不明な書庫の場合は、開かないでください。
+      | 
+      | 続行しますか?
+  en  ⟦資料.zip⟧
+      | 
+      | Opening this file may run scripts inside it.
       | Do not open it if you are unsure where the archive came from.
       | 
       | Continue?
@@ -1689,6 +1713,12 @@ InspectionMessage (issue: ZipBomb, detail: 画像/2024/写真.jpg)
 InspectionMessage (issue: ExecutableExtension, detail: 画像/2024/写真.jpg)
   ja  開くとプログラムとして実行される種類のファイルです (⟦画像/2024/写真.jpg⟧)
   en  Opening this runs it instead of showing its contents (⟦画像/2024/写真.jpg⟧)
+InspectionMessage (issue: DiskImageExtension, detail: 画像/2024/写真.jpg)
+  ja  開くとドライブとしてつながる種類のファイルです (⟦画像/2024/写真.jpg⟧)。中のファイルを開くときに Windows の警告が出ないことがあります
+  en  Opening this connects it as a drive (⟦画像/2024/写真.jpg⟧). Windows may not warn you when you open the files in it.
+InspectionMessage (issue: HelpExtension, detail: 画像/2024/写真.jpg)
+  ja  開くと中のスクリプトが実行されることがある種類のファイルです (⟦画像/2024/写真.jpg⟧)
+  en  Opening this may run scripts inside it (⟦画像/2024/写真.jpg⟧)
 InspectionMessage (issue: LinkOutside, detail: 画像/2024/写真.jpg)
   ja  展開先の外を指すリンクです (⟦画像/2024/写真.jpg⟧)
   en  This link points outside the folder you extract into (⟦画像/2024/写真.jpg⟧)

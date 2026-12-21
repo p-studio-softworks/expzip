@@ -83,8 +83,14 @@ internal enum InspectionIssue
     /// <summary>書庫全体が極端に膨らむ。いわゆるZIP爆弾。</summary>
     ZipBomb,
 
-    /// <summary>開くと実行されうる拡張子。</summary>
+    /// <summary>開くと実行されうる拡張子。下の 2 つ以外。</summary>
     ExecutableExtension,
+
+    /// <summary>開くとドライブとしてつながる拡張子 (<c>.iso</c> など、#533)。</summary>
+    DiskImageExtension,
+
+    /// <summary>開くと中のスクリプトが動くことがある拡張子 (<c>.chm</c>、#533)。</summary>
+    HelpExtension,
 
     /// <summary>
     /// 展開先の外を指すリンク (#391)。Expzip は展開しないが、ほかのツールでは外を指すリンクが作られる。
@@ -210,6 +216,7 @@ internal static class InspectionIssues
             or InspectionIssue.CaseCollision or InspectionIssue.BidiOverride
             or InspectionIssue.HighRatio or InspectionIssue.ZipBomb
             or InspectionIssue.ExecutableExtension
+            or InspectionIssue.DiskImageExtension or InspectionIssue.HelpExtension
             or InspectionIssue.LinkOutside or InspectionIssue.LinkUnverified
             or InspectionIssue.WriteThroughLink or InspectionIssue.BeforeLink
             or InspectionIssue.ReplacesLink
@@ -217,5 +224,18 @@ internal static class InspectionIssues
             => InspectionCheck.Safety,
 
         _ => InspectionCheck.Structure,
+    };
+
+    /// <summary>
+    /// 開くと実行されうる名前を、どの種類として報告するか (#533)。
+    /// </summary>
+    /// <remarks>
+    /// 種類ごとに 200 件で切って「ほかに N 件」にまとめるので、文の違うものを同じ種類に混ぜない。
+    /// </remarks>
+    public static InspectionIssue OfRiskyFile(string fileName) => RiskyFileTypes.KindOf(fileName) switch
+    {
+        RiskyFileKind.DiskImage => InspectionIssue.DiskImageExtension,
+        RiskyFileKind.Help => InspectionIssue.HelpExtension,
+        _ => InspectionIssue.ExecutableExtension,
     };
 }
