@@ -24,6 +24,14 @@ internal static class RiskyFileTypes
         ".reg", ".inf",
         // 別のファイルを指すもの。指す先が実行ファイルでも一覧では分からない
         ".lnk", ".url",
+        // 開くとアプリを入れたり動かしたりするもの (#522)。ClickOnce、ブラウザーで動くアプリ、アプリのパッケージ。
+        // .msix などは Expzip が書庫として自分で開くので、開く前には確かめない。書庫の検査では挙げる
+        ".application", ".appref-ms", ".xbap", ".appinstaller",
+        ".msix", ".msixbundle", ".appx", ".appxbundle",
+        // 開くとスクリプトやコマンドが動くもの (#522)。ヘルプ、エクスプローラーのコマンド、トラブルシューティングツール、設定へのショートカット
+        ".chm", ".scf", ".diagcab", ".settingcontent-ms",
+        // 開くとドライブとしてつながり、中のファイルに MotW が付かないもの (#522)
+        ".iso", ".vhd", ".vhdx",
     };
 
     /// <summary>

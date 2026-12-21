@@ -29,6 +29,30 @@ public sealed class RiskyFileTypesTests : IDisposable
     }
 
     [Theory]
+    [InlineData("x.application")]
+    [InlineData("x.appref-ms")]
+    [InlineData("x.xbap")]
+    [InlineData("x.chm")]
+    [InlineData("x.scf")]
+    [InlineData("x.diagcab")]
+    [InlineData("x.iso")]
+    [InlineData("x.vhd")]
+    [InlineData("x.vhdx")]
+    [InlineData("x.settingcontent-ms")]
+    [InlineData("x.appinstaller")]
+    [InlineData("x.msix")]
+    [InlineData("x.msixbundle")]
+    [InlineData("x.appx")]
+    [InlineData("x.appxbundle")]
+    [InlineData("X.ISO.")]
+    [InlineData("x.SettingContent-ms ")]
+    public void 開くとアプリを入れたりスクリプトが動いたりする種類も実行ファイルと見なす(string name)
+    {
+        // #522
+        Assert.True(RiskyFileTypes.IsExecutable(name));
+    }
+
+    [Theory]
     [InlineData("x.exe.", ".exe")]
     [InlineData("x.EXE. .", ".EXE")]
     [InlineData("a.txt.", ".txt")]
@@ -48,6 +72,8 @@ public sealed class RiskyFileTypesTests : IDisposable
     [InlineData("exe.")]
     [InlineData(". .")]
     [InlineData("x.exe.txt")]
+    [InlineData("x.iso.txt")]
+    [InlineData("x.application.json")]
     public void ふつうの名前の判定は変わらない(string name)
     {
         Assert.False(RiskyFileTypes.IsExecutable(name));
