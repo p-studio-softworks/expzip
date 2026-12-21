@@ -90,7 +90,7 @@ internal static class CancellableCopy
     /// <exception cref="OperationCanceledException">中断が要求された場合。</exception>
     /// <param name="expectedLength">
     /// 書庫に書かれた大きさ。分からない場合は -1 で、照合しない。途中で切れた tar は、読み手が黙って終わるので、
-    /// 大きさで見つける (#320)。
+    /// 大きさで見つける (#320)。超える分は書き出さずに、その時点で止める (#515)。
     /// </param>
     public static void CopyContent(
         Stream source, Stream destination, CancellationToken cancellationToken, long expectedCrc,
@@ -105,6 +105,15 @@ internal static class CancellableCopy
             while ((read = ReadContent(source, buffer)) > 0)
             {
                 cancellationToken.ThrowIfCancellationRequested();
+
+                // 書かれた大きさを超えたら、その時点で止める (#515)。書き終えてから比べると、伸長し続ける中身で
+                // 一時ファイルがディスクを使い切るまで書き続ける
+                if (expectedLength >= 0 && read > expectedLength - written)
+                {
+                    throw new DamagedDataException(new InvalidDataException(
+                        $"Length mismatch: expected {expectedLength}, read exceeded limit."));
+                }
+
                 ConsumeBudget(read);
                 crc.Update(new ArraySegment<byte>(buffer, 0, read));
                 destination.Write(buffer, 0, read);
