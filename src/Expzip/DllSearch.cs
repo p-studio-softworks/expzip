@@ -38,7 +38,14 @@ internal static class DllSearch
             }
         }
 
-        SetDefaultDllDirectories(LoadLibrarySearchSystem32 | LoadLibrarySearchUserDirs);
+        // 限れなかったら起動をやめる (#521)。このまま進むと、exe の隣の DLL を読み込むことがある。
+        // 知らせるウィンドウも出さない。ウィンドウを出すと、そのための DLL を exe の隣から読み込むことがある。
+        // .NET 10 が動く Windows には必ずある関数なので、ふつうは失敗しない
+        if (!SetDefaultDllDirectories(LoadLibrarySearchSystem32 | LoadLibrarySearchUserDirs))
+        {
+            Environment.FailFast(
+                $"SetDefaultDllDirectories failed ({Marshal.GetLastPInvokeError()}). Expzip stops so that it does not load DLLs next to the exe.");
+        }
     }
 
     [DllImport("kernel32.dll", SetLastError = true)]

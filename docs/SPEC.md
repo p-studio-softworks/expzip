@@ -1555,8 +1555,9 @@ C:\data\report,D:\backup\report.zip
   - 指定が無いと exe の隣を先に探す。実測で、exe の隣に置いた偽の `amsi.dll` を、検査のときに読み込んだ (0.2.0 まで)。ダウンロードフォルダーに同じ名前の DLL を先に置かれると、そこから Expzip を動かしただけで、そのプログラムが動く
   - `crypt32.dll` と `kernel32.dll` は、指定が無くても System32 のものだった (Windows が特別に守っている DLL の一覧に入っている)
   - 画面テスト (`Dll.Tests.ps1`) で、隣に偽の `amsi.dll` を置いても System32 のものを読むことを確かめている
+  - Windows のプログラムを起動するときも、System32 のフルパスで起動する(#521)。関連付けの無いファイルで「プログラムから開く」を出す `rundll32.exe` は、`shell32.dll` もフルパスで渡し、今のフォルダーを System32 にする。名前だけで起動すると、今のフォルダーや PATH の途中に置かれた同じ名前のプログラムが動くことがある
 - **exe の隣に置かれた DLL は、Expzip のもの以外も含めて 1 つも読み込まない**(#305)。上の指定は Expzip の DllImport にしか効かず、0.5.1 までは .NET や WPF が読み込む DLL (version.dll、uxtheme.dll など 14 個) を隣から読んでいた。隣から読む道は 2 つあり、両方を塞ぐ
-  - **Windows の探し方**: 名前だけの読み込みは、exe の隣を先に探す。起動のいちばん最初 (モジュールの初期化、`DllSearch`) に `SetDefaultDllDirectories` で、プロセス全体を System32 と .NET の取り出し先だけにする
+  - **Windows の探し方**: 名前だけの読み込みは、exe の隣を先に探す。起動のいちばん最初 (モジュールの初期化、`DllSearch`) に `SetDefaultDllDirectories` で、プロセス全体を System32 と .NET の取り出し先だけにする。**限れなかったら、ウィンドウを出さずに起動をやめる**(#521)。知らせるウィンドウを出すと、そのための DLL を exe の隣から読み込むことがあるため。.NET 10 が動く Windows には必ずある関数なので、ふつうは失敗しない
   - **.NET の探し方**: .NET は DllImport の名前を、Windows に頼む前に「アセンブリの隣」で場所付きで探す。1 つの exe にまとめると、アセンブリの隣は exe の隣になる (.NET の仕様。dotnet/runtime #101857)。場所付きなので、Windows が別に守っている DLL (kernel32.dll など) の守りも効かない。実測で、隣に置いた kernel32.dll などの写しを、Expzip のコードが動く前に読み込んでいた
   - .NET の探し方は Expzip のコードでは塞げないので、**発行の設定で、アセンブリを全部一時フォルダーに取り出して使う**(`IncludeAllContentForSelfExtract`)。取り出し先は `%TEMP%\.net\Expzip\<印>` で、アセンブリの隣は Expzip 専用の一時フォルダーになる。配るものは exe 1 つのまま
   - 代わりに一時フォルダーに 160 MB ほど置く (取り出さないものだけのときは 7.8 MB)。#305 のときは 127 MB で、ReadyToRun (#398) で増えた。#305 のときの実測で、初めての起動は 0.73 秒 → 1.06 秒、2 回目からは 0.56 秒 → 0.45 秒 (起動のたびに exe の中の圧縮を広げなくて済む)

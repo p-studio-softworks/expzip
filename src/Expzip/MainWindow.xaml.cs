@@ -7457,16 +7457,12 @@ public partial class MainWindow : Window
         }
     }
 
-    /// <summary>Windows の「プログラムから開く」を表示する。</summary>
+    /// <summary>Windows の「プログラムから開く」を表示する。rundll32 は System32 のフルパスで起動する (#521)。</summary>
     private void ShowOpenWithDialog(string path)
     {
         try
         {
-            using (Process.Start(new ProcessStartInfo("rundll32.exe")
-            {
-                Arguments = $"shell32.dll,OpenAs_RunDLL \"{path}\"",
-                UseShellExecute = true,
-            }))
+            using (Process.Start(SystemPrograms.OpenWith(path)))
             {
             }
 
