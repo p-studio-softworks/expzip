@@ -333,8 +333,7 @@ internal static class SevenZipHeader
                     streams.Properties, packed, packed.Length, unpackedLength, null, isLzma2: false, leaveOpen: true);
 
             case [0x21] when streams.Properties is [<= 40]:
-                var bits = streams.Properties[0];
-                CheckDictionary(bits == 40 ? uint.MaxValue : (uint)(2 | (bits & 1)) << (bits / 2 + 11));
+                CheckDictionary((uint)ArchiveLimits.Lzma2Dictionary(streams.Properties[0]));
                 return SharpCompress.Compressors.LZMA.LzmaStream.Create(
                     streams.Properties, packed, packed.Length, unpackedLength, null, isLzma2: true, leaveOpen: true);
 
@@ -349,6 +348,27 @@ internal static class SevenZipHeader
         if (size > MaxDictionary)
         {
             throw new ArchiveTooLargeException(ArchiveLimit.Memory);
+        }
+    }
+
+    /// <summary>
+    /// 本体の部品が伸長に使う辞書 (PPMd ではメモリー) の大きさを確かめる (#514)。
+    /// </summary>
+    /// <remarks>
+    /// 見出しの辞書より大きなものが本物の書庫で使われるので、見出しの上限ではなく、RAR と同じ上限で断る。
+    /// </remarks>
+    private static void CheckBodyCoder(byte[] method, byte[] properties)
+    {
+        switch (method)
+        {
+            // LZMA と PPMd は、1 バイト目の後ろの 4 バイトが辞書 (PPMd ではメモリー) の大きさ
+            case [0x03, 0x01, 0x01] or [0x03, 0x04, 0x01]:
+                ArchiveLimits.CheckLzmaProperties(properties);
+                break;
+
+            case [0x21] when properties.Length >= 1:
+                ArchiveLimits.CheckDictionary(ArchiveLimits.Lzma2Dictionary(properties[0]));
+                break;
         }
     }
 
@@ -697,6 +717,12 @@ internal static class SevenZipHeader
 
             reader.Charge(1, BytesPerCoder + (BytesPerCoderProperty * properties.Length));
             coders.Add(new Coder(id, coderInputs, coderOutputs, properties));
+
+            // 本体の伸長で SharpCompress が確保する大きさ。中身を読む前の確認でだけ見る (#514)
+            if (streams.Collect)
+            {
+                CheckBodyCoder(id, properties);
+            }
         }
 
         if (outputs == 0 || inputs < outputs - 1)

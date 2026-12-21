@@ -114,10 +114,9 @@ internal static class RarHeader
     private const int MaxVolumes = 65536;
 
     /// <summary>
-    /// 辞書の大きさの上限 (#336 で決めた)。1 GB、かつ PC のメモリーの 4 分の 1 まで。
+    /// 辞書の大きさの上限 (#336 で決めた)。1 GB、かつ PC のメモリーの 4 分の 1 まで。ほかの形式と同じ値 (#514)。
     /// </summary>
-    public static long DictionaryLimit
-        => Math.Min(1L << 30, GC.GetGCMemoryInfo().TotalAvailableMemoryBytes / 4);
+    public static long DictionaryLimit => ArchiveLimits.DictionaryLimit;
 
     /// <summary>RAR のしるしで始まるか。読む位置は変えない。</summary>
     public static bool StartsWithSignature(Stream stream)

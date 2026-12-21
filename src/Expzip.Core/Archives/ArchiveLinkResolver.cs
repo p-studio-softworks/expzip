@@ -217,6 +217,8 @@ internal static class ArchiveLinkResolver
 
         try
         {
+            // 中身を読む前に、辞書の大きさと圧縮データの切れを確かめる。展開と同じ (#514)
+            SharpArchiveAccess.CheckSevenZipContent(contents.FilePath, cancellationToken);
             using var archive = SharpArchiveAccess.OpenSevenZip(contents.FilePath);
             using var reader = archive.ExtractAllEntries();
             while (reader.MoveToNextEntry())
@@ -244,6 +246,7 @@ internal static class ArchiveLinkResolver
 
     private static string? ReadSevenZip(string path, string sourceName, CancellationToken cancellationToken)
     {
+        SharpArchiveAccess.CheckSevenZipContent(path, cancellationToken);
         using var archive = SharpArchiveAccess.OpenSevenZip(path);
         var entry = archive.Entries.LastOrDefault(e => e.Key == sourceName);
         return entry is null || ArchiveLinks.SevenZipKind(entry) != SevenZipLink.Symbolic

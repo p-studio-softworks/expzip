@@ -32,6 +32,43 @@ internal static class ArchiveLimits
     /// </remarks>
     public static long MemoryBudget => Math.Min(MaxMemoryBudget, GC.GetGCMemoryInfo().TotalAvailableMemoryBytes / 2);
 
+    /// <summary>
+    /// 伸長に使わせる辞書の大きさの上限 (#336、#514)。1 GB、かつ PC のメモリーの 4 分の 1 まで。
+    /// </summary>
+    /// <remarks>
+    /// SharpCompress は書庫に書かれた辞書の大きさを、伸長を始める時点でそのまま確保する。
+    /// 数十バイトの書庫に 4 GB と書けば、それだけでメモリーを使い切れる。
+    /// RAR、7z の本体、xz、NSIS で同じ上限を使う。
+    /// </remarks>
+    public static long DictionaryLimit
+        => Math.Min(1L << 30, GC.GetGCMemoryInfo().TotalAvailableMemoryBytes / 4);
+
+    /// <summary>辞書の大きさが上限を超えていれば断る (#514)。</summary>
+    /// <param name="size">書庫に書かれた辞書の大きさ。</param>
+    /// <exception cref="ArchiveTooLargeException">上限を超えている場合。</exception>
+    public static void CheckDictionary(long size)
+    {
+        if (size > DictionaryLimit)
+        {
+            throw new ArchiveTooLargeException(ArchiveLimit.Memory);
+        }
+    }
+
+    /// <summary>LZMA の設定 (5 バイト) に書かれた辞書の大きさを確かめる (#514)。</summary>
+    /// <param name="properties">LZMA の設定。1 バイト目の後ろの 4 バイトが辞書の大きさ。</param>
+    /// <exception cref="ArchiveTooLargeException">上限を超えている場合。</exception>
+    public static void CheckLzmaProperties(ReadOnlySpan<byte> properties)
+    {
+        if (properties.Length >= 5)
+        {
+            CheckDictionary(System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(properties[1..]));
+        }
+    }
+
+    /// <summary>LZMA2 の設定 (1 バイト) が表す辞書の大きさ。40 は 4 GB - 1、それより大きい値は決まりに無い。</summary>
+    public static long Lzma2Dictionary(byte property)
+        => property >= 40 ? uint.MaxValue : (long)(2 | (property & 1)) << (property / 2 + 11);
+
     /// <summary>パスの階層が上限を超えていれば断る。</summary>
     /// <param name="path">書庫の中のパス。</param>
     /// <param name="isFolder">パスの最後もフォルダーかどうか。</param>

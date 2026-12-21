@@ -60,6 +60,7 @@ internal sealed record NsisLayout(
             return source;
         }
 
+        ArchiveLimits.CheckLzmaProperties(Properties);
         var stream = SharpCompress.Compressors.LZMA.LzmaStream.Create(
             Properties, source, leaveOpen: true);
 
@@ -119,6 +120,9 @@ internal sealed record NsisLayout(
         {
             var properties = new byte[Properties.Length];
             source.ReadExactly(properties);
+
+            // 塊ごとに設定が入っているので、塊ごとに確かめる (#514)
+            ArchiveLimits.CheckLzmaProperties(properties);
 
             return SharpCompress.Compressors.LZMA.LzmaStream.Create(
                 properties,

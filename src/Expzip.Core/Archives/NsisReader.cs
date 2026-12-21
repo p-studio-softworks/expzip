@@ -392,6 +392,17 @@ internal static class NsisReader
             return null;
         }
 
+        // 辞書が大きすぎれば、伸長せずにこの並びではないとする (#514)。まとめ圧縮の書庫では、ここに来るのは
+        // 設定ではなく圧縮データなので、断ると正しい書庫を開けなくなる。まとめ圧縮として読むときにも確かめる
+        try
+        {
+            ArchiveLimits.CheckLzmaProperties(payload.AsSpan(0, LzmaPropertyLength));
+        }
+        catch (ArchiveTooLargeException)
+        {
+            return null;
+        }
+
         try
         {
             using var source = new MemoryStream(payload, LzmaPropertyLength,
@@ -417,6 +428,7 @@ internal static class NsisReader
 
         var properties = new byte[5];
         stream.ReadExactly(properties);
+        ArchiveLimits.CheckLzmaProperties(properties);
 
         try
         {

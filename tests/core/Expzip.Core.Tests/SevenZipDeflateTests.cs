@@ -500,6 +500,16 @@ internal sealed class SevenZipBuilder
             {
                 h.Write([0x03, 0x04, 0x01, 0x08]);
             }
+            else if (folder.Method.StartsWith("lzma2:", StringComparison.Ordinal))
+            {
+                // 設定の 1 バイトだけを書く。中身は伸長しない確認に使う (#514)
+                h.Write([0x21, 0x21, 0x01, byte.Parse(folder.Method[6..])]);
+            }
+            else if (folder.Method.StartsWith("lzma:", StringComparison.Ordinal))
+            {
+                h.Write([0x23, 0x03, 0x01, 0x01, 0x05, 0x5D]);
+                h.Write(BitConverter.GetBytes(uint.Parse(folder.Method[5..])));
+            }
             else
             {
                 h.Write([0x01, 0x00]);

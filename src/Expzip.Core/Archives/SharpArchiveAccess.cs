@@ -171,10 +171,15 @@ internal static class SharpArchiveAccess
     /// <remarks>
     /// SharpCompress の LZMA2 は入力の終わりで残りの長さを負にして、入力を読まずに回り続ける。その前に読むのは
     /// 2 回ほどなので、回数を許せない。<see cref="ReaderFactory"/> の中の xz には外から見張りを挟めないので、
-    /// 先に xz を剥がして渡す。
+    /// 先に xz を剥がして渡す。伸長を始める前に、すべてのブロックの辞書の大きさを確かめる (#514)。
     /// </remarks>
+    /// <exception cref="ArchiveTooLargeException">辞書が上限を超えている場合。</exception>
+    /// <exception cref="DamagedDataException">索引とブロックの並びが合わない場合。</exception>
     public static Stream OpenXz(Stream stream)
-        => new SharpCompress.Compressors.Xz.XZStream(new EndGuardStream(stream, allowedEndReads: 0));
+    {
+        XzDictionary.Check(stream);
+        return new SharpCompress.Compressors.Xz.XZStream(new EndGuardStream(stream, allowedEndReads: 0));
+    }
 
     /// <summary>xz のしるしで始まるか。読む位置は変えない。</summary>
     public static bool IsXz(Stream stream)
