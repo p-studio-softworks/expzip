@@ -126,6 +126,10 @@ AiKeyLost
   ja  保存されているAPIキーが使用できませんでした。再度入力してください。
   en  The saved API key could not be used. Please enter it again.
 
+AiKeyNotProtected
+  ja  APIキーを暗号化できなかったため、AI連携の設定を保存しませんでした。
+  en  The AI settings were not saved because the API key could not be encrypted.
+
 AiMenu
   ja  AI機能
   en  AI features

@@ -10291,11 +10291,20 @@ public partial class MainWindow : Window
         }
 
         var entered = dialog.Options;
+
+        // 鍵を暗号化できなければ、設定を何も変えずに理由を出す (#524)。空で保存すると、保存できたように見えて鍵が消える
+        if (!DataProtection.TryProtectForSaving(entered.ApiKey, out var storedKey))
+        {
+            StatusMessage.Text = Strings.AiNotSaved;
+            MessageBox.Show(
+                this, Strings.AiKeyNotProtected, AppName,
+                MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
+
         _settings.AiEndpoint = entered.Endpoint;
         _settings.AiModel = entered.Model;
-        _settings.AiApiKeyProtected = entered.ApiKey.Length == 0
-            ? string.Empty
-            : DataProtection.Protect(entered.ApiKey) ?? string.Empty;
+        _settings.AiApiKeyProtected = storedKey;
 
         // 保存していないのに「保存しました」と出さない。次の起動で消えているため (#399)
         StatusMessage.Text = SettingsStore.TrySave(_settings) ? Strings.AiSaved

@@ -1152,6 +1152,11 @@ internal static partial class Strings
         "保存されているAPIキーが使用できませんでした。再度入力してください。",
         "The saved API key could not be used. Please enter it again.");
 
+    /// <summary>APIキーを暗号化できず、AI連携の設定を保存しなかったとき (#524)。</summary>
+    public static string AiKeyNotProtected => Pick(
+        "APIキーを暗号化できなかったため、AI連携の設定を保存しませんでした。",
+        "The AI settings were not saved because the API key could not be encrypted.");
+
     public static string AiEmptyAnswer => Pick(
         "AI から回答がありませんでした。もう一度試してください。",
         "The AI returned an empty answer. Please try again.");

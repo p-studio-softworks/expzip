@@ -48,6 +48,32 @@ internal static class DataProtection
         }
     }
 
+    /// <summary>
+    /// 設定ファイルに保存する形にする (#524)。守れなければ <see langword="false"/> で、そのときは保存しない。
+    /// </summary>
+    /// <remarks>
+    /// 空の鍵は空のまま保存してよい (鍵を消したとき)。空でない鍵を守れなかったときに空で保存すると、
+    /// 保存できたように見えて、次に開いたときに鍵が消えている。
+    /// </remarks>
+    /// <param name="secret">入力された鍵。</param>
+    /// <param name="stored">保存する値。<see langword="false"/> のときは空。</param>
+    public static bool TryProtectForSaving(string secret, out string stored)
+        => TryProtectForSaving(secret, Protect, out stored);
+
+    /// <summary>守り方を差し替えられる版 (守れなかったときのテスト用、#524)。</summary>
+    internal static bool TryProtectForSaving(string secret, Func<string, string?> protect, out string stored)
+    {
+        if (secret.Length == 0)
+        {
+            stored = string.Empty;
+            return true;
+        }
+
+        var guarded = protect(secret);
+        stored = guarded ?? string.Empty;
+        return !string.IsNullOrEmpty(guarded);
+    }
+
     /// <summary>守った形から戻す。戻せなければ <see langword="null"/>。</summary>
     /// <remarks>
     /// 別の PC や別の利用者では戻せない。それは異常ではなく、そういう約束のもの。
