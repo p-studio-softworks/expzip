@@ -447,6 +447,10 @@ IEnumerable<object?> Alternates(ParameterInfo parameter)
                 assembly.GetType("Expzip.Archives.UnsupportedRarException", throwOnError: true)!, kind);
         }
 
+        // 分割された MSI (#530)
+        yield return Activator.CreateInstance(
+            assembly.GetType("Expzip.Archives.SplitMsiException", throwOnError: true)!);
+
         // 展開先のドライブがハードリンクに対応していない (#336)
         yield return Activator.CreateInstance(
             assembly.GetType("Expzip.Archives.HardLinkNotSupportedException", throwOnError: true)!);

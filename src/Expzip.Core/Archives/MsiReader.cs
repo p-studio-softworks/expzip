@@ -21,6 +21,15 @@ internal readonly record struct MsiFile(
 internal readonly record struct MsiMedia(int LastSequence, string Cabinet);
 
 /// <summary>
+/// 分割された MSI (<c>.msi.001</c>) は開かない (#530)。壊れているのではないので、壊れているとは言わない。
+/// </summary>
+/// <remarks>
+/// 読めない書庫として扱われるように、<see cref="IOException"/> から派生させる。画面には
+/// <see cref="Localization.Strings.Reason"/> が日本語の理由を出す。
+/// </remarks>
+internal sealed class SplitMsiException() : IOException("Split MSI files are not supported.");
+
+/// <summary>
 /// MSI を読む (#182)。表は Windows の <c>msi.dll</c> で読み、中身は CAB (<see cref="CabReader"/>) から取り出す。
 /// 読み取りのみ。
 /// </summary>
@@ -351,9 +360,17 @@ internal static class MsiReader
 
     /// <summary>表を読んで、ファイルと入れ物の一覧を作る。</summary>
     /// <exception cref="InvalidDataException">MSI として読めない場合。</exception>
+    /// <exception cref="SplitMsiException">分割された MSI の場合 (#530)。</exception>
     public static (IReadOnlyList<MsiFile> Files, IReadOnlyList<MsiMedia> Media) ReadLayout(
         string path, CancellationToken cancellationToken = default)
     {
+        // msi.dll はファイルのパスしか受け取らないので、分割ファイルをつないだ流れ (ArchiveFile) を渡せない。
+        // .001 だけを渡すと、1 個目の分割ファイルだけを MSI として読んでしまう。一覧、展開、検査のどれもここを通るので、ここで断る
+        if (SplitVolumes.IsFirstVolume(path))
+        {
+            throw new SplitMsiException();
+        }
+
         using var database = Native.OpenDatabase(path);
 
         // 要約情報の「語数」の旗。1: 元の置き場所は短い名前、2: 既定で圧縮 (CAB に入っている)

@@ -3857,6 +3857,11 @@ internal static partial class Strings
                 "RAR 1.4 以前の書庫には対応していません。",
                 "RAR archives made with RAR 1.4 or earlier are not supported."),
 
+            // 分割された MSI (#530)。msi.dll にはつないだ流れを渡せない
+            Expzip.Archives.SplitMsiException => Pick(
+                "分割された MSI には対応していません。分割ファイルを 1 つのファイルに結合してから開いてください。",
+                "Split MSI files are not supported. Join the split files into one file, then open it."),
+
             // 分割した RAR の途中が欠けている (#336)
             Expzip.Archives.MissingVolumeException missing => Pick(
                 $"分割ファイル {System.IO.Path.GetFileName(missing.Missing)} が見つかりません。",

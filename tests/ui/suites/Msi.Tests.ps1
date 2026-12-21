@@ -141,4 +141,18 @@ Check 'ほかは出る' ($box -and $box.Text -match '展開したファイル: 3
 if ($box) { Close-MessageBox $box 'OK' }
 Stop-Expzip $app
 
+Section '分割された MSI は開かない (#530)'
+$splitDir = Join-Path $script:Work 'splitmsi'
+New-Item -ItemType Directory -Force -Path $splitDir | Out-Null
+$bytes = [System.IO.File]::ReadAllBytes($msi)
+$half = [int]($bytes.Length / 2)
+$first = Join-Path $splitDir '見本.msi.001'
+[System.IO.File]::WriteAllBytes($first, $bytes[0..($half - 1)])
+[System.IO.File]::WriteAllBytes((Join-Path $splitDir '見本.msi.002'), $bytes[$half..($bytes.Length - 1)])
+$app = Start-Expzip @($first)
+$box = Find-MessageBox $app 15000
+Check '分割された MSI には対応していないと言う' ($box -and $box.Text -match '分割された MSI には対応していません') $(if ($box) { $box.Text })
+if ($box) { Close-MessageBox $box 'OK' }
+Stop-Expzip $app
+
 Complete-Suite
