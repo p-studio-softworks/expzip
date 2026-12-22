@@ -209,14 +209,20 @@ public sealed class SettingsStoreTests : IDisposable
     {
         File.WriteAllText(Settings, Valid);
         var holder = new FileStream(Settings, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
-        var release = Task.Run(async () =>
+        // 閉じるのは専用のスレッドで行う (#535)。スレッドプール (Task.Run と Task.Delay) で閉じると、並列で走るほかのテストで
+        // スレッドプールが混んでいるときに、閉じるのが 0.2 秒を超えて遅れ、読み直しが尽きてから閉じることがあった
+        var release = new Thread(() =>
         {
-            await Task.Delay(60);
+            Thread.Sleep(60);
             holder.Dispose();
-        });
+        })
+        {
+            IsBackground = true,
+        };
+        release.Start();
 
         var settings = Load();
-        release.Wait();
+        release.Join();
 
         Assert.Null(settings.LoadProblem);
         Assert.Equal("en", settings.Language);
