@@ -11,7 +11,8 @@ namespace Expzip.Tests;
 /// <remarks>
 /// RAR を作るツールはライセンスの都合で使わない。見出しは rarlab.com の「RAR 4.x archive format」(technote) どおりに組み立て、
 /// 鍵の作り方は UnRAR のソース (crypt3.cpp) の決まりどおりにする。パスワードは UTF-16LE のバイト列にして salt を付け、
-/// 繰り返しの番号 (3 バイト) を足しながら 2 の 18 乗回 SHA-1 に通す。
+/// 繰り返しの番号 (3 バイト) を足しながら 2 の 18 乗回 SHA-1 に通す。長いパスワードで列を書き換える癖もなぞる (<see cref="DeriveKey"/>)。
+/// 作り方が UnRAR と同じことは、日本語と長いパスワードの見本を 7-Zip で展開して確かめた (#547)。
 /// </remarks>
 internal sealed class Rar4Sample
 {
@@ -116,6 +117,11 @@ internal sealed class Rar4Sample
     }
 
     /// <summary>UnRAR と同じ作り方で、AES-128 の鍵と IV を作る。</summary>
+    /// <remarks>
+    /// UnRAR は、パスワードと salt の列を SHA-1 に通すとき、64 バイトの区切りをまるごと列から読んだところに、計算の途中の値を書き戻す
+    /// (sha1.cpp の sha1_process_rar29)。次の繰り返しからは書き換わった列を通すので、列が 65 バイト以上 (パスワードが 29 文字以上) になると、
+    /// ふつうの SHA-1 に同じ列を通し続けたときと鍵が変わる。7-Zip も同じことをする (RarAes.cpp の UpdatePswDataSha1)。
+    /// </remarks>
     internal static (byte[] Key, byte[] Iv) DeriveKey(string password, byte[] salt)
     {
         const int Rounds = 1 << 18;
@@ -124,9 +130,12 @@ internal sealed class Rar4Sample
         var iv = new byte[16];
         Span<byte> number = stackalloc byte[3];
         Span<byte> digest = stackalloc byte[20];
+        long position = 0;
         for (var i = 0; i < Rounds; i++)
         {
             sha.AppendData(raw);
+            RewriteBlocks(raw, position);
+            position += raw.Length + 3;
             number[0] = (byte)i;
             number[1] = (byte)(i >> 8);
             number[2] = (byte)(i >> 16);
@@ -150,6 +159,39 @@ internal sealed class Rar4Sample
         }
 
         return (key, iv);
+    }
+
+    /// <summary>
+    /// UnRAR の sha1_process_rar29 が、列を SHA-1 に通したあとに書き戻すところをなぞる。
+    /// </summary>
+    /// <remarks>
+    /// それまでに通したバイト数 (<paramref name="position"/>) の端数を j とすると、初めの 64 − j バイトは SHA-1 の中の 64 バイトの置き場で
+    /// 区切りを埋めるのに使われ、書き戻されない。その後ろで 64 バイトがまるごと列に収まる区切りごとに、16 個の 32 ビットの値を
+    /// ビッグエンディアンで読んで 80 個まで広げ、最後の 16 個をリトルエンディアンで同じ場所に書く。端数が 0 のときも、初めの 64 バイトは
+    /// 置き場を通るので書き戻されない。
+    /// </remarks>
+    private static void RewriteBlocks(byte[] raw, long position)
+    {
+        var offset = 64 - (int)(position & 63);
+        Span<uint> words = stackalloc uint[80];
+        for (; offset + 64 <= raw.Length; offset += 64)
+        {
+            var block = raw.AsSpan(offset, 64);
+            for (var k = 0; k < 16; k++)
+            {
+                words[k] = BinaryPrimitives.ReadUInt32BigEndian(block[(k * 4)..]);
+            }
+
+            for (var k = 16; k < 80; k++)
+            {
+                words[k] = uint.RotateLeft(words[k - 3] ^ words[k - 8] ^ words[k - 14] ^ words[k - 16], 1);
+            }
+
+            for (var k = 0; k < 16; k++)
+            {
+                BinaryPrimitives.WriteUInt32LittleEndian(block[(k * 4)..], words[64 + k]);
+            }
+        }
     }
 
     private (byte[] Salt, byte[] Key, byte[] Iv) MakeKeys()
