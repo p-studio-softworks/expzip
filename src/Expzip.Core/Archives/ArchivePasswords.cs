@@ -10,13 +10,18 @@
 internal static class ArchivePasswords
 {
     /// <summary>
-    /// 入力できるパスワードの長さ (文字の数) の上限 (#365)。尋ねるときも付けるときも同じ。
+    /// 7z のパスワードを尋ねるときに入力できる長さ (文字の数) の上限 (#365)。
     /// </summary>
     /// <remarks>
     /// 7z の鍵は、パスワードを含む値を繰り返しハッシュして作るので、長いパスワードほど 1 回の時間が延びる。
-    /// 付けるとき (ZIP) も同じ上限にして、入力できないパスワードの書庫を作らない。
+    /// ZIP には効かせない。ZIP は尋ねるときも付ける・変えるときも長さを限らない (#365 の前と同じ)。
     /// </remarks>
     public const int MaxLength = 127;
+
+    /// <summary>
+    /// パスワードを尋ねるときに入力できる長さの上限 (#365)。限らない形式 (ZIP) では <see langword="null"/>。
+    /// </summary>
+    public static int? MaxLengthFor(ArchiveFormat format) => format == ArchiveFormat.SevenZip ? MaxLength : null;
 
     /// <summary>パスワードを尋ねて読める形式か。</summary>
     public static bool Supports(ArchiveFormat format)

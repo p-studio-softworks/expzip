@@ -121,6 +121,7 @@ public sealed class SevenZipPasswordTests : IDisposable
     public void 長さが上限のパスワードで読める()
     {
         Assert.Equal(127, ArchivePasswords.MaxLength);
+        Assert.Equal(ArchivePasswords.MaxLength, ArchivePasswords.MaxLengthFor(ArchiveFormat.SevenZip));
         var longest = string.Concat(Enumerable.Repeat("パスワード", 25)) + "ab";
         Assert.Equal(ArchivePasswords.MaxLength, longest.Length);
 

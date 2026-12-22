@@ -2807,7 +2807,8 @@ public partial class MainWindow : Window
 
         for (var retry = false; ; retry = true)
         {
-            var dialog = PasswordDialog.Ask(this, name, retry, ArchivePasswords.CannotTellDamage(format));
+            var dialog = PasswordDialog.Ask(
+                this, name, retry, ArchivePasswords.CannotTellDamage(format), ArchivePasswords.MaxLengthFor(format));
             if (dialog.ShowDialog() != true || dialog.Password is not { } password)
             {
                 return null;

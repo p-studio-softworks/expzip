@@ -2,7 +2,6 @@
 using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Input;
-using Expzip.Archives;
 using Expzip.Localization;
 
 namespace Expzip.Ui;
@@ -18,9 +17,6 @@ internal sealed class PasswordDialog : Window
 {
     /// <summary>これより短いパスワードを付けようとしたら、推測されやすいと知らせる (#527)。</summary>
     internal const int ShortLength = 8;
-
-    /// <summary>入力できるパスワードの長さの上限 (#365)。尋ねるときも付けるときも同じ。</summary>
-    internal const int MaxLength = ArchivePasswords.MaxLength;
 
     private readonly PasswordBox _input;
 
@@ -39,12 +35,16 @@ internal sealed class PasswordDialog : Window
     /// <param name="cannotTellDamage">
     /// パスワードの間違いと書庫の壊れを見分けられない形式 (7z) か (#365)。尋ね直すときに、壊れている見込みも言う。
     /// </param>
-    public static PasswordDialog Ask(Window owner, string archiveName, bool retry, bool cannotTellDamage = false)
+    /// <param name="maxLength">
+    /// 入力できる長さの上限 (#365)。7z だけが持つ。<see langword="null"/> なら限らない (ZIP)。
+    /// </param>
+    public static PasswordDialog Ask(
+        Window owner, string archiveName, bool retry, bool cannotTellDamage = false, int? maxLength = null)
         => new(owner, !retry
             ? Strings.AskPassword(archiveName)
             : cannotTellDamage
             ? Strings.AskPasswordAgainOrDamaged(archiveName)
-            : Strings.AskPasswordAgain(archiveName), allowEmpty: false);
+            : Strings.AskPasswordAgain(archiveName), allowEmpty: false, maxLength: maxLength);
 
     /// <summary>
     /// これから付けるパスワードを尋ねる (#63)。空のまま確定でき、その場合は外す意味になる。
@@ -53,7 +53,7 @@ internal sealed class PasswordDialog : Window
     public static PasswordDialog Change(Window owner, string message)
         => new(owner, message, allowEmpty: true, confirm: true);
 
-    private PasswordDialog(Window owner, string message, bool allowEmpty, bool confirm = false)
+    private PasswordDialog(Window owner, string message, bool allowEmpty, bool confirm = false, int? maxLength = null)
     {
         _allowEmpty = allowEmpty;
         Owner = owner;
@@ -64,9 +64,10 @@ internal sealed class PasswordDialog : Window
         ResizeMode = ResizeMode.NoResize;
         ShowInTaskbar = false;
 
+        // 0 は限らない意味 (PasswordBox の初めの値)
         _input = new PasswordBox
         {
-            Margin = new Thickness(0, 8, 0, 0), Padding = new Thickness(4, 3, 4, 3), MaxLength = MaxLength,
+            Margin = new Thickness(0, 8, 0, 0), Padding = new Thickness(4, 3, 4, 3), MaxLength = maxLength ?? 0,
         };
         _input.KeyDown += OnInputKeyDown;
 
@@ -131,10 +132,7 @@ internal sealed class PasswordDialog : Window
                 Margin = new Thickness(0, 12, 0, 0),
             };
 
-            var confirmBox = new PasswordBox
-            {
-                Margin = new Thickness(0, 8, 0, 0), Padding = new Thickness(4, 3, 4, 3), MaxLength = MaxLength,
-            };
+            var confirmBox = new PasswordBox { Margin = new Thickness(0, 8, 0, 0), Padding = new Thickness(4, 3, 4, 3) };
             confirmBox.KeyDown += OnConfirmKeyDown;
             AutomationProperties.SetAutomationId(confirmBox, "PasswordConfirm");
             AutomationProperties.SetLabeledBy(confirmBox, confirmCaption);

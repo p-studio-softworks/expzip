@@ -154,5 +154,28 @@ Check 'ステータスバーに結果' ((Get-Status $app) -eq 'パスワード�
 $flags = Get-FirstEntryFlags $archive
 Check '暗号化が外れる' (-not $flags.Encrypted) "印 $($flags.Encrypted) / 方式 $($flags.Method)"
 
+# 127 文字の上限は 7z だけのもの。ZIP は付けるときも尋ねるときも長さを限らない (#365)
+Section '長いパスワードを付けて使う'
+$long = 'Long-' + ('x' * 145)
+Push (ById $app.Window 'PasswordButton')
+$prompt = Enter-Password $app $long
+Check '付けるパスワードを尋ねる' ($prompt -match '^「資料\.zip」に設定するパスワードを入力してください。') $prompt
+Check '確認の欄が一致して閉じる' (Test-WindowGone $app 'パスワード')
+Wait-Idle $app
+Check '150 文字のパスワードを設定できる' ((Get-Status $app) -eq 'パスワードを設定しました (AES-256)') (Get-Status $app)
+Stop-Expzip $app
+
+$app = Start-Expzip @($archive)
+Rename-Row $app 'report.txt' 'report2.txt' | Out-Null
+# 頭の 127 文字では合わない。欄が 127 文字で切っていたら、付けたものも尋ねたものも切られて合ってしまう
+$prompt = Enter-Password $app $long.Substring(0, 127)
+Check '尋ねる' ($prompt -match '^「資料\.zip」はパスワードで保護されています。') $prompt
+$prompt = Enter-Password $app $long
+Check '頭の 127 文字では違うと言う' ($prompt -match '^パスワードが違います。') $prompt
+Check '150 文字のパスワードで合う' ($null -eq (Find-Window $app 'パスワード' 1500))
+Wait-Idle $app
+$names = Get-ZipNames $archive
+Check '長いパスワードで書き換わる' ($names -contains 'report2.txt') ($names -join ', ')
+
 Stop-Expzip $app
 Complete-Suite
