@@ -751,7 +751,13 @@ internal enum PasswordCheck
 }
 
 /// <summary>パスワードを確かめた結果と、書庫を読めなかったときの理由 (#438)。</summary>
-internal readonly record struct PasswordCheckResult(PasswordCheck Outcome, string? Reason = null);
+/// <param name="Outcome">結果。</param>
+/// <param name="Reason">書庫を読めなかったときの理由。</param>
+/// <param name="MaybeDamaged">
+/// <see cref="PasswordCheck.Wrong"/> のうち、パスワードの間違いと書庫の壊れを見分けられないもの (7z と、確かめの値の無い RAR、#365)。
+/// 尋ね直すときに「パスワードが違うか、書庫が壊れています」と言う。
+/// </param>
+internal readonly record struct PasswordCheckResult(PasswordCheck Outcome, string? Reason = null, bool MaybeDamaged = false);
 
 /// <summary>書庫の暗号化の状態。</summary>
 /// <param name="IsEncrypted">暗号化されたエントリを含むか。</param>

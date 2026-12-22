@@ -2464,6 +2464,9 @@ Reason (error: Expzip.Archives.UnsupportedRarException: Unsupported RAR: Unknown
 Reason (error: Expzip.Archives.UnsupportedRarException: Unsupported RAR: TooOld)
   ja  RAR 1.4 以前の書庫には対応していません。
   en  RAR archives made with RAR 1.4 or earlier are not supported.
+Reason (error: Expzip.Archives.UnsupportedRarException: Unsupported RAR: Encryption)
+  ja  この方式で暗号化された項目には対応していません。
+  en  Items encrypted with this method are not supported.
 Reason (error: Expzip.Archives.SplitMsiException: Split MSI files are not supported.)
   ja  分割された MSI には対応していません。分割ファイルを 1 つのファイルに結合してから開いてください。
   en  Split MSI files are not supported. Join the split files into one file, then open it.

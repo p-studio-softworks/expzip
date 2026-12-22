@@ -170,12 +170,12 @@ internal static class SevenZipEncryption
         }
         catch (Exception ex) when (IsWrongOrDamaged(ex))
         {
-            return new PasswordCheckResult(PasswordCheck.Wrong);
+            return new PasswordCheckResult(PasswordCheck.Wrong, MaybeDamaged: true);
         }
 
         if (total != entry.Size)
         {
-            return new PasswordCheckResult(PasswordCheck.Wrong);
+            return new PasswordCheckResult(PasswordCheck.Wrong, MaybeDamaged: true);
         }
 
         if (expectedCrc < 0)
@@ -183,7 +183,9 @@ internal static class SevenZipEncryption
             return new PasswordCheckResult(PasswordCheck.Unverified);
         }
 
-        return new PasswordCheckResult(crc.Value == expectedCrc ? PasswordCheck.Correct : PasswordCheck.Wrong);
+        return crc.Value == expectedCrc
+            ? new PasswordCheckResult(PasswordCheck.Correct)
+            : new PasswordCheckResult(PasswordCheck.Wrong, MaybeDamaged: true);
     }
 
     /// <summary>書庫のファイルそのものを読めない (ほかのプログラムが使用中など)。パスワードが違うとは言わない。</summary>
@@ -197,14 +199,17 @@ internal static class SevenZipEncryption
     /// 違うパスワードで復号した中身を伸長すると、SharpCompress の独自の例外のほか、範囲外や暗号の例外
     /// (<see cref="SharpCompress.Common.CryptographicException"/>、<see cref="System.Security.Cryptography.CryptographicException"/>)
     /// も出る。どれも同じに扱う。書庫を読めない、中断、メモリー不足、対応していない方式、上限で断ったものは入れない。
+    /// RAR で、パスワードが違うと言い切れたもの (<see cref="WrongPasswordException"/>) と、復号できない形 (<see cref="UnsupportedRarException"/>) も入れない。
     /// </remarks>
     public static bool IsWrongOrDamaged(Exception ex)
         => ex is not (OperationCanceledException or OutOfMemoryException or UnauthorizedAccessException
-               or NotSupportedException or ArchiveTooLargeException or WrongPasswordOrDamagedException)
+               or NotSupportedException or ArchiveTooLargeException or WrongPasswordOrDamagedException
+               or WrongPasswordException or UnsupportedRarException)
            && ex.GetType() != typeof(IOException);
 
     /// <summary>
     /// 暗号化された中身を読む流れを開く。パスワードの間違いか壊れで失敗したら <see cref="WrongPasswordOrDamagedException"/> にそろえる (#365)。
+    /// 7z と RAR で使う。
     /// </summary>
     public static Stream OpenWatched(Func<Stream> open)
     {
@@ -284,7 +289,7 @@ internal static class SevenZipEncryption
 }
 
 /// <summary>
-/// パスワードを渡して暗号化された中身を読めなかった (#365)。パスワードの間違いと書庫の壊れを見分けられない形式 (7z) で使う。
+/// パスワードを渡して暗号化された中身を読めなかった (#365)。パスワードの間違いと書庫の壊れを見分けられないとき (7z と RAR) に使う。
 /// </summary>
 /// <remarks>文は固定にする。パスワードも元の例外の文も入れない。</remarks>
 internal sealed class WrongPasswordOrDamagedException(Exception inner)

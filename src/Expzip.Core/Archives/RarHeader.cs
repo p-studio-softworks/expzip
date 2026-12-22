@@ -37,9 +37,31 @@ internal enum RarLinkKind
 /// <param name="LinkToFolder">フォルダーを指すか (RAR5 のリダイレクトの印)。</param>
 /// <param name="Encrypted">中身が暗号化されているか。</param>
 /// <param name="SizeUnknown">展開後の大きさが書かれていないか (標準入力から作った書庫など)。SharpCompress はとても大きな値を返す。</param>
+/// <param name="Crypt">暗号化の記録 (#365)。分割された項目は最初の部分のもの。暗号化されていなければ <see langword="null"/>。</param>
+/// <param name="Hash">中身の照合の値 (#365)。分割された項目は最後の部分のもの。</param>
 internal sealed record RarItem(
     string? Name, bool IsDirectory, RarLinkKind Link, string? LinkTarget, bool LinkToFolder, bool Encrypted,
-    bool SizeUnknown = false);
+    bool SizeUnknown = false, RarCrypt? Crypt = null, RarHash? Hash = null);
+
+/// <summary>RAR の項目 1 個の、ある部分の暗号化の記録 (#365)。</summary>
+/// <param name="IsRar5">RAR5 か。偽なら RAR 2.9〜4 の AES-128。</param>
+/// <param name="Power">パスワードから鍵を作る繰り返しの回数 (2 の n 乗) の n。RAR4 は 18 で決まっている。</param>
+/// <param name="Salt">salt。RAR4 で salt の書かれていないものは <see langword="null"/>。</param>
+/// <param name="Check">
+/// RAR5 のパスワードの確かめの値 (8 バイト)。書かれていないか、確かめの値そのものの検査の値が合わなければ <see langword="null"/>。
+/// </param>
+/// <param name="HashMac">RAR5 で、CRC と BLAKE2 の値を、パスワードから作った鍵で変換して書いてあるか。</param>
+/// <param name="Supported">
+/// SharpCompress が復号できる形か。RAR5 は確かめの値の印が無いと、SharpCompress は暗号化されていないものとして読む。
+/// RAR4 は salt が無いものと、RAR 2.x までの方式を、SharpCompress は復号せずにそのまま読む。
+/// </param>
+internal sealed record RarCrypt(bool IsRar5, int Power, byte[]? Salt, byte[]? Check, bool HashMac, bool Supported);
+
+/// <summary>RAR の項目の中身の照合の値 (#365)。分割された項目は最後の部分のもの。</summary>
+/// <param name="Crc">CRC32。書かれていなければ <see langword="null"/>。</param>
+/// <param name="Blake2">RAR5 の BLAKE2sp (32 バイト)。書かれていなければ <see langword="null"/>。</param>
+/// <param name="Mac">値をパスワードから作った鍵で変換してあるとき、その鍵を作る記録 (最後の部分のもの)。</param>
+internal sealed record RarHash(uint? Crc, byte[]? Blake2, RarCrypt? Mac);
 
 /// <summary>RAR の見出しを先に読んだ結果 (#336)。</summary>
 internal sealed class RarLayout
@@ -67,6 +89,12 @@ internal sealed class RarLayout
 
     /// <summary>コメントが UTF-8 か (RAR5)。偽なら名前と同じ読み方で読む (RAR4)。</summary>
     public bool CommentIsUtf8 { get; init; }
+
+    /// <summary>
+    /// 分割ファイルごとの、暗号化されたファイルの部分の記録を見出しの順に並べたもの (#365)。分割された項目は部分ごとに数える。
+    /// 鍵を作る回数の見積もりに使う。
+    /// </summary>
+    public IReadOnlyList<IReadOnlyList<RarCrypt>> KeyParts { get; init; } = [];
 }
 
 /// <summary>RAR の見出しを、SharpCompress に渡す前に自分で読む (#336)。</summary>
@@ -82,6 +110,7 @@ internal sealed class RarLayout
 /// <item><description>名前まで暗号化した書庫か</description></item>
 /// <item><description>分割の最後まで揃っているか</description></item>
 /// <item><description>リンクの種類と指す先、フォルダーを指すか</description></item>
+/// <item><description>暗号化の記録 (鍵を作る繰り返しの回数、salt、パスワードの確かめの値) と、中身の照合の値 (#365)</description></item>
 /// </list>
 /// <para>
 /// 読むのは見出しだけで、中身は読み飛ばす。見出しの CRC が合わないもの、長さが書庫を超えるものは壊れているとする。
@@ -209,13 +238,16 @@ internal static class RarHeader
     /// <param name="firstVolume">最初の分割ファイル (分割していなければ書庫そのもの)。</param>
     /// <param name="cancellationToken">中断用。</param>
     /// <exception cref="DamagedDataException">見出しが壊れている場合。</exception>
-    /// <exception cref="ArchiveTooLargeException">項目が多すぎる、辞書が大きすぎる場合。</exception>
+    /// <exception cref="ArchiveTooLargeException">
+    /// 項目が多すぎる、辞書が大きすぎる場合。パスワードから鍵を作る繰り返しの回数が上限を超える項目がある場合も (#365)。
+    /// </exception>
     /// <exception cref="EncryptedHeaderException">名前まで暗号化した書庫の場合。</exception>
     /// <exception cref="MissingVolumeException">分割の途中が欠けている場合。</exception>
     public static RarLayout Read(string firstVolume, CancellationToken cancellationToken)
     {
         var volumes = new List<string> { firstVolume };
         var items = new List<RarItem>();
+        var keyParts = new List<IReadOnlyList<RarCrypt>>();
         long maxDictionary = 0;
         long nameBytes = 0;
         byte[]? comment = null;
@@ -241,7 +273,9 @@ internal static class RarHeader
 
             stream.Position = index == 0 ? offset : 0;
             var reader = new HeaderReader(stream, cancellationToken);
-            var result = reader.ReadVolume(items, ref maxDictionary, ref nameBytes, ref comment);
+            var parts = new List<RarCrypt>();
+            keyParts.Add(parts);
+            var result = reader.ReadVolume(items, parts, ref maxDictionary, ref nameBytes, ref comment);
 
             if (index == 0)
             {
@@ -305,8 +339,18 @@ internal static class RarHeader
             MaxDictionary = maxDictionary,
             Comment = comment,
             CommentIsUtf8 = rar5,
+            KeyParts = keyParts,
         };
     }
+
+    /// <summary>
+    /// パスワードから鍵を作る繰り返しの回数 (2 の n 乗) の n の上限 (#365)。RAR5 の決まりと同じで、SharpCompress もこれより大きい値を
+    /// 受け付けない。
+    /// </summary>
+    internal const int MaxKeyPower = 24;
+
+    /// <summary>RAR4 の鍵を作る繰り返しの回数 (2 の 18 乗) の n。書庫には書かれず、決まっている。</summary>
+    internal const int Rar4KeyPower = 18;
 
     /// <summary>一覧に使うメモリーの見積もりが上限を超えていれば止める。</summary>
     private static void CheckBudget(int count, long nameBytes)
@@ -326,19 +370,22 @@ internal static class RarHeader
         private readonly long _length = stream.Length;
 
         /// <summary>しるしから始まる 1 個の分割ファイルを読む。</summary>
-        public VolumeResult ReadVolume(List<RarItem> items, ref long maxDictionary, ref long nameBytes, ref byte[]? comment)
+        /// <param name="items">項目を足す先。</param>
+        /// <param name="keyParts">暗号化されたファイルの部分の記録を足す先 (#365)。</param>
+        public VolumeResult ReadVolume(
+            List<RarItem> items, List<RarCrypt> keyParts, ref long maxDictionary, ref long nameBytes, ref byte[]? comment)
         {
             Span<byte> head = stackalloc byte[8];
             stream.ReadExactly(head[..7]);
             if (head[..7].SequenceEqual(Rar4Signature))
             {
-                return ReadRar4(items, ref maxDictionary, ref nameBytes, ref comment);
+                return ReadRar4(items, keyParts, ref maxDictionary, ref nameBytes, ref comment);
             }
 
             stream.ReadExactly(head[7..]);
             if (head.SequenceEqual(Rar5Signature))
             {
-                return ReadRar5(items, ref maxDictionary, ref nameBytes, ref comment);
+                return ReadRar5(items, keyParts, ref maxDictionary, ref nameBytes, ref comment);
             }
 
             // RAR 1.4 以前 (しるし RE~^) は扱わない
@@ -407,7 +454,8 @@ internal static class RarHeader
             return new Rar5Header(data, type, flags, dataSize, at, extraStart, (int)extraLength);
         }
 
-        private VolumeResult ReadRar5(List<RarItem> items, ref long maxDictionary, ref long nameBytes, ref byte[]? comment)
+        private VolumeResult ReadRar5(
+            List<RarItem> items, List<RarCrypt> keyParts, ref long maxDictionary, ref long nameBytes, ref byte[]? comment)
         {
             var solid = false;
             var more = false;
@@ -444,13 +492,24 @@ internal static class RarHeader
                             continue;
                         }
 
+                        // 照合の値は、分割された項目では最後の部分のものを使う。ほかの部分の CRC は、その部分の圧縮データのもの (#365)
+                        var hash = new RarHash(file.Crc, file.Blake2, file.Crypt is { HashMac: true } mac ? mac : null);
+                        if (file.Crypt is { } crypt && !file.IsDirectory)
+                        {
+                            keyParts.Add(crypt);
+                        }
+
                         // 前の分割ファイルから続く部分は、最初の部分で数えてある
                         if (!file.SplitBefore)
                         {
                             items.Add(new RarItem(
                                 file.Name, file.IsDirectory, file.Link, file.LinkTarget, file.LinkToFolder, file.Encrypted,
-                                file.SizeUnknown));
+                                file.SizeUnknown, file.Crypt, hash));
                             nameBytes += file.Name.Length;
+                        }
+                        else if (!file.SplitAfter && items.Count > 0)
+                        {
+                            items[^1] = items[^1] with { Hash = hash };
                         }
 
                         if (!file.IsDirectory)
@@ -491,7 +550,8 @@ internal static class RarHeader
         /// <summary>RAR5 のファイルとサービスの見出しの中身。</summary>
         private readonly record struct Rar5File(
             string Name, bool IsDirectory, bool Encrypted, int Method, long Dictionary, bool SplitBefore, bool SplitAfter,
-            RarLinkKind Link, string? LinkTarget, bool LinkToFolder, bool SizeUnknown);
+            RarLinkKind Link, string? LinkTarget, bool LinkToFolder, bool SizeUnknown,
+            RarCrypt? Crypt, uint? Crc, byte[]? Blake2);
 
         private static Rar5File ParseRar5File(Rar5Header header)
         {
@@ -505,9 +565,16 @@ internal static class RarHeader
                 at += 4; // 更新日時
             }
 
+            uint? crc = null;
             if ((fileFlags & 0x4) != 0)
             {
-                at += 4; // CRC32
+                if (at < 0 || at + 4 > header.ExtraStart)
+                {
+                    throw Damaged("RAR5 file header is too short.");
+                }
+
+                crc = BinaryPrimitives.ReadUInt32LittleEndian(data.AsSpan(at)); // CRC32
+                at += 4;
             }
 
             var compression = ReadVint(data, ref at);
@@ -532,6 +599,8 @@ internal static class RarHeader
 
             var method = (int)((compression >> 7) & 0x7);
             var encrypted = false;
+            RarCrypt? crypt = null;
+            byte[]? blake2 = null;
             var link = RarLinkKind.None;
             string? target = null;
             var toFolder = false;
@@ -554,6 +623,15 @@ internal static class RarHeader
                 {
                     case 1: // 暗号化
                         encrypted = true;
+                        crypt = ReadRar5Crypt(data, extra, recordEnd);
+                        break;
+
+                    case 2: // 照合の値。種類 0 が BLAKE2sp (32 バイト)
+                        if (ReadVint(data, ref extra) == 0 && extra + 32 <= recordEnd)
+                        {
+                            blake2 = data.AsSpan(extra, 32).ToArray();
+                        }
+
                         break;
 
                     case 5: // リダイレクト (リンク)
@@ -587,7 +665,56 @@ internal static class RarHeader
             return new Rar5File(
                 name, isDirectory, encrypted, method, dictionary,
                 SplitBefore: (header.Flags & 0x8) != 0, SplitAfter: (header.Flags & 0x10) != 0,
-                link, target, toFolder, SizeUnknown: (fileFlags & 0x8) != 0);
+                link, target, toFolder, SizeUnknown: (fileFlags & 0x8) != 0,
+                crypt, crc, blake2);
+        }
+
+        /// <summary>
+        /// RAR5 の暗号化の記録を読む (#365)。版、印、回数 (1 バイト)、salt (16 バイト)、IV (16 バイト)、
+        /// 印があれば確かめの値 (8 バイト) とその検査の値 (SHA-256 の頭 4 バイト)。
+        /// </summary>
+        /// <exception cref="ArchiveTooLargeException">回数が上限を超える場合。SharpCompress は一覧を読む時点で失敗する。</exception>
+        private static RarCrypt ReadRar5Crypt(byte[] data, int at, int end)
+        {
+            ReadVint(data, ref at); // 版
+            var flags = ReadVint(data, ref at);
+            if (at + 1 + 16 + 16 > end)
+            {
+                throw Damaged("RAR5 encryption record is too short.");
+            }
+
+            var power = data[at++];
+            var salt = data.AsSpan(at, 16).ToArray();
+            at += 16 + 16;
+
+            if (power > MaxKeyPower)
+            {
+                throw new ArchiveTooLargeException(ArchiveLimit.KeyDerivation);
+            }
+
+            var hasCheck = (flags & 0x1) != 0;
+            byte[]? check = null;
+            var supported = false;
+            if (hasCheck)
+            {
+                if (at + 8 + 4 > end)
+                {
+                    throw Damaged("RAR5 password check is too short.");
+                }
+
+                var value = data.AsSpan(at, 8);
+                var sum = data.AsSpan(at + 8, 4);
+
+                // SharpCompress は、確かめの値がすべて 0 のものを暗号化されていないとして読む
+                supported = value.ContainsAnyExcept((byte)0);
+                if (System.Security.Cryptography.SHA256.HashData(value).AsSpan(0, 4).SequenceEqual(sum))
+                {
+                    check = value.ToArray();
+                }
+            }
+
+            return new RarCrypt(
+                IsRar5: true, power, salt, check, HashMac: (flags & 0x2) != 0, supported);
         }
 
         // ---------------------------------------------------------------- RAR4
@@ -654,7 +781,8 @@ internal static class RarHeader
             return new Rar4Header(type, flags, rest, dataSize);
         }
 
-        private VolumeResult ReadRar4(List<RarItem> items, ref long maxDictionary, ref long nameBytes, ref byte[]? comment)
+        private VolumeResult ReadRar4(
+            List<RarItem> items, List<RarCrypt> keyParts, ref long maxDictionary, ref long nameBytes, ref byte[]? comment)
         {
             var solid = false;
             var more = false;
@@ -700,13 +828,40 @@ internal static class RarHeader
                         // Unix で作った書庫で、属性の上位が S_IFLNK ならシンボリックリンク。指す先は中身にある
                         var link = host == 3 && (attributes & 0xF000) == 0xA000 ? RarLinkKind.LegacyUnixSymbolicLink : RarLinkKind.None;
 
+                        // 暗号化 (#365)。salt は名前の後ろに 8 バイト。SharpCompress が復号するのは salt のある AES (RAR 2.9 以降) だけ。
+                        // RAR 2.x までの方式 (展開に要るバージョンが 1.3、1.5、2.0、2.6) は復号せずにそのまま読む
+                        var encrypted = (header.Flags & 0x04) != 0;
+                        RarCrypt? crypt = null;
+                        if (encrypted)
+                        {
+                            var saltAt = nameStart + nameSize;
+                            var salt = (header.Flags & 0x400) != 0 && saltAt + 8 <= data.Length
+                                ? data.AsSpan(saltAt, 8).ToArray()
+                                : null;
+                            var version = data[17];
+                            crypt = new RarCrypt(
+                                IsRar5: false, Rar4KeyPower, salt, Check: null, HashMac: false,
+                                Supported: salt is not null && version is not (13 or 15 or 20 or 26));
+                            if (!isDirectory)
+                            {
+                                keyParts.Add(crypt);
+                            }
+                        }
+
+                        // CRC は、分割された項目では最後の部分のものが中身全体の CRC
+                        var hash = new RarHash(BinaryPrimitives.ReadUInt32LittleEndian(data.AsSpan(9)), null, null);
+
                         if (!splitBefore)
                         {
                             // 展開後の大きさが不明なものは、下位 (と大きい書庫では上位) がすべて 1 (UnRAR と同じ見方)
                             var sizeUnknown = BinaryPrimitives.ReadUInt32LittleEndian(data.AsSpan(4)) == uint.MaxValue
                                 && ((header.Flags & 0x100) == 0 || BinaryPrimitives.ReadUInt32LittleEndian(data.AsSpan(29)) == uint.MaxValue);
-                            items.Add(new RarItem(null, isDirectory, link, null, false, (header.Flags & 0x04) != 0, sizeUnknown));
+                            items.Add(new RarItem(null, isDirectory, link, null, false, encrypted, sizeUnknown, crypt, hash));
                             nameBytes += nameSize;
+                        }
+                        else if (!splitAfter && items.Count > 0)
+                        {
+                            items[^1] = items[^1] with { Hash = hash };
                         }
 
                         // RAR4 以前の辞書は最大 4 MB
@@ -857,6 +1012,11 @@ internal enum UnsupportedRar
 
     /// <summary>RAR 1.4 以前の書庫。</summary>
     TooOld,
+
+    /// <summary>
+    /// SharpCompress が復号できない形で暗号化された項目 (#365)。RAR 2.x までの方式、salt の無い RAR4 の AES。
+    /// </summary>
+    Encryption,
 }
 
 /// <summary>扱わない種類の RAR (#336)。壊れているのではないので、壊れているとは言わない。</summary>

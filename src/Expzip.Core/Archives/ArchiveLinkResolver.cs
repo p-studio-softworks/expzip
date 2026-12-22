@@ -34,7 +34,7 @@ internal static class ArchiveLinkResolver
     /// <summary>
     /// <paramref name="entry"/> がリンクなら、たどり着いた項目を返す。リンクでなければ <see langword="null"/>。
     /// </summary>
-    /// <param name="password">パスワード付きの ZIP と 7z (#365) のパスワード。中身に書かれた指す先を読むのに使う。</param>
+    /// <param name="password">パスワード付きの ZIP、7z、RAR (#365) のパスワード。中身に書かれた指す先を読むのに使う。</param>
     public static LinkResolution? Resolve(
         ArchiveContents contents, ArchiveEntry entry, string? password, CancellationToken cancellationToken)
     {
@@ -164,7 +164,7 @@ internal static class ArchiveLinkResolver
             return contents.Format switch
             {
                 ArchiveFormat.SevenZip => ReadSevenZip(contents.FilePath, entry.SourceName, password, cancellationToken),
-                ArchiveFormat.Rar => ReadRar(contents, entry.SourceName, cancellationToken),
+                ArchiveFormat.Rar => ReadRar(contents, entry.SourceName, password, cancellationToken),
                 _ when ArchiveFormats.IsZipBased(contents.Format) && password is not null
                     => ZipEncryption.ReadLinkTarget(contents.FilePath, contents.Names, password, entry.SourceName, cancellationToken),
                 _ when ArchiveFormats.IsZipBased(contents.Format)
@@ -177,7 +177,7 @@ internal static class ArchiveLinkResolver
                                        or SharpCompress.Common.CryptographicException
                                        || CancellableCopy.IsLibraryFailure(ex))
         {
-            // パスワードが違う 7z では、暗号の例外も来る (#365)。読めなかったことにする
+            // パスワードが違う 7z と RAR では、暗号の例外も来る (#365)。読めなかったことにする
             return null;
         }
     }
@@ -264,15 +264,27 @@ internal static class ArchiveLinkResolver
                 cancellationToken, out _);
     }
 
-    private static string? ReadRar(ArchiveContents contents, string sourceName, CancellationToken cancellationToken)
+    /// <param name="password">パスワード付きの RAR のパスワード (#365)。要らなければ <see langword="null"/>。</param>
+    private static string? ReadRar(
+        ArchiveContents contents, string sourceName, string? password, CancellationToken cancellationToken)
     {
-        using var session = RarAccess.Open(contents.FilePath, contents.Names, null, cancellationToken);
+        using var session = RarAccess.Open(contents.FilePath, contents.Names, password, cancellationToken);
         for (var i = session.Entries.Count - 1; i >= 0; i--)
         {
             if (session.Entries[i].Key == sourceName && session.ItemAt(i).Link == RarLinkKind.LegacyUnixSymbolicLink)
             {
                 var entry = session.Entries[i];
-                return ArchiveLinks.ReadTarget(entry.OpenEntryStream, entry.Size, expectedCrc: -1, cancellationToken, out _);
+                var item = session.ItemAt(i);
+                if (item.Encrypted && password is null)
+                {
+                    return null;
+                }
+
+                // 暗号化された指す先は、SharpCompress が照合しないので、読みながら照合する (#365)
+                var open = item.Encrypted
+                    ? RarEncryption.Opener(item, Math.Max(0, entry.Size), new RarEncryption.KeyRing(password!), entry.OpenEntryStream)
+                    : entry.OpenEntryStream;
+                return ArchiveLinks.ReadTarget(open, entry.Size, expectedCrc: -1, cancellationToken, out _);
             }
         }
 

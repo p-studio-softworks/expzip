@@ -112,15 +112,25 @@ internal static class RarAccess
     /// <summary>見出しを確かめてから開く。</summary>
     /// <param name="path">書庫 (分割ファイルのどれでもよい)。</param>
     /// <param name="names">名前の読み方 (#335)。RAR4 の Unicode の印の無い名前だけが使う。</param>
-    /// <param name="password">パスワード。対応していないので、今は渡さない (#365)。</param>
+    /// <param name="password">
+    /// パスワード (#365)。一覧だけを読むときは渡さない。渡すときは、鍵を作る繰り返しの見積もりを、開く前に確かめる。
+    /// </param>
     /// <param name="cancellationToken">中断用。</param>
     /// <param name="recorder">名前のバイト列を覚えるもの (開くとき、#335)。</param>
     /// <exception cref="DamagedDataException">見出しが壊れている、または項目の数が合わない場合。</exception>
+    /// <exception cref="ArchiveTooLargeException">パスワードを渡したときに、鍵を作る繰り返しが多すぎる場合も (#365)。</exception>
     public static RarSession Open(
         string path, NameReading names, string? password, CancellationToken cancellationToken,
         NameBytesRecorder? recorder = null)
     {
         var layout = RarHeader.Read(FirstVolume(path), cancellationToken);
+
+        // 鍵は SharpCompress の中で作られ、その間は中断できない。読み始める前に断る
+        if (password is not null)
+        {
+            RarEncryption.CheckKeyRounds(layout);
+        }
+
         var streams = new List<Stream>();
         IArchive? archive = null;
 
@@ -188,6 +198,13 @@ internal static class RarAccess
                 && !string.Equals(ArchivePath.Normalize(name), ArchivePath.Normalize(key), StringComparison.Ordinal))
             {
                 throw new DamagedDataException(new InvalidDataException("RAR entry name differs."));
+            }
+
+            // 暗号化されているかも突き合わせる (#365)。SharpCompress は、確かめの値の印が無い RAR5 の項目を、暗号化されていないものとして
+            // 復号せずに読む。食い違えば、暗号文をそのまま中身として出さないよう、壊れているとして止める
+            if (item.Encrypted != entry.IsEncrypted)
+            {
+                throw new DamagedDataException(new InvalidDataException("RAR encryption differs."));
             }
 
             // リンクかどうかも突き合わせる。食い違えば、リンクとして展開しない側に倒すため、壊れているとして止める

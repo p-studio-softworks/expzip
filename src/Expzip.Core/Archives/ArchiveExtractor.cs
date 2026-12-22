@@ -198,7 +198,7 @@ internal static class ArchiveExtractor
     /// 階層をそのまま作る。
     /// </param>
     /// <param name="format">書庫の形式 (#19)。中身が ZIP でないものは SharpCompress 側へ回す。</param>
-    /// <param name="password">パスワード付きの ZIP (#20) と 7z (#365) のパスワード。要らない書庫では <see langword="null"/>。</param>
+    /// <param name="password">パスワード付きの ZIP (#20)、7z、RAR (#365) のパスワード。要らない書庫では <see langword="null"/>。</param>
     /// <param name="links">
     /// リンクの扱いを変える指定 (#367)。ドラッグと、選んだ項目から新しい書庫を作るときに渡す。画面の「展開」では <see langword="null"/>。
     /// </param>
@@ -242,7 +242,7 @@ internal static class ArchiveExtractor
                 overwrite, progress, cancellationToken, zoneIdentifier, basePath)
             : format == ArchiveFormat.Rar
             ? RarExtractor.Extract(archivePath, names, selection, destinationDirectory,
-                overwrite, progress, cancellationToken, zoneIdentifier, basePath, links)
+                overwrite, progress, cancellationToken, zoneIdentifier, basePath, links, password)
             : ArchiveFormats.IsCompressedFile(format)
             ? CompressedFile.Extract(archivePath, format, sourceNames, destinationDirectory,
                 overwrite, progress, cancellationToken, zoneIdentifier, basePath)

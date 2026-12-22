@@ -37,8 +37,8 @@ internal sealed class ExtractState(
     public bool Cancelled { get; private set; }
 
     /// <summary>
-    /// パスワードを渡した 7z の展開か (#365)。暗号化された項目が読めなければ、パスワードの間違いか壊れとして知らせ、
-    /// <see cref="ExtractResult.PasswordMismatch"/> を立てる。
+    /// パスワードを渡した 7z か RAR の展開か (#365)。暗号化された項目が読めなければ、パスワードの間違いか壊れとして知らせ、
+    /// <see cref="ExtractResult.PasswordMismatch"/> を立てる。RAR5 で確かめの値が合わなければ、パスワードが違うと知らせる。
     /// </summary>
     public bool PasswordGiven { get; init; }
 
@@ -150,6 +150,12 @@ internal sealed class ExtractState(
             // 書きかけは AtomicFile が消す。同じ名前の既にあるファイルには触れていない (#320)
             Cancelled = true;
             return;
+        }
+        catch (WrongPasswordException ex) when (PasswordGiven && encrypted)
+        {
+            // RAR5 の確かめの値が合わなかった。開く前に分かるので、何も書いていない (#365)
+            _failed.Add((key, Strings.Reason(ex)));
+            _passwordMismatch = true;
         }
         catch (Exception ex) when (PasswordGiven && encrypted && IsReadSideFailure(ex))
         {

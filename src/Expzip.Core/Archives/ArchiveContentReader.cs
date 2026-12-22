@@ -18,14 +18,14 @@ namespace Expzip.Archives;
 /// <param name="Index">形式の読み方での項目の番号 (<see cref="SequenceItem.Index"/> と同じ数え方)。数えない形式では -1。</param>
 /// <param name="IsLink">中身に指す先が書かれたリンク (7z と RAR4 のシンボリックリンク、ZIP のリンク) か (#391)。</param>
 /// <param name="Encrypted">
-/// 渡したパスワードで復号して読む項目か (ZIP は #438、7z は #365)。読めなければ、パスワードが違う見込みがある。
+/// 渡したパスワードで復号して読む項目か (ZIP は #438、7z と RAR は #365)。読めなければ、パスワードが違う見込みがある。
 /// </param>
 internal sealed record ContentItem(
     string Name, long Size, long ExpectedCrc, bool Locked, Func<Stream> Open, int Index = -1, bool IsLink = false,
     bool Encrypted = false)
 {
     /// <summary>
-    /// 読めなかったときに、パスワードの間違いと壊れを見分けられない項目か (7z、#365)。
+    /// 読めなかったときに、パスワードの間違いと壊れを見分けられない項目か (7z と RAR、#365)。
     /// 読み取りの失敗は <see cref="WrongPasswordOrDamagedException"/> で来る。CRC が合わないときも同じ理由で知らせる。
     /// </summary>
     public bool CannotTellDamage { get; init; }
@@ -52,7 +52,7 @@ internal static class ArchiveContentReader
     /// <summary>中身を 1 個ずつ渡す。</summary>
     /// <param name="archivePath">書庫ファイル。</param>
     /// <param name="contents">開いたときに読んだ一覧。形式と、単体の圧縮ファイルの名前に使う。</param>
-    /// <param name="password">ZIP と 7z のパスワード。要らなければ <see langword="null"/>。</param>
+    /// <param name="password">ZIP、7z、RAR のパスワード。要らなければ <see langword="null"/>。</param>
     /// <param name="visit">1 個ごとに呼ぶ。</param>
     /// <param name="cancellationToken">中断用。</param>
     /// <exception cref="OperationCanceledException">中断された場合。</exception>
@@ -135,7 +135,7 @@ internal static class ArchiveContentReader
         }
         else if (format == ArchiveFormat.Rar)
         {
-            VisitRar(archivePath, contents.Names, visit, cancellationToken);
+            VisitRar(archivePath, contents.Names, password, visit, cancellationToken);
         }
         else
         {
@@ -146,13 +146,21 @@ internal static class ArchiveContentReader
     /// <summary>
     /// RAR の中身を読む (#336)。ソリッドの書庫は先頭から順に読む。リンク (RAR5 のリダイレクト) は中身を持たないので渡さない。
     /// </summary>
-    /// <remarks>照らし合わせる CRC は渡さない。SharpCompress が CRC32 か BLAKE2 で確かめ、合わなければ読み取りが失敗する。</remarks>
+    /// <remarks>
+    /// 照らし合わせる CRC は渡さない。SharpCompress が CRC32 か BLAKE2 で確かめ、合わなければ読み取りが失敗する。
+    /// 暗号化された項目は SharpCompress が確かめないので、パスワードを渡したときは Expzip が読みながら確かめる (#365)。
+    /// 合わないときも伸長で失敗したときも <see cref="WrongPasswordOrDamagedException"/> で知らせ、RAR5 で確かめの値が合わなければ
+    /// <see cref="WrongPasswordException"/> で知らせる。
+    /// </remarks>
+    /// <param name="password">パスワード (#365)。要らなければ <see langword="null"/>。</param>
     private static void VisitRar(
-        string archivePath, NameReading names, Action<ContentItem> visit, CancellationToken cancellationToken)
+        string archivePath, NameReading names, string? password, Action<ContentItem> visit, CancellationToken cancellationToken)
     {
+        var keys = password is null ? null : new RarEncryption.KeyRing(password);
         try
         {
-            using var session = RarAccess.Open(archivePath, names, null, cancellationToken);
+            // パスワードを渡すときは、鍵を作る繰り返しの見積もりも開く前に確かめる (#365)
+            using var session = RarAccess.Open(archivePath, names, password, cancellationToken);
             if (session.Layout.IsSolid)
             {
                 // 大きさが書かれていない項目を読み飛ばすと SharpCompress が失敗するので、そこで順に読むのをやめ、
@@ -160,8 +168,25 @@ internal static class ArchiveContentReader
                 var stopAt = RarSizeUnknownException.FirstInSolid(session);
                 using var reader = session.Archive.ExtractAllEntries();
                 var index = -1;
-                while (reader.MoveToNextEntry())
+                while (true)
                 {
+                    bool moved;
+                    try
+                    {
+                        moved = reader.MoveToNextEntry();
+                    }
+                    catch (Exception ex) when (keys is not null && session.Layout.Items.Any(static i => i.Encrypted)
+                                               && SevenZipEncryption.IsWrongOrDamaged(ex))
+                    {
+                        // 塊を読み進められない。どの項目とは言えず、パスワードの間違いと壊れも見分けられない (#365、7z と同じ)
+                        throw new WrongPasswordOrDamagedException(ex);
+                    }
+
+                    if (!moved)
+                    {
+                        break;
+                    }
+
                     index++;
                     cancellationToken.ThrowIfCancellationRequested();
                     if (index < session.Entries.Count && IsContent(session, index) && reader.Entry.Key is { } key)
@@ -185,7 +210,7 @@ internal static class ArchiveContentReader
                     if (IsContent(session, i) && entry.Key is { } key)
                     {
                         visit(new ContentItem(ArchiveTreeBuilder.Trim(key), session.ItemAt(i).SizeUnknown ? -1 : Math.Max(0, entry.Size), -1,
-                            entry.IsEncrypted, static () => throw new RarSizeUnknownException(after: true), i, IsLink(session, i)));
+                            entry.IsEncrypted && keys is null, static () => throw new RarSizeUnknownException(after: true), i, IsLink(session, i)));
                     }
                 }
 
@@ -214,11 +239,24 @@ internal static class ArchiveContentReader
         // RAR4 のシンボリックリンクは、指す先を中身に持つ
         static bool IsLink(RarSession session, int index) => session.ItemAt(index).Link == RarLinkKind.LegacyUnixSymbolicLink;
 
-        // 展開後の大きさが書かれていないものは、大きさを不明 (-1) とし、読もうとしたら読む前に断る
-        static ContentItem Item(RarSession session, int index, string key, IEntry entry, Func<Stream> open)
-            => session.ItemAt(index).SizeUnknown
-                ? new ContentItem(ArchiveTreeBuilder.Trim(key), -1, -1, entry.IsEncrypted, static () => throw new RarSizeUnknownException())
-                : new ContentItem(ArchiveTreeBuilder.Trim(key), Math.Max(0, entry.Size), -1, entry.IsEncrypted, open);
+        // 展開後の大きさが書かれていないものは、大きさを不明 (-1) とし、読もうとしたら読む前に断る。
+        // 暗号化された項目は、パスワードを渡していなければ読めない。渡していれば、読みながら照合する (#365)
+        ContentItem Item(RarSession session, int index, string key, IEntry entry, Func<Stream> open)
+        {
+            var item = session.ItemAt(index);
+            var locked = entry.IsEncrypted && keys is null;
+            if (item.SizeUnknown)
+            {
+                return new ContentItem(ArchiveTreeBuilder.Trim(key), -1, -1, locked, static () => throw new RarSizeUnknownException());
+            }
+
+            var size = Math.Max(0, entry.Size);
+            var decrypting = item.Encrypted && keys is not null;
+            return new ContentItem(
+                ArchiveTreeBuilder.Trim(key), size, -1, locked,
+                decrypting ? RarEncryption.Opener(item, size, keys!, open) : open,
+                Encrypted: decrypting) { CannotTellDamage = decrypting };
+        }
     }
 
     /// <summary>

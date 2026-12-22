@@ -848,7 +848,7 @@ internal static partial class Strings
         + $"Enter the password for \"{archiveName}\".");
 
     /// <summary>
-    /// 確かめで合わなかったときに尋ね直す文のうち、パスワードの間違いと書庫の壊れを見分けられない形式 (7z) のもの (#365)。
+    /// 確かめで合わなかったときに尋ね直す文のうち、パスワードの間違いと書庫の壊れを見分けられないとき (7z と、確かめの値の無い RAR) のもの (#365)。
     /// </summary>
     public static string AskPasswordAgainOrDamaged(string archiveName) => Pick(
         $"パスワードが違うか、書庫が壊れています。{Environment.NewLine}「{archiveName}」のパスワードを入力してください。",
@@ -856,7 +856,7 @@ internal static partial class Strings
         + $"Enter the password for \"{archiveName}\".");
 
     /// <summary>
-    /// パスワードを尋ねる前に、尋ねても中身を読めないと分かった (#365)。鍵を作る繰り返しが多すぎる 7z など。理由を添える。
+    /// パスワードを尋ねる前に、尋ねても中身を読めないと分かった (#365)。鍵を作る繰り返しが多すぎる 7z と RAR。理由を添える。
     /// </summary>
     public static string PasswordRefused(string reason) => Pick(
         $"この書庫の中身は読み出せません。{Environment.NewLine}{Environment.NewLine}{reason}",
@@ -3660,7 +3660,7 @@ internal static partial class Strings
     /// パスワードを尋ねない形式の展開が、パスワードを求められて止まったときの理由 (#19)。
     /// </summary>
     /// <remarks>
-    /// ZIP (#20) と 7z (#365) はパスワードを尋ねて展開できる。RAR はまだ尋ねない。
+    /// ZIP (#20)、7z、RAR (#365) はパスワードを尋ねて展開できるので、画面からはふつう出ない。パスワードを渡さずに展開したときに出る。
     /// </remarks>
     public static string PasswordNotSupported => Pick(
         "パスワードが必要です。パスワード付き書庫の展開には対応していません。",
@@ -3668,7 +3668,8 @@ internal static partial class Strings
         + "format is not supported.");
 
     /// <summary>
-    /// 項目ごとに別のパスワードが付いた ZIP で、入力したパスワードが合わない項目の理由 (#438)。
+    /// 項目ごとに別のパスワードが付いた ZIP (#438) と RAR (#365) で、入力したパスワードが合わない項目の理由。
+    /// RAR は、確かめの値が合わず、パスワードが違うと言い切れる RAR5 の項目だけ。
     /// </summary>
     /// <remarks>
     /// この失敗があると、覚えたパスワードを忘れ、次の操作で尋ね直す。パスワードは選んだ項目の中の暗号化された項目で確かめるので、
@@ -3686,10 +3687,11 @@ internal static partial class Strings
     public static string WrongPasswordInspected => Pick("パスワードが違います", "wrong password");
 
     /// <summary>
-    /// パスワードを渡した 7z で、暗号化された中身を読めなかったときの理由 (#365)。展開とハッシュ値で出す。
+    /// パスワードを渡した 7z と RAR で、暗号化された中身を読めなかったときの理由 (#365)。展開とハッシュ値で出す。
     /// </summary>
     /// <remarks>
     /// 7z はパスワードが合っているかを確かめる値を持たないので、パスワードの間違いと書庫の壊れを見分けられない。どちらでも正しい言い方にする。
+    /// RAR も、中身が照合の値と合わないときと伸長で失敗したときは、同じく見分けられない。
     /// この失敗があると、覚えたパスワードを忘れ、次の操作で尋ね直す。
     /// </remarks>
     public static string WrongPasswordOrDamaged => Pick(
@@ -3697,7 +3699,7 @@ internal static partial class Strings
         "The password is not correct, or the archive is damaged. If you try the operation again, you can enter the password again.");
 
     /// <summary>
-    /// 検査で、パスワードを渡した 7z の中身を読めなかったときの理由 (#365)。「中身を読み出せませんでした (…)」の括弧の中に入る。
+    /// 検査で、パスワードを渡した 7z と RAR の中身を読めなかったときの理由 (#365)。「中身を読み出せませんでした (…)」の括弧の中に入る。
     /// </summary>
     public static string WrongPasswordOrDamagedInspected => Pick(
         "パスワードが違うか、書庫が壊れています", "wrong password or damaged archive");
@@ -3891,7 +3893,7 @@ internal static partial class Strings
             // IOException の HResult で選ぶ行より前に置く (#438)
             Expzip.Archives.WrongPasswordException => WrongPasswordItem,
 
-            // 7z はパスワードの間違いと壊れを見分けられない (#365)
+            // 7z と RAR は、パスワードの間違いと壊れを見分けられないことがある (#365)
             Expzip.Archives.WrongPasswordOrDamagedException => WrongPasswordOrDamaged,
 
             // パスワード付きの書庫の作り直しで、残す項目を読めなかった (#442)
@@ -3923,7 +3925,7 @@ internal static partial class Strings
             Expzip.Archives.ArchiveTooLargeException { Limit: Expzip.Archives.ArchiveLimit.Memory } => Pick(
                 "書庫を読むにはメモリーが足りません。", "There is not enough memory to read the archive."),
 
-            // パスワードから鍵を作る繰り返しが多すぎる 7z (#365)。壊れているとも、パスワードが違うとも言わない
+            // パスワードから鍵を作る繰り返しが多すぎる 7z と RAR (#365)。壊れているとも、パスワードが違うとも言わない
             Expzip.Archives.ArchiveTooLargeException { Limit: Expzip.Archives.ArchiveLimit.KeyDerivation } => Pick(
                 "暗号を解くのに時間がかかりすぎる設定で暗号化されています。",
                 "It is encrypted with settings that take too long to decrypt."),
@@ -3952,6 +3954,11 @@ internal static partial class Strings
             Expzip.Archives.UnsupportedRarException { Kind: Expzip.Archives.UnsupportedRar.UnknownVolumeNaming } => Pick(
                 "分割ファイルの名前が決まった形ではないため、続きの分割ファイルを探せません。",
                 "The split files are not named in a known way, so the next split file cannot be found."),
+
+            // SharpCompress が復号できない形で暗号化された RAR の項目 (#365)。RAR 2.x までの方式など。壊れているとも、パスワードが違うとも言わない
+            Expzip.Archives.UnsupportedRarException { Kind: Expzip.Archives.UnsupportedRar.Encryption } => Pick(
+                "この方式で暗号化された項目には対応していません。",
+                "Items encrypted with this method are not supported."),
 
             Expzip.Archives.UnsupportedRarException => Pick(
                 "RAR 1.4 以前の書庫には対応していません。",

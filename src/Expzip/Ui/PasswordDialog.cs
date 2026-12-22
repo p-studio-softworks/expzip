@@ -33,10 +33,11 @@ internal sealed class PasswordDialog : Window
 
     /// <summary>取り出しや書き換えのために、いまの合言葉を尋ねる。</summary>
     /// <param name="cannotTellDamage">
-    /// パスワードの間違いと書庫の壊れを見分けられない形式 (7z) か (#365)。尋ね直すときに、壊れている見込みも言う。
+    /// 前の確かめで、パスワードの間違いと書庫の壊れを見分けられなかったか (7z と、確かめの値の無い RAR、#365)。
+    /// 尋ね直すときに、壊れている見込みも言う。
     /// </param>
     /// <param name="maxLength">
-    /// 入力できる長さの上限 (#365)。7z だけが持つ。<see langword="null"/> なら限らない (ZIP)。
+    /// 入力できる長さの上限 (#365)。7z と RAR が持つ。<see langword="null"/> なら限らない (ZIP)。
     /// </param>
     public static PasswordDialog Ask(
         Window owner, string archiveName, bool retry, bool cannotTellDamage = false, int? maxLength = null)

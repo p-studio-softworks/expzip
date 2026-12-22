@@ -21,12 +21,17 @@ namespace Expzip.Archives;
 /// 項目の CRC に CRC32 ではない値が入っている。長さを確かめる処理にも頼らない (大きさが書かれていない項目があるため)。
 /// </para>
 /// <para>
+/// 暗号化された項目は、SharpCompress が照合しないので、Expzip が読みながら確かめる (<see cref="RarEncryption.Opener"/>、#365)。
+/// 合わなければ、パスワードの間違いか壊れとして、そのファイルを残さない。
+/// </para>
+/// <para>
 /// リンクは、全部のファイルを書き出したあとに、<see cref="LinkExtractor"/> でリンクのまま展開する。
 /// </para>
 /// </remarks>
 internal static class RarExtractor
 {
     /// <summary>指定したエントリを展開する。引数の意味は <see cref="ArchiveExtractor.Extract"/> と同じ。</summary>
+    /// <param name="password">パスワード (#365)。要らない書庫では <see langword="null"/>。</param>
     public static ExtractResult Extract(
         string archivePath,
         NameReading names,
@@ -37,10 +42,15 @@ internal static class RarExtractor
         CancellationToken cancellationToken,
         string? zoneIdentifier = null,
         string? basePath = null,
-        LinkOptions? links = null)
+        LinkOptions? links = null,
+        string? password = null)
     {
         var state = new ExtractState(
-            Path.GetFullPath(destinationDirectory), overwrite, zoneIdentifier, basePath, progress) { Links = links };
+            Path.GetFullPath(destinationDirectory), overwrite, zoneIdentifier, basePath, progress)
+        {
+            Links = links,
+            PasswordGiven = password is not null,
+        };
 
         if (cancellationToken.IsCancellationRequested)
         {
@@ -50,8 +60,10 @@ internal static class RarExtractor
 
         try
         {
-            using var session = RarAccess.Open(archivePath, names, null, cancellationToken);
-            Run(session, selection, state, zoneIdentifier, cancellationToken);
+            // パスワードを渡すときは、鍵を作る繰り返しの見積もりも開く前に確かめる (#365)
+            using var session = RarAccess.Open(archivePath, names, password, cancellationToken);
+            var keys = password is null ? null : new RarEncryption.KeyRing(password);
+            Run(session, selection, state, zoneIdentifier, keys, cancellationToken);
         }
         catch (OperationCanceledException)
         {
@@ -78,7 +90,7 @@ internal static class RarExtractor
     }
 
     private static void Run(
-        RarSession session, EntrySelection? selection, ExtractState state, string? zone,
+        RarSession session, EntrySelection? selection, ExtractState state, string? zone, RarEncryption.KeyRing? keys,
         CancellationToken cancellationToken)
     {
         var entries = session.Entries;
@@ -167,7 +179,7 @@ internal static class RarExtractor
 
         if (session.Layout.IsSolid && files.Count + legacyWanted.Count > 1)
         {
-            ExtractInOrder(session, files.ToHashSet(), legacyWanted, legacyTargets, state, cancellationToken);
+            ExtractInOrder(session, files.ToHashSet(), legacyWanted, legacyTargets, state, keys, cancellationToken);
         }
         else
         {
@@ -180,7 +192,9 @@ internal static class RarExtractor
                 }
 
                 var entry = entries[i];
-                state.Write(entry.Key!, KnownSize(session, i), entry.LastModifiedTime, Opener(session, i, entry.OpenEntryStream), cancellationToken);
+                state.Write(entry.Key!, KnownSize(session, i), entry.LastModifiedTime,
+                    Opener(session, i, keys, entry.OpenEntryStream), cancellationToken,
+                    encrypted: IsDecrypted(session, i, keys));
             }
 
             foreach (var i in legacyWanted)
@@ -191,7 +205,7 @@ internal static class RarExtractor
                     return;
                 }
 
-                if (ReadLegacyTarget(entries[i].OpenEntryStream, entries[i].Size, cancellationToken) is { } target)
+                if (LegacyTarget(session, i, keys, entries[i].OpenEntryStream, cancellationToken) is { } target)
                 {
                     legacyTargets[i] = target;
                 }
@@ -199,6 +213,11 @@ internal static class RarExtractor
                 {
                     state.Cancel();
                     return;
+                }
+                else if (IsDecrypted(session, i, keys))
+                {
+                    // 指す先を読めなかったのは、パスワードが違うためかもしれない。7z と同じく、次の操作で尋ね直す
+                    state.MarkPasswordMismatch();
                 }
             }
         }
@@ -290,7 +309,7 @@ internal static class RarExtractor
     /// <summary>ソリッドの書庫を先頭から順に読み、欲しいものだけを書き出す。</summary>
     private static void ExtractInOrder(
         RarSession session, HashSet<int> files, HashSet<int> legacyLinks, Dictionary<int, string> legacyTargets,
-        ExtractState state, CancellationToken cancellationToken)
+        ExtractState state, RarEncryption.KeyRing? keys, CancellationToken cancellationToken)
     {
         using var reader = session.Archive.ExtractAllEntries();
         var index = -1;
@@ -318,11 +337,13 @@ internal static class RarExtractor
                 var entry = reader.Entry;
                 if (files.Contains(index))
                 {
-                    state.Write(entry.Key!, KnownSize(session, index), entry.LastModifiedTime, Opener(session, index, reader.OpenEntryStream), cancellationToken);
+                    state.Write(entry.Key!, KnownSize(session, index), entry.LastModifiedTime,
+                        Opener(session, index, keys, reader.OpenEntryStream), cancellationToken,
+                        encrypted: IsDecrypted(session, index, keys));
                 }
                 else if (legacyLinks.Contains(index))
                 {
-                    if (ReadLegacyTarget(reader.OpenEntryStream, entry.Size, cancellationToken) is { } target)
+                    if (LegacyTarget(session, index, keys, reader.OpenEntryStream, cancellationToken) is { } target)
                     {
                         legacyTargets[index] = target;
                     }
@@ -330,6 +351,10 @@ internal static class RarExtractor
                     {
                         state.Cancel();
                         return;
+                    }
+                    else if (IsDecrypted(session, index, keys))
+                    {
+                        state.MarkPasswordMismatch();
                     }
                 }
 
@@ -341,16 +366,40 @@ internal static class RarExtractor
                 }
             }
         }
+        catch (Exception ex) when (keys is not null && session.Layout.Items.Any(static i => i.Encrypted)
+                                   && (ex is SharpCompressException or IOException or InvalidDataException
+                                          or System.Security.Cryptography.CryptographicException
+                                       || CancellableCopy.IsLibraryFailure(ex))
+                                   && SevenZipEncryption.IsWrongOrDamaged(ex))
+        {
+            // パスワードを渡した書庫の塊を読み進められない (#365)。次の項目の RAR5 の確かめの値が合わなければ、パスワードが違うと言い切る。
+            // それ以外は、どの項目とも言えず、パスワードの間違いと壊れも見分けられない (7z と同じ)
+            var name = Path.GetFileName(session.Layout.Volumes[0]);
+            var next = index + 1;
+            if (next < session.Entries.Count && session.ItemAt(next).Crypt is { Check: not null } crypt && !keys.Matches(crypt))
+            {
+                state.Fail(name, Strings.Reason(new WrongPasswordException(ex)));
+                state.MarkPasswordMismatch();
+            }
+            else
+            {
+                state.FailWrongPasswordOrDamaged(name);
+            }
+        }
         catch (Exception ex) when (ex is SharpCompressException or IOException or InvalidDataException
                                        or System.Security.Cryptography.CryptographicException)
         {
-            // 塊の伸長に失敗すると、次の項目へ進む段階で例外になる。パスワード付きの書庫もこれに当たる
+            // 塊の伸長に失敗すると、次の項目へ進む段階で例外になる。パスワードを渡さずに読んだパスワード付きの書庫もこれに当たる
             state.Fail(Path.GetFileName(session.Layout.Volumes[0]),
                 ex is System.Security.Cryptography.CryptographicException or SharpCompress.Common.CryptographicException
                     ? Strings.PasswordNotSupported
                     : Strings.Reason(new DamagedDataException(ex)));
         }
     }
+
+    /// <summary>パスワードで復号して読む項目か (#365)。</summary>
+    private static bool IsDecrypted(RarSession session, int index, RarEncryption.KeyRing? keys)
+        => keys is not null && session.ItemAt(index).Encrypted;
 
     /// <summary>
     /// 進み具合に使う展開後の大きさ。書かれていないものは 0 にする。SharpCompress はとても大きな値を返すので、
@@ -363,8 +412,27 @@ internal static class RarExtractor
     /// 中身を開くもの。展開後の大きさが書かれていない項目は、読み始める前に断る。SharpCompress は伸長し終えてから失敗するので、
     /// そのまま読むと展開先のドライブに全部書いてから消すことになる。
     /// </summary>
-    private static Func<Stream> Opener(RarSession session, int index, Func<Stream> open)
-        => session.ItemAt(index).SizeUnknown ? static () => throw new RarSizeUnknownException() : open;
+    /// <remarks>
+    /// 暗号化された項目は、パスワードを渡していれば読みながら照合する (#365)。渡していなければ、暗号の例外にして「対応していません」と
+    /// 知らせる。SharpCompress は RAR4 では違うパスワード (空) でも復号して、照合しないまま中身を出すため、開かない。
+    /// </remarks>
+    private static Func<Stream> Opener(RarSession session, int index, RarEncryption.KeyRing? keys, Func<Stream> open)
+    {
+        var item = session.ItemAt(index);
+        if (item.SizeUnknown)
+        {
+            return static () => throw new RarSizeUnknownException();
+        }
+
+        if (!item.Encrypted)
+        {
+            return open;
+        }
+
+        return keys is null
+            ? static () => throw new System.Security.Cryptography.CryptographicException()
+            : RarEncryption.Opener(item, KnownSize(session, index), keys, open);
+    }
 
     /// <summary>RAR4 の Unix のシンボリックリンクの指す先 (中身) を読む。長すぎるもの、読めないものは <see langword="null"/>。</summary>
     /// <remarks>
@@ -373,4 +441,14 @@ internal static class RarExtractor
     /// </remarks>
     private static string? ReadLegacyTarget(Func<Stream> open, long size, CancellationToken cancellationToken)
         => ArchiveLinks.ReadTarget(open, size, expectedCrc: -1, cancellationToken, out _);
+
+    /// <summary>
+    /// RAR4 のシンボリックリンクの指す先。暗号化されていてパスワードを渡していなければ、読まずに <see langword="null"/> (#365)。
+    /// 暗号化されていれば、読みながら照合する。
+    /// </summary>
+    private static string? LegacyTarget(
+        RarSession session, int index, RarEncryption.KeyRing? keys, Func<Stream> open, CancellationToken cancellationToken)
+        => session.ItemAt(index).Encrypted && keys is null
+            ? null
+            : ReadLegacyTarget(Opener(session, index, keys, open), session.Entries[index].Size, cancellationToken);
 }

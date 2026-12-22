@@ -2794,7 +2794,7 @@ public partial class MainWindow : Window
             }
         }
 
-        // 尋ねても読めない書庫 (鍵を作る繰り返しが多すぎる 7z など) は、尋ねずに理由を出す (#365)
+        // 尋ねても読めない書庫 (鍵を作る繰り返しが多すぎる 7z と RAR) は、尋ねずに理由を出す (#365)
         if (ArchivePasswords.RefusalBeforeAsking(archivePath, format) is { } refusal)
         {
             ShowIdleStatus();
@@ -2805,10 +2805,12 @@ public partial class MainWindow : Window
 
         var name = Path.GetFileName(archivePath);
 
+        // 前の確かめで、パスワードの間違いと書庫の壊れを見分けられなかったか (7z と、確かめの値の無い RAR、#365)
+        var maybeDamaged = false;
+
         for (var retry = false; ; retry = true)
         {
-            var dialog = PasswordDialog.Ask(
-                this, name, retry, ArchivePasswords.CannotTellDamage(format), ArchivePasswords.MaxLengthFor(format));
+            var dialog = PasswordDialog.Ask(this, name, retry, maybeDamaged, ArchivePasswords.MaxLengthFor(format));
             if (dialog.ShowDialog() != true || dialog.Password is not { } password)
             {
                 return null;
@@ -2817,6 +2819,7 @@ public partial class MainWindow : Window
             // 合っていないパスワードで展開を始めると、中身が壊れたファイルが
             // 書き出される。始める前に確かめる
             var check = ArchivePasswords.Check(archivePath, format, password, reading, scope);
+            maybeDamaged = check.MaybeDamaged;
             switch (check.Outcome)
             {
                 case PasswordCheck.Correct:
@@ -2913,7 +2916,7 @@ public partial class MainWindow : Window
             return true;
         }
 
-        // パスワードを扱えるのは ZIP と 7z (#365)。パスワード付きの RAR などは尋ねず、展開で「対応していません」と知らせる
+        // パスワードを扱えるのは ZIP、7z、RAR (#365)。ほかの形式は尋ねず、展開で「対応していません」と知らせる
         if (!open.Contents.RequiresPassword || !ArchivePasswords.Supports(open.Contents.Format))
         {
             return true;
@@ -3643,7 +3646,7 @@ public partial class MainWindow : Window
             }
             catch (WrongPasswordOrDamagedException)
             {
-                // パスワードを渡した 7z の塊を読み進められない (#365)。理由はハッシュ値のウィンドウが出す
+                // パスワードを渡した 7z と RAR の塊を読み進められない (#365)。理由はハッシュ値のウィンドウが出す
                 mismatch = true;
                 throw;
             }
@@ -7041,7 +7044,7 @@ public partial class MainWindow : Window
             return null;
         }
 
-        // パスワード付きの ZIP と 7z (#365) では、指す先も暗号化された中身にある
+        // パスワード付きの ZIP、7z、RAR (#365) では、指す先も暗号化された中身にある
         string? password = null;
         if (contents.RequiresPassword && ArchivePasswords.Supports(contents.Format) && !TryGetPassword(out password, new EntrySelection([link.SourceName])))
         {
@@ -7363,7 +7366,7 @@ public partial class MainWindow : Window
 
     /// <summary>取り出しに使ったパスワードを書庫全体で確かめ、合わなければ見張らない一時ファイルとして覚える (#438)。</summary>
     /// <remarks>
-    /// 書き戻せるのは ZIP だけなので、ZIP のほかは確かめない。7z (#365) は読み取りのみで、書き戻しでパスワードが変わることは無い。
+    /// 書き戻せるのは ZIP だけなので、ZIP のほかは確かめない。7z と RAR (#365) は読み取りのみで、書き戻しでパスワードが変わることは無い。
     /// </remarks>
     private void MarkOtherPassword(string target, string archivePath, ArchiveFormat format, string? password, NameReading reading)
     {

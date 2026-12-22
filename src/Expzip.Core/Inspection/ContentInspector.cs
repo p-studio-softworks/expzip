@@ -137,7 +137,7 @@ internal static class ContentInspector
         }
         catch (WrongPasswordOrDamagedException)
         {
-            // パスワードを渡した 7z の塊を読み進められない。パスワードの間違いと壊れを見分けられない (#365)。
+            // パスワードを渡した 7z と RAR の塊を読み進められない。パスワードの間違いと壊れを見分けられない (#365)。
             // 次の操作で尋ね直す
             context.Findings.Add(InspectionIssue.Unreadable, string.Empty, Strings.WrongPasswordOrDamagedInspected);
             context.MarkPasswordMismatch();

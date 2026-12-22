@@ -1,7 +1,35 @@
-﻿using System.Text;
+﻿using System.Security.Cryptography;
+using System.Text;
 using ICSharpCode.SharpZipLib.Checksum;
 
 namespace Expzip.Tests;
+
+/// <summary>テストの RAR5 の暗号化の設定 (#365)。</summary>
+/// <param name="Password">パスワード。</param>
+/// <param name="Power">鍵を作る繰り返しの回数 (2 の n 乗) の n。</param>
+internal sealed record RarSampleCrypt(string Password, int Power)
+{
+    /// <summary>確かめの値を書くか。RAR はいつも書く。</summary>
+    public bool WithCheck { get; init; } = true;
+
+    /// <summary>確かめの値の検査の値を壊すか。</summary>
+    public bool BadCheckSum { get; init; }
+
+    /// <summary>CRC と BLAKE2 を照合の鍵で変換して書くか (HASHMAC)。RAR はいつも書く。</summary>
+    public bool HashMac { get; init; } = true;
+
+    /// <summary>CRC32 の代わりに BLAKE2sp を書くか。</summary>
+    public bool Blake2 { get; init; }
+
+    /// <summary>salt。<see langword="null"/> なら項目ごとにでたらめな値。</summary>
+    public byte[]? Salt { get; init; }
+
+    /// <summary>鍵を作らずに、でたらめな暗号文を書く (回数の見積もりだけを確かめるとき)。</summary>
+    public bool SkipKeyDerivation { get; init; }
+
+    /// <summary>暗号文を書き換える (壊れた書庫の見本)。</summary>
+    public Func<byte[], byte[]>? Tamper { get; init; }
+}
 
 /// <summary>
 /// テストのための RAR5 を組み立てる (#336)。中身は圧縮しない (格納)。
@@ -27,26 +55,111 @@ internal sealed class RarSample
     /// <param name="redirect">リンクにするなら、種類 (1 Unix、2 Windows、3 ジャンクション、4 ハードリンク、5 ファイルのコピー) と指す先。</param>
     /// <param name="directory">フォルダーか。</param>
     /// <param name="sizeUnknown">展開後の大きさを不明とするか (標準入力から作った書庫の形)。</param>
+    /// <param name="crypt">暗号化するなら、その設定 (#365)。</param>
     public RarSample File(
         string name, string content = "", int dictionaryPower = 0, (int Type, string Target, bool ToFolder)? redirect = null,
-        bool directory = false, int headerType = 2, bool sizeUnknown = false)
+        bool directory = false, int headerType = 2, bool sizeUnknown = false, RarSampleCrypt? crypt = null)
+        => File(name, Encoding.UTF8.GetBytes(content), dictionaryPower, redirect, directory, headerType, sizeUnknown, crypt);
+
+    /// <summary>中身をバイト列で渡してファイルを足す。</summary>
+    public RarSample File(
+        string name, byte[] data, int dictionaryPower = 0, (int Type, string Target, bool ToFolder)? redirect = null,
+        bool directory = false, int headerType = 2, bool sizeUnknown = false, RarSampleCrypt? crypt = null)
     {
-        var data = Encoding.UTF8.GetBytes(content);
         var body = new MemoryStream();
-        var fileFlags = 0x4UL | (directory ? 0x1UL : 0) | (sizeUnknown ? 0x8UL : 0);
+        var crc = new Crc32();
+        crc.Update(data);
+
+        // 暗号化 (#365)。RAR 5.0 の書庫の決まりどおり、PBKDF2-HMAC-SHA256 の回数 N で AES-256 の鍵、N + 16 で照合の鍵、
+        // N + 32 を 8 バイトに畳んで確かめの値を作る
+        var packed = data;
+        byte[]? hashKey = null;
+        var extra = new MemoryStream();
+        if (crypt is not null)
+        {
+            var salt = crypt.Salt ?? RandomNumberGenerator.GetBytes(16);
+            var iv = RandomNumberGenerator.GetBytes(16);
+            var padded = new byte[(data.Length + 15) / 16 * 16];
+            data.CopyTo(padded, 0);
+            byte[] check;
+            if (crypt.SkipKeyDerivation)
+            {
+                RandomNumberGenerator.Fill(padded);
+                packed = padded;
+                check = RandomNumberGenerator.GetBytes(8);
+                hashKey = new byte[32];
+            }
+            else
+            {
+                var password = Encoding.UTF8.GetBytes(crypt.Password);
+                var key = Rfc2898DeriveBytes.Pbkdf2(password, salt, 1 << crypt.Power, HashAlgorithmName.SHA256, 32);
+                (check, hashKey) = Archives.RarEncryption.Derive(crypt.Password, salt, crypt.Power);
+                using var aes = Aes.Create();
+                aes.Key = key;
+                packed = aes.EncryptCbc(padded, iv, PaddingMode.None);
+            }
+
+            packed = crypt.Tamper?.Invoke(packed) ?? packed;
+
+            var record = new MemoryStream();
+            Vint(record, 1);
+            Vint(record, 0); // 版
+            Vint(record, (crypt.WithCheck ? 0x1UL : 0) | (crypt.HashMac ? 0x2UL : 0));
+            record.WriteByte((byte)crypt.Power);
+            record.Write(salt);
+            record.Write(iv);
+            if (crypt.WithCheck)
+            {
+                record.Write(check);
+                var sum = SHA256.HashData(check).AsSpan(0, 4).ToArray();
+                if (crypt.BadCheckSum)
+                {
+                    sum[0] ^= 0xFF;
+                }
+
+                record.Write(sum);
+            }
+
+            Vint(extra, (ulong)record.Length);
+            extra.Write(record.ToArray());
+        }
+
+        var macKey = crypt is { HashMac: true } ? hashKey : null;
+        if (crypt is { Blake2: true })
+        {
+            var blake2 = new Archives.Blake2sp();
+            blake2.Update(data);
+            var digest = blake2.Final();
+            if (macKey is not null)
+            {
+                digest = Archives.RarEncryption.MacBlake2(digest, macKey);
+            }
+
+            var record = new MemoryStream();
+            Vint(record, 2);
+            Vint(record, 0); // BLAKE2sp
+            record.Write(digest);
+            Vint(extra, (ulong)record.Length);
+            extra.Write(record.ToArray());
+        }
+
+        var withCrc = crypt is not { Blake2: true };
+        var fileFlags = (withCrc ? 0x4UL : 0) | (directory ? 0x1UL : 0) | (sizeUnknown ? 0x8UL : 0);
         Vint(body, fileFlags);
         Vint(body, (ulong)data.Length);
         Vint(body, directory ? 0x10UL : 0x20UL); // 属性
-        var crc = new Crc32();
-        crc.Update(data);
-        body.Write(BitConverter.GetBytes((uint)crc.Value));
+        if (withCrc)
+        {
+            var value = (uint)crc.Value;
+            body.Write(BitConverter.GetBytes(macKey is null ? value : Archives.RarEncryption.MacCrc(value, macKey)));
+        }
+
         Vint(body, (ulong)dictionaryPower << 10); // 格納 (方式 0)
         Vint(body, 0); // Windows
         var nameBytes = Encoding.UTF8.GetBytes(name);
         Vint(body, (ulong)nameBytes.Length);
         body.Write(nameBytes);
 
-        var extra = new MemoryStream();
         if (redirect is { } r)
         {
             var record = new MemoryStream();
@@ -61,8 +174,8 @@ internal sealed class RarSample
         }
 
         var hasExtra = extra.Length > 0;
-        WriteHeader(headerType, (hasExtra ? 0x1UL : 0) | 0x2UL, body.ToArray(), extra.ToArray(), (ulong)data.Length);
-        _body.Write(data);
+        WriteHeader(headerType, (hasExtra ? 0x1UL : 0) | 0x2UL, body.ToArray(), extra.ToArray(), (ulong)packed.Length);
+        _body.Write(packed);
         return this;
     }
 
