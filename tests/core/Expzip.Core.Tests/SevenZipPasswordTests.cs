@@ -477,7 +477,7 @@ public sealed class SevenZipPasswordTests : IDisposable
         }
     }
 
-    // ---- 道具 ----
+    // ---- ツール ----
 
     private static void ManyFolders(SevenZipBuilder builder, int power, int count)
     {

@@ -727,7 +727,7 @@ public sealed class RarPasswordTests : IDisposable
         }
     }
 
-    // ---- 道具 ----
+    // ---- ツール ----
 
     private static RarSampleCrypt Crypt() => new(Password, FastPower) { Salt = Random(16, 7) };
 
