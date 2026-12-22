@@ -47,7 +47,11 @@ public sealed class MixedPasswordTests : IDisposable
     }
 
     /// <summary>テストで使うパスワードのうち、<paramref name="password"/> でないもの。</summary>
-    private static IEnumerable<string> Others(string password) => new[] { "one", "two" }.Where(p => p != password);
+    /// <remarks>
+    /// どの項目にも付けない違うパスワード (zzz) も入れる。方式を確かめられない項目では、zzz が照合を偶然通ると
+    /// 違うと分からず、確かめられないとして返るため (#537)。
+    /// </remarks>
+    private static IEnumerable<string> Others(string password) => new[] { "one", "two", "zzz" }.Where(p => p != password);
 
     /// <summary>
     /// 項目を <paramref name="password"/> で開けてしまうか。展開は SharpZipLib で開けないと SharpCompress で開き直し、

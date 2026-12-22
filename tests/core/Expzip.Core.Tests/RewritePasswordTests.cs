@@ -350,8 +350,10 @@ public sealed class RewritePasswordTests : IDisposable
         var path = _place.PathOf("empty-and-secret.zip");
         Write(path, aes: false, deflate: false,
             [new Item("empty.txt", "", "one"), new Item("secret.txt", "secret content", "one")]);
-        // empty.txt も secret.txt も 1 バイト照合を偶然通る誤パスワードを選ぶ
-        var typo = Enumerable.Range(0, 200000).Select(static i => "typo" + i)
+        // empty.txt も secret.txt も 1 バイト照合を偶然通る誤パスワードを選ぶ。両方を通るのは 65536 個に 1 個なので、
+        // 前の 20 万個までだと 5% ほどの回で見つからなかった (#537)。300 万個までなら見つからない回は無いに等しい
+        // (e の -45 乗ほど)。見つかるまでに試す数の平均は 65536 個のままなので、ふだんかかる時間は変わらない
+        var typo = Enumerable.Range(0, 3000000).Select(static i => "typo" + i)
             .First(p => Opens(path, "empty.txt", p) && Opens(path, "secret.txt", p));
 
         // empty.txt を残して secret.txt を削除: 0 バイト旧方式だけでは検証にならないため secret.txt を確かめて止まる
