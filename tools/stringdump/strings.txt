@@ -717,7 +717,7 @@ ConfirmExecutable (fileName: 資料.zip, kind: Help)
       | 
       | Continue?
 
-ConfirmExecutableWithoutMark (fileName: 資料.zip)
+ConfirmExecutableWithoutMark (fileName: 資料.zip, kind: Program)
   ja  ⟦資料.zip⟧
       | 
       | 一時フォルダーのドライブに、インターネットから入手したことを示す情報 (Mark of the Web) を保存できませんでした。開くと、Windows の警告が出ないままプログラムとして実行されることがあります。
@@ -726,6 +726,28 @@ ConfirmExecutableWithoutMark (fileName: 資料.zip)
   en  ⟦資料.zip⟧
       | 
       | The drive of the temporary folder could not store the Mark of the Web, which shows that this file came from the internet. If you open it, it may run without a warning from Windows.
+      | 
+      | Continue?
+ConfirmExecutableWithoutMark (fileName: 資料.zip, kind: DiskImage)
+  ja  ⟦資料.zip⟧
+      | 
+      | 一時フォルダーのドライブに、インターネットから入手したことを示す情報 (Mark of the Web) を保存できませんでした。開くとドライブとしてつながり、中のファイルを開くときに Windows の警告が出ないことがあります。
+      | 
+      | 続行しますか?
+  en  ⟦資料.zip⟧
+      | 
+      | The drive of the temporary folder could not store the Mark of the Web, which shows that this file came from the internet. If you open it, it connects as a drive, and Windows may not warn you when you open the files in it.
+      | 
+      | Continue?
+ConfirmExecutableWithoutMark (fileName: 資料.zip, kind: Help)
+  ja  ⟦資料.zip⟧
+      | 
+      | 一時フォルダーのドライブに、インターネットから入手したことを示す情報 (Mark of the Web) を保存できませんでした。開くと、Windows の警告が出ないまま中のスクリプトが実行されることがあります。
+      | 
+      | 続行しますか?
+  en  ⟦資料.zip⟧
+      | 
+      | The drive of the temporary folder could not store the Mark of the Web, which shows that this file came from the internet. If you open it, scripts inside it may run without a warning from Windows.
       | 
       | Continue?
 

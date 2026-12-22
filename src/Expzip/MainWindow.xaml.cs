@@ -7421,7 +7421,7 @@ public partial class MainWindow : Window
             if (mayRun && result.MarkLost && RiskyFileTypes.IsExecutable(entry.Name)
                 && MessageBox.Show(
                     this,
-                    Strings.ConfirmExecutableWithoutMark(entry.Name),
+                    Strings.ConfirmExecutableWithoutMark(entry.Name, RiskyFileTypes.KindOf(entry.Name)),
                     AppName,
                     MessageBoxButton.OKCancel,
                     MessageBoxImage.Warning,

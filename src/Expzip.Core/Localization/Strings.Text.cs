@@ -2310,16 +2310,31 @@ internal static partial class Strings
         "This drive cannot store the Mark of the Web, which shows that files came from the internet. "
         + "Windows may not warn you when you open the self-extracting archive you created.");
 
-    /// <summary>一時フォルダーに MotW を付けられないまま、実行ファイルを開こうとしたとき (#321)。</summary>
-    public static string ConfirmExecutableWithoutMark(string fileName) => Pick(
+    /// <summary>
+    /// 一時フォルダーに MotW を付けられないまま、実行されうるファイルを開こうとしたとき (#321)。
+    /// 開くと何が起きるかは、<see cref="ConfirmExecutable"/> と同じく種類ごとに言い分ける (#534)。
+    /// </summary>
+    public static string ConfirmExecutableWithoutMark(string fileName, RiskyFileKind kind) => Pick(
         $"{fileName}{Environment.NewLine}{Environment.NewLine}"
         + "一時フォルダーのドライブに、インターネットから入手したことを示す情報 (Mark of the Web) を保存できませんでした。"
-        + "開くと、Windows の警告が出ないままプログラムとして実行されることがあります。"
+        + kind switch
+        {
+            RiskyFileKind.DiskImage =>
+                "開くとドライブとしてつながり、中のファイルを開くときに Windows の警告が出ないことがあります。",
+            RiskyFileKind.Help => "開くと、Windows の警告が出ないまま中のスクリプトが実行されることがあります。",
+            _ => "開くと、Windows の警告が出ないままプログラムとして実行されることがあります。",
+        }
         + $"{Environment.NewLine}{Environment.NewLine}"
         + "続行しますか?",
         $"{fileName}{Environment.NewLine}{Environment.NewLine}"
         + "The drive of the temporary folder could not store the Mark of the Web, which shows that this file came from the internet. "
-        + "If you open it, it may run without a warning from Windows."
+        + kind switch
+        {
+            RiskyFileKind.DiskImage =>
+                "If you open it, it connects as a drive, and Windows may not warn you when you open the files in it.",
+            RiskyFileKind.Help => "If you open it, scripts inside it may run without a warning from Windows.",
+            _ => "If you open it, it may run without a warning from Windows.",
+        }
         + $"{Environment.NewLine}{Environment.NewLine}Continue?");
 
     public static string TempUnavailable => Pick(
