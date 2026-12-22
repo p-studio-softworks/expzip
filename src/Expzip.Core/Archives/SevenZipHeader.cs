@@ -2,6 +2,17 @@
 
 namespace Expzip.Archives;
 
+/// <summary>中身を読む前に 7z の見出しから読み取ったこと (#321、#365)。</summary>
+/// <param name="FileCrcs">ファイルの番号ごとの、フォルダー側の CRC。無ければ -1。</param>
+/// <param name="FileFolders">ファイルの番号ごとの、入っているフォルダーの番号。中身の無いファイルは -1。</param>
+/// <param name="Folders">フォルダーの番号ごとの、暗号化されているかと伸長後の大きさ。</param>
+internal sealed record SevenZipContent(long[] FileCrcs, int[] FileFolders, IReadOnlyList<SevenZipFolder> Folders);
+
+/// <summary>7z のフォルダー (まとめて圧縮する単位) 1 個 (#365)。</summary>
+/// <param name="Encrypted">AES で暗号化されているか。</param>
+/// <param name="UnpackSize">伸長後の大きさ。</param>
+internal readonly record struct SevenZipFolder(bool Encrypted, ulong UnpackSize);
+
 /// <summary>
 /// 7z の見出しを、SharpCompress に渡す前に確かめる (#294)。
 /// </summary>
@@ -66,6 +77,25 @@ internal static class SevenZipHeader
 
     private static ReadOnlySpan<byte> Lzma2Method => [0x21];
 
+    /// <summary>
+    /// AES の鍵を作る繰り返しの回数 (2 の n 乗) の n の上限 (#365)。SharpCompress もこれより大きい値を受け付けない。
+    /// </summary>
+    internal const int MaxKeyPower = 24;
+
+    /// <summary>回数の欄のこの値は、鍵をそのまま書く形。繰り返しが無いので時間はかからない。</summary>
+    private const int DirectKeyPower = 0x3F;
+
+    /// <summary>
+    /// 書庫全体で鍵を作る繰り返しの回数の合計の上限 (#365)。2 の 32 乗。
+    /// </summary>
+    /// <remarks>
+    /// SharpCompress は暗号化されたフォルダーを開くたびに鍵を作り直し、作った鍵を覚えない。1 回の繰り返しは開発用の PC で
+    /// 約 160 ナノ秒 (パスワードの長さにほとんどよらない) なので、2 の 24 乗で約 3 秒、上限まで使うと約 12 分になる。
+    /// 7-Zip は 2 の 19 乗で作るので、フォルダーが 8,192 個まではこの上限に届かない。まとめて圧縮した書庫は、TB 単位でも
+    /// フォルダーは数百個に収まる。
+    /// </remarks>
+    internal const long MaxKeyRounds = 1L << 32;
+
     /// <summary>見出しを確かめる。使うメモリの見積もりを返す。</summary>
     /// <param name="archive">7z の本体が先頭に来る、読み取りと移動ができる流れ。</param>
     /// <param name="memoryBudget">見出しの部品に使ってよいメモリ。</param>
@@ -89,17 +119,33 @@ internal static class SevenZipHeader
     /// 塊の見出しだけをたどるので、一覧を読むたびに行わず、中身を読むときだけ行う。別の部品の出力を読む形と
     /// 暗号化された形はたどれない。これらはウィンドウを閉じれば終了できることで受け止める。
     /// </remarks>
-    /// <exception cref="ArchiveTooLargeException">部品か、伸長に要るメモリが大きすぎる場合。</exception>
+    /// <param name="archive">7z の本体が先頭に来る、読み取りと移動ができる流れ。</param>
+    /// <param name="memoryBudget">見出しの部品に使ってよいメモリ。</param>
+    /// <param name="cancellationToken">中断用。</param>
+    /// <param name="decrypting">
+    /// パスワードを渡して読むか (#365)。渡すときは、鍵を作る繰り返しの回数を確かめる。渡さないときは暗号化されたフォルダーを
+    /// SharpCompress が復号しないので、確かめない。
+    /// </param>
+    /// <exception cref="ArchiveTooLargeException">
+    /// 部品か、伸長に要るメモリが大きすぎる場合。パスワードを渡すときは、鍵を作る繰り返しが多すぎる場合も (#365)。
+    /// </exception>
     /// <exception cref="DamagedDataException">見出しを読めないか、データが切れている場合。</exception>
     /// <exception cref="OperationCanceledException">中断された場合。</exception>
     /// <returns>
-    /// ファイルの番号ごとの、フォルダー側の CRC。無ければ -1 (#321)。見出しが暗号化されていて読めなければ <see langword="null"/>。
+    /// ファイルとフォルダーのこと (#321、#365)。見出しが暗号化されていて読めなければ <see langword="null"/>。
     /// </returns>
-    public static long[]? CheckContent(Stream archive, long memoryBudget, CancellationToken cancellationToken)
+    public static SevenZipContent? CheckContent(
+        Stream archive, long memoryBudget, CancellationToken cancellationToken, bool decrypting = false)
     {
         if (Inspect(archive, new Budget(memoryBudget), collect: true, cancellationToken) is not { } streams)
         {
             return null;
+        }
+
+        // 鍵を作る間は中断できないので、伸長を始める前に断る
+        if (decrypting)
+        {
+            CheckKeyRounds(streams.FolderList);
         }
 
         try
@@ -125,7 +171,46 @@ internal static class SevenZipHeader
             throw new DamagedDataException(ex);
         }
 
-        return streams.FileCrcs;
+        return new SevenZipContent(
+            streams.FileCrcs!, streams.FileFolders!,
+            [.. streams.FolderList.Select(static f => new SevenZipFolder(f.AesPowers.Length > 0, f.UnpackSize))]);
+    }
+
+    /// <summary>
+    /// 鍵を作る繰り返しの回数を、伸長を始める前に確かめる (#365)。1 か所ずつの上限と、書庫全体の合計の上限。
+    /// </summary>
+    /// <remarks>
+    /// 鍵は SharpCompress の中で作られ、その間は中断できない。暗号化されたフォルダーを開くたびに作り直す。
+    /// </remarks>
+    /// <exception cref="ArchiveTooLargeException">回数が多すぎる場合。</exception>
+    private static void CheckKeyRounds(IEnumerable<FolderInfo> folders)
+    {
+        var total = 0L;
+
+        foreach (var power in folders.SelectMany(static f => f.AesPowers))
+        {
+            if (power == DirectKeyPower)
+            {
+                continue;
+            }
+
+            if (power > MaxKeyPower)
+            {
+                throw new ArchiveTooLargeException(ArchiveLimit.KeyDerivation);
+            }
+
+            // 設定の無い AES は SharpCompress が読めずに止まる。鍵は作らない
+            if (power < 0)
+            {
+                continue;
+            }
+
+            total += 1L << power;
+            if (total > MaxKeyRounds)
+            {
+                throw new ArchiveTooLargeException(ArchiveLimit.KeyDerivation);
+            }
+        }
     }
 
     /// <summary>LZMA2 の塊の見出しを順にたどる。範囲の中で終わりの印に届かなければ切れている。</summary>
@@ -418,7 +503,7 @@ internal static class SevenZipHeader
 
         if (collect)
         {
-            streams.FileCrcs = FileCrcs(streams, files);
+            (streams.FileCrcs, streams.FileFolders) = FileCrcs(streams, files);
         }
 
         return streams;
@@ -431,10 +516,13 @@ internal static class SevenZipHeader
     /// ストリームが 1 個のフォルダーでは、この CRC がそのファイルの CRC になる。SharpCompress はこれをファイルに渡さないので、
     /// このままでは壊れていても照合されない。ストリームが 2 個以上のフォルダーの CRC は、ファイルごとには使えない。
     /// 中身のあるファイルの数とストリームの数が合わなければ、見出しが矛盾している。
+    /// ファイルがどのフォルダーに入っているかも返す。パスワードを確かめるときに、小さなフォルダーのファイルを選ぶのに使う (#365)。
     /// </remarks>
-    private static long[] FileCrcs(Streams streams, ulong files)
+    /// <returns>ファイルの番号ごとの CRC (無ければ -1) と、フォルダーの番号 (中身の無いファイルは -1)。</returns>
+    private static (long[] Crcs, int[] Folders) FileCrcs(Streams streams, ulong files)
     {
         var result = new long[checked((int)files)];
+        var folderOf = new int[result.Length];
         var empty = streams.EmptyStream;
 
         // SubStreamsInfo が無ければ、フォルダーごとに 1 個
@@ -451,6 +539,7 @@ internal static class SevenZipHeader
         for (var i = 0; i < result.Length; i++)
         {
             result[i] = -1;
+            folderOf[i] = -1;
 
             if (empty is not null && empty[i])
             {
@@ -469,6 +558,7 @@ internal static class SevenZipHeader
             }
 
             var current = folder - 1;
+            folderOf[i] = current;
             if (counts[current] == 1 && current < streams.FolderHasCrc.Length && streams.FolderHasCrc[current])
             {
                 result[i] = streams.FolderCrc[current];
@@ -488,7 +578,7 @@ internal static class SevenZipHeader
             throw new InvalidDataException();
         }
 
-        return result;
+        return (result, folderOf);
     }
 
     /// <summary>
@@ -618,15 +708,16 @@ internal static class SevenZipHeader
             throw new InvalidDataException();
         }
 
-        var outputs = new List<ulong>();
+        var outputs = new List<(ulong Count, ulong Main)>();
         for (var i = 0UL; i < folders; i++)
         {
             outputs.Add(ReadFolder(reader, streams, isFirst: i == 0));
         }
 
         reader.WaitFor(CodersUnpackSize);
-        foreach (var count in outputs)
+        for (var folder = 0; folder < outputs.Count; folder++)
         {
+            var (count, main) = outputs[folder];
             for (var i = 0UL; i < count; i++)
             {
                 var size = reader.ReadNumber();
@@ -634,6 +725,12 @@ internal static class SevenZipHeader
                 {
                     streams.UnpackSize = size;
                     streams.UnpackSizeUnset = false;
+                }
+
+                // フォルダーの伸長後の大きさは、結び付けられていない出力の大きさ (SharpCompress と同じ決め方)
+                if (i == main && streams.Collect && folder < streams.FolderList.Count)
+                {
+                    streams.FolderList[folder] = streams.FolderList[folder] with { UnpackSize = size };
                 }
             }
         }
@@ -663,8 +760,8 @@ internal static class SevenZipHeader
         }
     }
 
-    /// <summary>フォルダーの定義を 1 個読む。出力の流れの数を返す。</summary>
-    private static ulong ReadFolder(Reader reader, Streams streams, bool isFirst)
+    /// <summary>フォルダーの定義を 1 個読む。出力の流れの数と、結び付けられていない (フォルダーの) 出力の番号を返す。</summary>
+    private static (ulong Count, ulong Main) ReadFolder(Reader reader, Streams streams, bool isFirst)
     {
         var coderCount = reader.ReadNumber();
         if (coderCount is 0 or > MaxCoders)
@@ -761,12 +858,25 @@ internal static class SevenZipHeader
 
         if (streams.Collect)
         {
+            // 本体の AES の、鍵を作る繰り返しの回数 (#365)。設定の 1 バイト目の下位 6 ビット。設定が無ければ -1
+            var aesPowers = coders
+                .Where(static coder => coder.Method.AsSpan().SequenceEqual(AesMethod))
+                .Select(static coder => coder.Properties.Length > 0 ? coder.Properties[0] & 0x3F : -1)
+                .ToArray();
+
             streams.FolderList.Add(new FolderInfo(
                 packedStreams,
-                path is not null && path[^1].Method.AsSpan().SequenceEqual(Lzma2Method)));
+                path is not null && path[^1].Method.AsSpan().SequenceEqual(Lzma2Method),
+                aesPowers));
         }
 
-        return outputs;
+        var main = 0UL;
+        while (main < outputs && pairs.Exists(pair => pair.Out == main))
+        {
+            main++;
+        }
+
+        return (outputs, main);
     }
 
     /// <summary>
@@ -903,7 +1013,11 @@ internal static class SevenZipHeader
     private sealed record Coder(byte[] Method, ulong Inputs, ulong Outputs, byte[] Properties);
 
     /// <summary>中身を読む前の確認に使う、フォルダーのこと。</summary>
-    private readonly record struct FolderInfo(ulong PackStreams, bool ReadsLzma2);
+    /// <param name="PackStreams">圧縮データの流れの数。</param>
+    /// <param name="ReadsLzma2">圧縮データを LZMA2 が直接読むか。</param>
+    /// <param name="AesPowers">AES の部品ごとの、鍵を作る繰り返しの回数の n (#365)。暗号化されていなければ空。</param>
+    /// <param name="UnpackSize">伸長後の大きさ (#365)。</param>
+    private readonly record struct FolderInfo(ulong PackStreams, bool ReadsLzma2, int[] AesPowers, ulong UnpackSize = 0);
 
     /// <summary>見出しから読み取ったこと。</summary>
     private sealed class Streams
@@ -939,6 +1053,8 @@ internal static class SevenZipHeader
         public bool[]? EmptyStream { get; set; }
 
         public long[]? FileCrcs { get; set; }
+
+        public int[]? FileFolders { get; set; }
 
         public List<Coder>? FirstPath { get; set; }
 

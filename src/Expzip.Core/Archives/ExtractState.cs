@@ -36,6 +36,27 @@ internal sealed class ExtractState(
 
     public bool Cancelled { get; private set; }
 
+    /// <summary>
+    /// パスワードを渡した 7z の展開か (#365)。暗号化された項目が読めなければ、パスワードの間違いか壊れとして知らせ、
+    /// <see cref="ExtractResult.PasswordMismatch"/> を立てる。
+    /// </summary>
+    public bool PasswordGiven { get; init; }
+
+    private bool _passwordMismatch;
+
+    /// <summary>暗号化された項目が、パスワードの間違いか壊れで読めなかった (#365)。画面は覚えたパスワードを忘れる。</summary>
+    public void MarkPasswordMismatch() => _passwordMismatch = true;
+
+    /// <summary>
+    /// 暗号化された項目が、パスワードの間違いか壊れで読めなかったことを記録する (#365)。
+    /// 7z では 2 つを見分けられないので、1 つの理由で出す。
+    /// </summary>
+    public void FailWrongPasswordOrDamaged(string name)
+    {
+        _failed.Add((name, Strings.WrongPasswordOrDamaged));
+        _passwordMismatch = true;
+    }
+
     /// <summary>合言葉が要る書庫は、理由を自前の文言で出す (#20)。</summary>
     private static string Explain(Exception ex)
         => ex is System.Security.Cryptography.CryptographicException
@@ -48,9 +69,14 @@ internal sealed class ExtractState(
     /// 書庫に書かれた CRC。持たない形式 (tar、NSIS) では -1 (#168)。
     /// </param>
     /// <param name="sizeIsExact"><paramref name="size"/> が中身の大きさと一致するはずの形式か (#320)。</param>
+    /// <param name="encrypted">
+    /// 渡したパスワードで復号して読む項目か (#365)。<see cref="PasswordGiven"/> のときだけ意味を持つ。
+    /// 読めなければ、パスワードの間違いか壊れとして知らせる。書き出し先の失敗 (空きが無いなど) では疑わない。
+    /// </param>
     public void Write(
         string key, long size, DateTime? lastWriteTime,
-        Func<Stream> openEntry, CancellationToken cancellationToken, long expectedCrc = -1, bool sizeIsExact = false)
+        Func<Stream> openEntry, CancellationToken cancellationToken, long expectedCrc = -1, bool sizeIsExact = false,
+        bool encrypted = false)
     {
         if (cancellationToken.IsCancellationRequested)
         {
@@ -125,6 +151,11 @@ internal sealed class ExtractState(
             Cancelled = true;
             return;
         }
+        catch (Exception ex) when (PasswordGiven && encrypted && IsReadSideFailure(ex))
+        {
+            // 読めなかったものは残さない (AtomicFile が消す)。パスワードの間違いと壊れは見分けられない (#365)
+            FailWrongPasswordOrDamaged(key);
+        }
         catch (Exception ex) when (ex is System.Security.Cryptography.CryptographicException
                                    or SharpCompress.Common.CryptographicException)
         {
@@ -149,6 +180,17 @@ internal sealed class ExtractState(
 
         Advance(size, key);
     }
+
+    /// <summary>
+    /// 中身を読む側の失敗か (#365)。開く・読む・CRC の照合で出る例外で、書き出し先の失敗 (空きが無い、アクセス権が無い) は入れない。
+    /// </summary>
+    /// <remarks>
+    /// 読んでいる途中の壊れは <see cref="CancellableCopy.CopyContent"/> と <see cref="Open"/> が <see cref="DamagedDataException"/> にそろえる。
+    /// 暗号の例外はそのまま来る。
+    /// </remarks>
+    private static bool IsReadSideFailure(Exception ex)
+        => ex is DamagedDataException or WrongPasswordOrDamagedException or InvalidDataException
+            or System.Security.Cryptography.CryptographicException or SharpCompress.Common.CryptographicException;
 
     /// <summary>中身を開く。開く時点で壊れに気付くものも、読むときと同じに扱う (#294)。</summary>
     private static Stream Open(Func<Stream> openEntry)
@@ -322,6 +364,7 @@ internal sealed class ExtractState(
             Links = _collected,
             CreatedLinks = _createdLinks,
             LinkFailures = _linkFailed,
+            PasswordMismatch = _passwordMismatch,
         };
 
     private void Advance(long size, string key)

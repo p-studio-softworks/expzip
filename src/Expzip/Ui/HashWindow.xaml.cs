@@ -227,6 +227,10 @@ public partial class HashWindow : Window
                 or OutOfMemoryException;
 
     /// <summary>読み取り失敗の理由を日本語の案内へ揃える (#363)。ライブラリの英語の文を画面へ出さない。</summary>
+    /// <remarks>
+    /// パスワードを渡した 7z の失敗は <see cref="WrongPasswordOrDamagedException"/> で来て、<see cref="Strings.Reason"/> が
+    /// 「パスワードが違うか、書庫が壊れています」と言う (#365)。暗号の例外のまま来るのは、パスワードを尋ねない形式 (RAR) だけ。
+    /// </remarks>
     private static string Explain(Exception ex) => ex switch
     {
         System.Security.Cryptography.CryptographicException or SharpCompress.Common.CryptographicException

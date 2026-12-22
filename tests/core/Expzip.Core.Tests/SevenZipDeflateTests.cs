@@ -412,7 +412,7 @@ public sealed class SevenZipDeflateTests
 
 /// <summary>
 /// テストのための小さな 7z の書き出し。見出しは圧縮しない。塊は Deflate か無圧縮で、塊ごとに複数のファイルを入れられる。
-/// CRC の有り無しと、壊し方を選べる。
+/// CRC の有り無しと、壊し方を選べる。"aes:N" の塊は無圧縮の中身を AES で暗号化し、見出しも暗号化できる (#365)。
 /// </summary>
 internal sealed class SevenZipBuilder
 {
@@ -429,6 +429,17 @@ internal sealed class SevenZipBuilder
 
     /// <summary>最後の塊の圧縮データを書き換える。</summary>
     public Func<byte[], byte[]>? Tamper { get; set; }
+
+    /// <summary>"aes:N" の塊と、見出しの暗号化に使うパスワード (#365)。</summary>
+    public string Password { get; init; } = string.Empty;
+
+    /// <summary>
+    /// "aes:N" の塊で鍵を作らず、でたらめなバイト列を暗号文として書く (#365)。回数の見積もりだけを確かめるときに使う。
+    /// </summary>
+    public bool SkipKeyDerivation { get; init; }
+
+    /// <summary>見出しを AES で暗号化する (名前まで暗号化した書庫)。値は鍵を作る繰り返しの n (#365)。</summary>
+    public int? EncryptHeaderPower { get; init; }
 
     public SevenZipBuilder Folder(string method, (string Name, byte[] Data)[] files)
     {
@@ -464,7 +475,14 @@ internal sealed class SevenZipBuilder
                 raw = [.. raw, .. ExtraUnpacked];
             }
 
-            var data = folders[i].Method == "deflate" ? Deflate(raw) : raw;
+            var data = folders[i].Method switch
+            {
+                "deflate" => Deflate(raw),
+                var m when m.StartsWith("aes:", StringComparison.Ordinal) => SkipKeyDerivation
+                    ? new byte[(raw.Length + 15) / 16 * 16]
+                    : Encrypt(raw, int.Parse(m[4..]), Password),
+                _ => raw,
+            };
             if (last && Tamper is not null)
             {
                 data = Tamper(data);
@@ -509,6 +527,10 @@ internal sealed class SevenZipBuilder
             {
                 h.Write([0x23, 0x03, 0x01, 0x01, 0x05, 0x5D]);
                 h.Write(BitConverter.GetBytes(uint.Parse(folder.Method[5..])));
+            }
+            else if (folder.Method.StartsWith("aes:", StringComparison.Ordinal))
+            {
+                AesCoder(h, int.Parse(folder.Method[4..]));
             }
             else
             {
@@ -618,6 +640,33 @@ internal sealed class SevenZipBuilder
         var header = h.ToArray();
         var body = packed.SelectMany(p => p).ToArray();
 
+        if (EncryptHeaderPower is { } headerPower)
+        {
+            // 見出しを暗号化して本体の後ろに置き、それを指す見出し (EncodedHeader) を書く
+            var encrypted = Encrypt(header, headerPower, Password);
+            var e = new MemoryStream();
+            e.WriteByte(0x17);
+            e.WriteByte(0x06);
+            Number(e, (ulong)body.Length);
+            Number(e, 1);
+            e.WriteByte(0x09);
+            Number(e, (ulong)encrypted.Length);
+            e.WriteByte(0x00);
+            e.WriteByte(0x07);
+            e.WriteByte(0x0B);
+            Number(e, 1);
+            e.WriteByte(0x00);
+            Number(e, 1);
+            AesCoder(e, headerPower);
+            e.WriteByte(0x0C);
+            Number(e, (ulong)header.Length);
+            e.WriteByte(0x00);
+            e.WriteByte(0x00);
+
+            body = [.. body, .. encrypted];
+            header = e.ToArray();
+        }
+
         var start = new byte[20];
         BitConverter.TryWriteBytes(start.AsSpan(0), (ulong)body.Length);
         BitConverter.TryWriteBytes(start.AsSpan(8), (ulong)header.Length);
@@ -641,6 +690,58 @@ internal sealed class SevenZipBuilder
         }
 
         return output.ToArray();
+    }
+
+    /// <summary>暗号文の先頭に使う初期化ベクトル。テストでは固定する。</summary>
+    private static readonly byte[] Iv = [.. Enumerable.Range(1, 16).Select(static i => (byte)i)];
+
+    /// <summary>AES の部品を書く。設定は、回数の n、塩なし、初期化ベクトル 16 バイト。</summary>
+    private static void AesCoder(Stream h, int power)
+    {
+        h.WriteByte(0x24); // ID が 4 バイトで、設定を持つ
+        h.Write([0x06, 0xF1, 0x07, 0x01]);
+        Number(h, 18);
+        h.WriteByte((byte)(0x40 | (power & 0x3F)));
+        h.WriteByte(0x0F);
+        h.Write(Iv);
+    }
+
+    /// <summary>7z の AES-256 (CBC) で暗号化する。16 バイトの倍数になるよう 0 で埋める。</summary>
+    internal static byte[] Encrypt(byte[] raw, int power, string password)
+    {
+        var padded = new byte[(raw.Length + 15) / 16 * 16];
+        raw.CopyTo(padded, 0);
+
+        using var aes = System.Security.Cryptography.Aes.Create();
+        aes.Key = DeriveKey(power, password);
+        return aes.EncryptCbc(padded, Iv, System.Security.Cryptography.PaddingMode.None);
+    }
+
+    /// <summary>
+    /// 7z の鍵の作り方。パスワード (UTF-16LE) と 8 バイトの数を、2 の n 乗回続けて SHA-256 に通す。
+    /// n が 0x3F なら、パスワードのバイト列をそのまま鍵にする。
+    /// </summary>
+    private static byte[] DeriveKey(int power, string password)
+    {
+        var pass = Encoding.Unicode.GetBytes(password);
+        if (power == 0x3F)
+        {
+            var key = new byte[32];
+            pass.AsSpan(0, Math.Min(32, pass.Length)).CopyTo(key);
+            return key;
+        }
+
+        using var sha = System.Security.Cryptography.IncrementalHash.CreateHash(
+            System.Security.Cryptography.HashAlgorithmName.SHA256);
+        var counter = new byte[8];
+        for (var round = 0L; round < (1L << power); round++)
+        {
+            sha.AppendData(pass);
+            BitConverter.TryWriteBytes(counter, round);
+            sha.AppendData(counter);
+        }
+
+        return sha.GetHashAndReset();
     }
 
     private static uint Crc32Of(byte[] data)

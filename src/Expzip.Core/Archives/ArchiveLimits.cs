@@ -108,6 +108,9 @@ internal enum ArchiveLimit
 
     /// <summary>読んでいる途中でメモリが足りなくなった。</summary>
     Memory,
+
+    /// <summary>パスワードから鍵を作る繰り返しが多すぎて、復号の準備に時間がかかりすぎる (#365)。</summary>
+    KeyDerivation,
 }
 
 /// <summary>書庫が大きすぎて開けない (#294)。壊れているのではないので、壊れているとは言わない。</summary>

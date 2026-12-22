@@ -2,6 +2,7 @@
 using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Input;
+using Expzip.Archives;
 using Expzip.Localization;
 
 namespace Expzip.Ui;
@@ -18,6 +19,9 @@ internal sealed class PasswordDialog : Window
     /// <summary>これより短いパスワードを付けようとしたら、推測されやすいと知らせる (#527)。</summary>
     internal const int ShortLength = 8;
 
+    /// <summary>入力できるパスワードの長さの上限 (#365)。尋ねるときも付けるときも同じ。</summary>
+    internal const int MaxLength = ArchivePasswords.MaxLength;
+
     private readonly PasswordBox _input;
 
     /// <summary>これから付けるパスワードを、確認のためにもう一度入力する欄 (#527)。尋ねるだけのときは無い。</summary>
@@ -32,10 +36,15 @@ internal sealed class PasswordDialog : Window
     private readonly bool _allowEmpty;
 
     /// <summary>取り出しや書き換えのために、いまの合言葉を尋ねる。</summary>
-    public static PasswordDialog Ask(Window owner, string archiveName, bool retry)
-        => new(owner, retry
-            ? Strings.AskPasswordAgain(archiveName)
-            : Strings.AskPassword(archiveName), allowEmpty: false);
+    /// <param name="cannotTellDamage">
+    /// パスワードの間違いと書庫の壊れを見分けられない形式 (7z) か (#365)。尋ね直すときに、壊れている見込みも言う。
+    /// </param>
+    public static PasswordDialog Ask(Window owner, string archiveName, bool retry, bool cannotTellDamage = false)
+        => new(owner, !retry
+            ? Strings.AskPassword(archiveName)
+            : cannotTellDamage
+            ? Strings.AskPasswordAgainOrDamaged(archiveName)
+            : Strings.AskPasswordAgain(archiveName), allowEmpty: false);
 
     /// <summary>
     /// これから付けるパスワードを尋ねる (#63)。空のまま確定でき、その場合は外す意味になる。
@@ -55,7 +64,10 @@ internal sealed class PasswordDialog : Window
         ResizeMode = ResizeMode.NoResize;
         ShowInTaskbar = false;
 
-        _input = new PasswordBox { Margin = new Thickness(0, 8, 0, 0), Padding = new Thickness(4, 3, 4, 3) };
+        _input = new PasswordBox
+        {
+            Margin = new Thickness(0, 8, 0, 0), Padding = new Thickness(4, 3, 4, 3), MaxLength = MaxLength,
+        };
         _input.KeyDown += OnInputKeyDown;
 
         var caption = new TextBlock
@@ -119,7 +131,10 @@ internal sealed class PasswordDialog : Window
                 Margin = new Thickness(0, 12, 0, 0),
             };
 
-            var confirmBox = new PasswordBox { Margin = new Thickness(0, 8, 0, 0), Padding = new Thickness(4, 3, 4, 3) };
+            var confirmBox = new PasswordBox
+            {
+                Margin = new Thickness(0, 8, 0, 0), Padding = new Thickness(4, 3, 4, 3), MaxLength = MaxLength,
+            };
             confirmBox.KeyDown += OnConfirmKeyDown;
             AutomationProperties.SetAutomationId(confirmBox, "PasswordConfirm");
             AutomationProperties.SetLabeledBy(confirmBox, confirmCaption);

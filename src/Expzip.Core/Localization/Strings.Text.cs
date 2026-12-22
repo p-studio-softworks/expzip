@@ -847,6 +847,21 @@ internal static partial class Strings
         $"That password is not correct.{Environment.NewLine}"
         + $"Enter the password for \"{archiveName}\".");
 
+    /// <summary>
+    /// 確かめで合わなかったときに尋ね直す文のうち、パスワードの間違いと書庫の壊れを見分けられない形式 (7z) のもの (#365)。
+    /// </summary>
+    public static string AskPasswordAgainOrDamaged(string archiveName) => Pick(
+        $"パスワードが違うか、書庫が壊れています。{Environment.NewLine}「{archiveName}」のパスワードを入力してください。",
+        $"That password is not correct, or the archive is damaged.{Environment.NewLine}"
+        + $"Enter the password for \"{archiveName}\".");
+
+    /// <summary>
+    /// パスワードを尋ねる前に、尋ねても中身を読めないと分かった (#365)。鍵を作る繰り返しが多すぎる 7z など。理由を添える。
+    /// </summary>
+    public static string PasswordRefused(string reason) => Pick(
+        $"この書庫の中身は読み出せません。{Environment.NewLine}{Environment.NewLine}{reason}",
+        $"The contents of this archive cannot be read.{Environment.NewLine}{Environment.NewLine}{reason}");
+
     public static string SetPasswordPrompt(string archiveName) => Pick(
         $"「{archiveName}」に設定するパスワードを入力してください。{Environment.NewLine}{Environment.NewLine}"
         + "パスワードを忘れると、中身を展開できなくなります。"
@@ -3642,10 +3657,10 @@ internal static partial class Strings
     public static string Bullet => Pick("・", "- ");
 
     /// <summary>
-    /// 7z / tar の展開が合言葉を求められて止まったときの理由 (#19)。
+    /// パスワードを尋ねない形式の展開が、パスワードを求められて止まったときの理由 (#19)。
     /// </summary>
     /// <remarks>
-    /// ZIP は合言葉を尋ねて展開できる (#20) が、7z の復号には対応していない。
+    /// ZIP (#20) と 7z (#365) はパスワードを尋ねて展開できる。RAR はまだ尋ねない。
     /// </remarks>
     public static string PasswordNotSupported => Pick(
         "パスワードが必要です。パスワード付き書庫の展開には対応していません。",
@@ -3669,6 +3684,23 @@ internal static partial class Strings
     /// 検査では項目を選べず、書庫全体で合うパスワードで調べるので、展開の文 (<see cref="WrongPasswordItem"/>) の案内は出さない。
     /// </summary>
     public static string WrongPasswordInspected => Pick("パスワードが違います", "wrong password");
+
+    /// <summary>
+    /// パスワードを渡した 7z で、暗号化された中身を読めなかったときの理由 (#365)。展開とハッシュ値で出す。
+    /// </summary>
+    /// <remarks>
+    /// 7z はパスワードが合っているかを確かめる値を持たないので、パスワードの間違いと書庫の壊れを見分けられない。どちらでも正しい言い方にする。
+    /// この失敗があると、覚えたパスワードを忘れ、次の操作で尋ね直す。
+    /// </remarks>
+    public static string WrongPasswordOrDamaged => Pick(
+        "パスワードが違うか、書庫が壊れています。もう一度操作すると、パスワードを入力し直せます。",
+        "The password is not correct, or the archive is damaged. If you try the operation again, you can enter the password again.");
+
+    /// <summary>
+    /// 検査で、パスワードを渡した 7z の中身を読めなかったときの理由 (#365)。「中身を読み出せませんでした (…)」の括弧の中に入る。
+    /// </summary>
+    public static string WrongPasswordOrDamagedInspected => Pick(
+        "パスワードが違うか、書庫が壊れています", "wrong password or damaged archive");
 
     /// <summary>
     /// パスワード付きの書庫の書き換えで、残す項目を読めなかった (#442)。書き換えは止まり、書庫は変わらない。
@@ -3859,6 +3891,9 @@ internal static partial class Strings
             // IOException の HResult で選ぶ行より前に置く (#438)
             Expzip.Archives.WrongPasswordException => WrongPasswordItem,
 
+            // 7z はパスワードの間違いと壊れを見分けられない (#365)
+            Expzip.Archives.WrongPasswordOrDamagedException => WrongPasswordOrDamaged,
+
             // パスワード付きの書庫の作り直しで、残す項目を読めなかった (#442)
             Expzip.Archives.RewriteReadException rewrite => RewriteUnreadable(rewrite.Kind, rewrite.EntryName),
 
@@ -3887,6 +3922,11 @@ internal static partial class Strings
 
             Expzip.Archives.ArchiveTooLargeException { Limit: Expzip.Archives.ArchiveLimit.Memory } => Pick(
                 "書庫を読むにはメモリーが足りません。", "There is not enough memory to read the archive."),
+
+            // パスワードから鍵を作る繰り返しが多すぎる 7z (#365)。壊れているとも、パスワードが違うとも言わない
+            Expzip.Archives.ArchiveTooLargeException { Limit: Expzip.Archives.ArchiveLimit.KeyDerivation } => Pick(
+                "暗号を解くのに時間がかかりすぎる設定で暗号化されています。",
+                "It is encrypted with settings that take too long to decrypt."),
 
             Expzip.Archives.ArchiveTooLargeException => Pick(
                 "書庫の項目が多すぎます。", "The archive has too many items."),

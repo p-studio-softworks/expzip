@@ -17,10 +17,19 @@ namespace Expzip.Archives;
 /// <param name="Open">中身を読む流れを開く。流れは呼び出しの中で閉じる。次のファイルへ進むと読めなくなる。</param>
 /// <param name="Index">形式の読み方での項目の番号 (<see cref="SequenceItem.Index"/> と同じ数え方)。数えない形式では -1。</param>
 /// <param name="IsLink">中身に指す先が書かれたリンク (7z と RAR4 のシンボリックリンク、ZIP のリンク) か (#391)。</param>
-/// <param name="Encrypted">渡したパスワードで復号して読む ZIP の項目か (#438)。読めなければ、パスワードが違う見込みがある。</param>
+/// <param name="Encrypted">
+/// 渡したパスワードで復号して読む項目か (ZIP は #438、7z は #365)。読めなければ、パスワードが違う見込みがある。
+/// </param>
 internal sealed record ContentItem(
     string Name, long Size, long ExpectedCrc, bool Locked, Func<Stream> Open, int Index = -1, bool IsLink = false,
-    bool Encrypted = false);
+    bool Encrypted = false)
+{
+    /// <summary>
+    /// 読めなかったときに、パスワードの間違いと壊れを見分けられない項目か (7z、#365)。
+    /// 読み取りの失敗は <see cref="WrongPasswordOrDamagedException"/> で来る。CRC が合わないときも同じ理由で知らせる。
+    /// </summary>
+    public bool CannotTellDamage { get; init; }
+}
 
 /// <summary>
 /// 書庫の中のファイルを、形式ごとの読み方で 1 個ずつ、中身の流れとして渡す。
@@ -240,7 +249,10 @@ internal static class ArchiveContentReader
             throw new DamagedDataException(ex);
         }
 
-        return new CrcCheckedStream(raw, item.ExpectedCrc, item.Size, cancellationToken);
+        var checkedStream = new CrcCheckedStream(raw, item.ExpectedCrc, item.Size, cancellationToken);
+
+        // 7z の暗号化された項目は、CRC が合わないときも、パスワードの間違いか壊れとして知らせる (#365)
+        return item.CannotTellDamage ? SevenZipEncryption.OpenWatched(() => checkedStream) : checkedStream;
     }
 
     internal static bool IsDamageOnOpen(Exception ex)
@@ -324,15 +336,21 @@ internal static class ArchiveContentReader
         // 読み出しの順で数えると一覧の番号とずれる。返ってくる項目は archive.Entries の部品そのものなので、参照で引く
         Dictionary<IEntry, int>? numbers = null;
 
+        // パスワードで復号して読むか (#365)。読めなければ、パスワードの間違いか壊れとして知らせる
+        var decrypting = format == ArchiveFormat.SevenZip && password is not null;
+        var anyEncrypted = false;
+
         try
         {
             try
             {
                 if (format == ArchiveFormat.SevenZip)
                 {
-                    var fileCrcs = SharpArchiveAccess.CheckSevenZipContent(archivePath, cancellationToken);
+                    // パスワードを渡すときは、鍵を作る繰り返しの回数も伸長の前に確かめる (#365)
+                    var content = SharpArchiveAccess.CheckSevenZipContent(archivePath, cancellationToken, decrypting);
+                    anyEncrypted = content?.Folders.Any(static f => f.Encrypted) == true;
                     archive = SharpArchiveAccess.OpenSevenZip(archivePath, password);
-                    folderCrcs = SharpArchiveAccess.FolderCrcsByName(archive, fileCrcs);
+                    folderCrcs = SharpArchiveAccess.FolderCrcsByName(archive, content);
                     numbers = new Dictionary<IEntry, int>(ReferenceEqualityComparer.Instance);
                     foreach (var listed in archive.Entries)
                     {
@@ -360,6 +378,11 @@ internal static class ArchiveContentReader
                 {
                     moved = reader.MoveToNextEntry();
                 }
+                catch (Exception ex) when (decrypting && anyEncrypted && SevenZipEncryption.IsWrongOrDamaged(ex))
+                {
+                    // 塊を読み進められない。どの項目とは言えず、パスワードの間違いと壊れも見分けられない (#365)
+                    throw new WrongPasswordOrDamagedException(ex);
+                }
                 catch (Exception ex) when (IsDamageOnOpen(ex))
                 {
                     throw new DamagedDataException(ex);
@@ -383,10 +406,19 @@ internal static class ArchiveContentReader
                 // tar のリンクは指す先を見出しに持つので、中身からは読まない (#391)
                 // 一覧の番号が引けなければ -1 にし、リンクの指す先は確かめられないとする
                 var number = numbers is null ? index : numbers.GetValueOrDefault(entry, -1);
+
+                // パスワードで復号して読む項目は、読めなかったときの例外を 1 つの型にそろえる (#365)
+                var encrypted = decrypting && entry.IsEncrypted;
+                IReader current = reader;
+                var open = encrypted
+                    ? () => SevenZipEncryption.OpenWatched(current.OpenEntryStream)
+                    : (Func<Stream>)current.OpenEntryStream;
+
                 visit(new ContentItem(
                     ArchiveTreeBuilder.Trim(key), Math.Max(0, entry.Size), SharpArchiveAccess.SevenZipCrc(entry, folderCrcs),
-                    entry.IsEncrypted && password is null, reader.OpenEntryStream, number,
-                    format == ArchiveFormat.SevenZip && ArchiveLinks.SevenZipKind(entry) == SevenZipLink.Symbolic));
+                    entry.IsEncrypted && password is null, open, number,
+                    format == ArchiveFormat.SevenZip && ArchiveLinks.SevenZipKind(entry) == SevenZipLink.Symbolic,
+                    encrypted) { CannotTellDamage = encrypted });
             }
         }
         finally

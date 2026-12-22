@@ -22,6 +22,7 @@ namespace Expzip.Archives;
 internal static class SharpArchiveExtractor
 {
     /// <summary>指定したエントリを展開する。引数の意味は <see cref="ArchiveExtractor.Extract"/> と同じ。</summary>
+    /// <param name="password">7z のパスワード (#365)。要らない書庫と tar では <see langword="null"/>。</param>
     public static ExtractResult Extract(
         string archivePath,
         ArchiveFormat format,
@@ -33,10 +34,16 @@ internal static class SharpArchiveExtractor
         CancellationToken cancellationToken,
         string? zoneIdentifier = null,
         string? basePath = null,
-        LinkOptions? links = null)
+        LinkOptions? links = null,
+        string? password = null)
     {
+        var sevenZipPassword = format == ArchiveFormat.SevenZip ? password : null;
         var state = new ExtractState(
-            Path.GetFullPath(destinationDirectory), overwrite, zoneIdentifier, basePath, progress) { Links = links };
+            Path.GetFullPath(destinationDirectory), overwrite, zoneIdentifier, basePath, progress)
+        {
+            Links = links,
+            PasswordGiven = sevenZipPassword is not null,
+        };
 
         if (cancellationToken.IsCancellationRequested)
         {
@@ -48,7 +55,7 @@ internal static class SharpArchiveExtractor
         {
             if (format == ArchiveFormat.SevenZip)
             {
-                ExtractSevenZip(archivePath, selection, state, zoneIdentifier, cancellationToken);
+                ExtractSevenZip(archivePath, selection, state, zoneIdentifier, sevenZipPassword, cancellationToken);
             }
             else
             {
@@ -74,14 +81,15 @@ internal static class SharpArchiveExtractor
     }
 
     private static void ExtractSevenZip(
-        string archivePath, EntrySelection? selection, ExtractState state, string? zone,
+        string archivePath, EntrySelection? selection, ExtractState state, string? zone, string? password,
         CancellationToken cancellationToken)
     {
-        var fileCrcs = SharpArchiveAccess.CheckSevenZipContent(archivePath, cancellationToken);
+        // パスワードを渡すときは、鍵を作る繰り返しの回数も伸長の前に確かめる (#365)
+        var content = SharpArchiveAccess.CheckSevenZipContent(archivePath, cancellationToken, decrypting: password is not null);
 
-        using var archive = SharpArchiveAccess.OpenSevenZip(archivePath);
+        using var archive = SharpArchiveAccess.OpenSevenZip(archivePath, password);
 
-        var folderCrcs = SharpArchiveAccess.FolderCrcsByName(archive, fileCrcs);
+        var folderCrcs = SharpArchiveAccess.FolderCrcsByName(archive, content);
 
         // リンクの見分けは、その項目の属性で行う (#367)。名前で引くと、同じ名前のリンクとファイルを取り違える
         var entries = archive.Entries.ToList();
@@ -166,11 +174,14 @@ internal static class SharpArchiveExtractor
                 return;
             }
 
+            // パスワードで復号して読む項目か (#365)。読めなければ、パスワードの間違いか壊れとして知らせる
+            var encrypted = password is not null && entry.IsEncrypted;
+
             if (kinds[index] == SevenZipLink.None)
             {
                 state.Write(
                     entry.Key!, entry.Size, entry.LastModifiedTime, open, cancellationToken,
-                    SharpArchiveAccess.SevenZipCrc(entry, folderCrcs), sizeIsExact: true);
+                    SharpArchiveAccess.SevenZipCrc(entry, folderCrcs), sizeIsExact: true, encrypted: encrypted);
             }
             else if (ArchiveLinks.ReadTarget(
                          open, entry.Size, SharpArchiveAccess.SevenZipCrc(entry, folderCrcs), cancellationToken,
@@ -184,7 +195,12 @@ internal static class SharpArchiveExtractor
             }
             else
             {
+                // 指す先を読めなかったのは、パスワードが違うためかもしれない。ZIP と同じく、次の操作で尋ね直す
                 state.FailLink(entry.Key!, reason);
+                if (encrypted)
+                {
+                    state.MarkPasswordMismatch();
+                }
             }
         }
 
@@ -245,6 +261,15 @@ internal static class SharpArchiveExtractor
 
                     Take(indexes[nth], entry, reader.OpenEntryStream);
                 }
+            }
+            catch (Exception ex) when (password is not null && content is { } known
+                                       && known.Folders.Any(static f => f.Encrypted)
+                                       && (IsReadFailure(ex) || CancellableCopy.IsLibraryFailure(ex))
+                                       && SevenZipEncryption.IsWrongOrDamaged(ex))
+            {
+                // パスワードを渡した書庫の塊を読み進められない。どの項目とは言えず、パスワードの間違いと壊れも見分けられない (#365)
+                state.FailWrongPasswordOrDamaged(Path.GetFileName(archivePath));
+                return;
             }
             catch (Exception ex) when (IsReadFailure(ex) || ex is DamagedDataException)
             {

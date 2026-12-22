@@ -127,12 +127,20 @@ internal static class ContentInspector
                     return;
                 }
 
-                Read(context, pass, order, name, item.Size, item.ExpectedCrc, item.Open, link);
+                Read(context, pass, order, name, item.Size, item.ExpectedCrc, item.Open, link,
+                    encrypted: item.Encrypted, cannotTellDamage: item.CannotTellDamage);
             }, context.Cancellation);
         }
         catch (OperationCanceledException)
         {
             throw;
+        }
+        catch (WrongPasswordOrDamagedException)
+        {
+            // パスワードを渡した 7z の塊を読み進められない。パスワードの間違いと壊れを見分けられない (#365)。
+            // 次の操作で尋ね直す
+            context.Findings.Add(InspectionIssue.Unreadable, string.Empty, Strings.WrongPasswordOrDamagedInspected);
+            context.MarkPasswordMismatch();
         }
         catch (Exception ex) when (ArchiveContentReader.IsReadFailure(ex) || ex is OutOfMemoryException)
         {
@@ -333,9 +341,13 @@ internal static class ContentInspector
     /// 中身に指す先が書かれたリンクなら、その項目の番号 (<see cref="SequenceItem.Index"/>)。それ以外は -1。
     /// 先頭の <see cref="ArchiveLinks.MaxTarget"/> + 1 バイトを取っておき、読み終えてから指す先として読む (#391)。
     /// </param>
+    /// <param name="encrypted">渡したパスワードで復号して読む項目か (#438、#365)。読めなければ、パスワードが違う見込みがある。</param>
+    /// <param name="cannotTellDamage">
+    /// 読めなかったときに、パスワードの間違いと壊れを見分けられない項目か (7z、#365)。読めないときも CRC が合わないときも、1 つの理由で知らせる。
+    /// </param>
     private static void Read(
         InspectionContext context, Pass pass, long order, string name, long size, long expectedCrc,
-        Func<Stream> open, int link = -1, bool encrypted = false)
+        Func<Stream> open, int link = -1, bool encrypted = false, bool cannotTellDamage = false)
     {
         // パスワードを渡して読んだ暗号化された項目が読めなかったら、パスワードが違う見込みがある (#438)
         void Mismatch()
@@ -444,7 +456,9 @@ internal static class ContentInspector
             {
                 context.Findings.Add(
                     InspectionIssue.Unreadable, name,
-                    Strings.Reason(new DamagedDataException(new InvalidDataException())), order);
+                    cannotTellDamage
+                        ? Strings.WrongPasswordOrDamagedInspected
+                        : Strings.Reason(new DamagedDataException(new InvalidDataException())), order);
                 Mismatch();
 
                 // 書かれた大きさと中身が違うリンクは、ツールによって読む長さが違う
@@ -461,8 +475,11 @@ internal static class ContentInspector
             pool?.Release(reserved);
 
             // SharpZipLib の例外の文は英語なので、壊れているとして出す。パスワードが違うものは、検査用の短い文にする (#438)
+            // 7z はパスワードの間違いと壊れを見分けられないので、両方を言う (#365)
             var reason = ex is WrongPasswordException
                 ? Strings.WrongPasswordInspected
+                : ex is WrongPasswordOrDamagedException
+                ? Strings.WrongPasswordOrDamagedInspected
                 : Strings.Reason(ex is ICSharpCode.SharpZipLib.SharpZipBaseException ? new DamagedDataException(ex) : ex);
             context.Findings.Add(InspectionIssue.Unreadable, name, reason, order);
             Mismatch();
@@ -476,7 +493,13 @@ internal static class ContentInspector
 
         pass.CountChecked();
 
-        if (expectedCrc >= 0 && crc.Value != expectedCrc)
+        if (expectedCrc >= 0 && crc.Value != expectedCrc && cannotTellDamage)
+        {
+            context.Findings.Add(InspectionIssue.Unreadable, name, Strings.WrongPasswordOrDamagedInspected, order);
+            Mismatch();
+            RecordLink(null);
+        }
+        else if (expectedCrc >= 0 && crc.Value != expectedCrc)
         {
             context.Findings.Add(InspectionIssue.CrcMismatch, name, null, order);
             Mismatch();

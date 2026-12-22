@@ -283,6 +283,12 @@ AskPasswordAgain (archiveName: 資料.zip)
   en  That password is not correct.
       | Enter the password for "⟦資料.zip⟧".
 
+AskPasswordAgainOrDamaged (archiveName: 資料.zip)
+  ja  パスワードが違うか、書庫が壊れています。
+      | 「⟦資料.zip⟧」のパスワードを入力してください。
+  en  That password is not correct, or the archive is damaged.
+      | Enter the password for "⟦資料.zip⟧".
+
 AttributeTags (attributes: None)
   ja  
   en  
@@ -2345,6 +2351,14 @@ PasswordOk
   ja  OK
   en  OK
 
+PasswordRefused (reason: C:\Users\user\Desktop\資料.zip へのアクセスが拒否されました。)
+  ja  この書庫の中身は読み出せません。
+      | 
+      | ⟦C:\Users\user\Desktop\資料.zip へのアクセスが拒否されました。⟧
+  en  The contents of this archive cannot be read.
+      | 
+      | ⟦Access to C:\Users\user\Desktop\資料.zip was denied.⟧
+
 PasswordRemoved
   ja  パスワードを削除しました
   en  The password was removed
@@ -4341,6 +4355,14 @@ WrongPasswordInspected
 WrongPasswordItem
   ja  パスワードが違います。もう一度操作すると、パスワードを入力し直せます。項目ごとに別のパスワードが付いた書庫では、同じパスワードの項目だけを選んでください。
   en  The password is not correct. If you try the operation again, you can enter the password again. In an archive whose items have different passwords, select only the items that share a password.
+
+WrongPasswordOrDamaged
+  ja  パスワードが違うか、書庫が壊れています。もう一度操作すると、パスワードを入力し直せます。
+  en  The password is not correct, or the archive is damaged. If you try the operation again, you can enter the password again.
+
+WrongPasswordOrDamagedInspected
+  ja  パスワードが違うか、書庫が壊れています
+  en  wrong password or damaged archive
 
 ZipFilter
   ja  ZIP書庫 (*.zip)|*.zip

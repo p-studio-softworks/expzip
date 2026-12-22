@@ -120,9 +120,10 @@ internal static class SharpArchiveReader
         cancellationToken.ThrowIfCancellationRequested();
         progress?.Report(new OpenProgress(entries.Count, entries.Count));
 
-        // エントリごとの内訳が無いので、書庫そのものの大きさを圧縮後の合計として出す
+        // エントリごとの内訳が無いので、書庫そのものの大きさを圧縮後の合計として出す。
+        // 中身だけを暗号化した書庫は、ZIP と同じく操作のときにパスワードを尋ねて読む (#365)
         var contents = builder.Build(
-            path, ArchiveFormat.SevenZip, FileLength(path), encrypted,
+            path, ArchiveFormat.SevenZip, FileLength(path), encrypted, requiresPassword: encrypted,
             isSelfExtracting: SharpArchiveAccess.SevenZipOffset(path) > 0);
         contents.Links = linkTable;
         contents.Sequence = sequence.Build();

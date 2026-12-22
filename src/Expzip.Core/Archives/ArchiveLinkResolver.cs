@@ -34,7 +34,7 @@ internal static class ArchiveLinkResolver
     /// <summary>
     /// <paramref name="entry"/> がリンクなら、たどり着いた項目を返す。リンクでなければ <see langword="null"/>。
     /// </summary>
-    /// <param name="password">パスワード付きの ZIP の合言葉。中身に書かれた指す先を読むのに使う。</param>
+    /// <param name="password">パスワード付きの ZIP と 7z (#365) のパスワード。中身に書かれた指す先を読むのに使う。</param>
     public static LinkResolution? Resolve(
         ArchiveContents contents, ArchiveEntry entry, string? password, CancellationToken cancellationToken)
     {
@@ -49,7 +49,7 @@ internal static class ArchiveLinkResolver
 
         // まとめて圧縮した 7z は、1 個読むたびにその前を全部伸長する。鎖に出てくるかもしれないリンクの中身を、1 回の読み通しでまとめて読む
         var preloaded = contents.Format == ArchiveFormat.SevenZip
-            ? ReadSevenZipAll(contents, cancellationToken)
+            ? ReadSevenZipAll(contents, password, cancellationToken)
             : null;
 
         var current = entry;
@@ -163,7 +163,7 @@ internal static class ArchiveLinkResolver
         {
             return contents.Format switch
             {
-                ArchiveFormat.SevenZip => ReadSevenZip(contents.FilePath, entry.SourceName, cancellationToken),
+                ArchiveFormat.SevenZip => ReadSevenZip(contents.FilePath, entry.SourceName, password, cancellationToken),
                 ArchiveFormat.Rar => ReadRar(contents, entry.SourceName, cancellationToken),
                 _ when ArchiveFormats.IsZipBased(contents.Format) && password is not null
                     => ZipEncryption.ReadLinkTarget(contents.FilePath, contents.Names, password, entry.SourceName, cancellationToken),
@@ -173,8 +173,11 @@ internal static class ArchiveLinkResolver
             };
         }
         catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException
+                                       or System.Security.Cryptography.CryptographicException
+                                       or SharpCompress.Common.CryptographicException
                                        || CancellableCopy.IsLibraryFailure(ex))
         {
+            // パスワードが違う 7z では、暗号の例外も来る (#365)。読めなかったことにする
             return null;
         }
     }
@@ -205,7 +208,9 @@ internal static class ArchiveLinkResolver
     }
 
     /// <summary>7z のリンクの指す先を、書庫を 1 回読み通すあいだにまとめて読む。読み方は展開と同じ。</summary>
-    private static Dictionary<string, string?> ReadSevenZipAll(ArchiveContents contents, CancellationToken cancellationToken)
+    /// <param name="password">パスワード付きの 7z のパスワード (#365)。要らなければ <see langword="null"/>。</param>
+    private static Dictionary<string, string?> ReadSevenZipAll(
+        ArchiveContents contents, string? password, CancellationToken cancellationToken)
     {
         var result = new Dictionary<string, string?>(StringComparer.Ordinal);
         var wanted = contents.Links.Where(static l => l.Value.Target is null && !l.Value.Unsupported)
@@ -218,8 +223,8 @@ internal static class ArchiveLinkResolver
         try
         {
             // 中身を読む前に、辞書の大きさと圧縮データの切れを確かめる。展開と同じ (#514)
-            SharpArchiveAccess.CheckSevenZipContent(contents.FilePath, cancellationToken);
-            using var archive = SharpArchiveAccess.OpenSevenZip(contents.FilePath);
+            SharpArchiveAccess.CheckSevenZipContent(contents.FilePath, cancellationToken, decrypting: password is not null);
+            using var archive = SharpArchiveAccess.OpenSevenZip(contents.FilePath, password);
             using var reader = archive.ExtractAllEntries();
             while (reader.MoveToNextEntry())
             {
@@ -236,18 +241,22 @@ internal static class ArchiveLinkResolver
                     reader.OpenEntryStream, entry.Size, entry.Crc != 0 ? entry.Crc : -1, cancellationToken, out _);
             }
         }
-        catch (Exception ex) when (ex is IOException or InvalidDataException || CancellableCopy.IsLibraryFailure(ex))
+        catch (Exception ex) when (ex is IOException or InvalidDataException
+                                       or System.Security.Cryptography.CryptographicException
+                                       or SharpCompress.Common.CryptographicException
+                                       || CancellableCopy.IsLibraryFailure(ex))
         {
-            // 読めたところまでを使う。読めなかったものは「読み取れない」になる
+            // 読めたところまでを使う。読めなかったものは「読み取れない」になる。パスワードが違う 7z の暗号の例外も同じ (#365)
         }
 
         return result;
     }
 
-    private static string? ReadSevenZip(string path, string sourceName, CancellationToken cancellationToken)
+    /// <param name="password">パスワード付きの 7z のパスワード (#365)。要らなければ <see langword="null"/>。</param>
+    private static string? ReadSevenZip(string path, string sourceName, string? password, CancellationToken cancellationToken)
     {
-        SharpArchiveAccess.CheckSevenZipContent(path, cancellationToken);
-        using var archive = SharpArchiveAccess.OpenSevenZip(path);
+        SharpArchiveAccess.CheckSevenZipContent(path, cancellationToken, decrypting: password is not null);
+        using var archive = SharpArchiveAccess.OpenSevenZip(path, password);
         var entry = archive.Entries.LastOrDefault(e => e.Key == sourceName);
         return entry is null || ArchiveLinks.SevenZipKind(entry) != SevenZipLink.Symbolic
             ? null

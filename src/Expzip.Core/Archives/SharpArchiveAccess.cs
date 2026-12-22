@@ -195,14 +195,18 @@ internal static class SharpArchiveAccess
     /// <summary>
     /// 7z の中身を読む前に、見出しと圧縮データを確かめる (#294)。
     /// </summary>
+    /// <param name="path">書庫。</param>
+    /// <param name="cancellationToken">中断用。</param>
+    /// <param name="decrypting">パスワードを渡して読むか (#365)。渡すときは、鍵を作る繰り返しの回数も確かめる。</param>
     /// <exception cref="DamagedDataException">データが切れている場合。</exception>
-    /// <exception cref="ArchiveTooLargeException">書庫が大きすぎる場合。</exception>
-    /// <returns>ファイルの番号ごとの、フォルダー側の CRC。読めなければ <see langword="null"/>。</returns>
-    public static long[]? CheckSevenZipContent(string path, CancellationToken cancellationToken)
+    /// <exception cref="ArchiveTooLargeException">書庫が大きすぎる場合と、鍵を作る繰り返しが多すぎる場合。</exception>
+    /// <returns>ファイルとフォルダーのこと。読めなければ <see langword="null"/>。</returns>
+    public static SevenZipContent? CheckSevenZipContent(
+        string path, CancellationToken cancellationToken, bool decrypting = false)
     {
         using var stream = OpenSevenZipStream(path);
 
-        return SevenZipHeader.CheckContent(stream, ArchiveLimits.MemoryBudget, cancellationToken);
+        return SevenZipHeader.CheckContent(stream, ArchiveLimits.MemoryBudget, cancellationToken, decrypting);
     }
 
     /// <summary>
@@ -214,11 +218,11 @@ internal static class SharpArchiveAccess
     /// 項目の数が見出しのファイル数と違えば、こちらと SharpCompress の読み方がずれている。
     /// </remarks>
     /// <exception cref="DamagedDataException">項目の数が合わない場合。</exception>
-    public static IReadOnlyDictionary<string, long> FolderCrcsByName(IArchive archive, long[]? fileCrcs)
+    public static IReadOnlyDictionary<string, long> FolderCrcsByName(IArchive archive, SevenZipContent? content)
     {
         var result = new Dictionary<string, long>(StringComparer.Ordinal);
 
-        if (fileCrcs is null)
+        if (content?.FileCrcs is not { } fileCrcs)
         {
             return result;
         }

@@ -2775,10 +2775,11 @@ public partial class MainWindow : Window
     private string? EnsurePassword(string archivePath, EntrySelection? scope = null)
     {
         var reading = ReadingOf(archivePath);
+        var format = FormatOf(archivePath);
 
         if (_passwords.TryGetValue(archivePath, out var known))
         {
-            var again = ZipEncryption.CheckPassword(archivePath, known, reading, scope);
+            var again = ArchivePasswords.Check(archivePath, format, known, reading, scope);
             switch (again.Outcome)
             {
                 case PasswordCheck.Correct or PasswordCheck.Unverified:
@@ -2793,11 +2794,20 @@ public partial class MainWindow : Window
             }
         }
 
+        // 尋ねても読めない書庫 (鍵を作る繰り返しが多すぎる 7z など) は、尋ねずに理由を出す (#365)
+        if (ArchivePasswords.RefusalBeforeAsking(archivePath, format) is { } refusal)
+        {
+            ShowIdleStatus();
+            MessageBox.Show(
+                this, Strings.PasswordRefused(refusal), AppName, MessageBoxButton.OK, MessageBoxImage.Warning);
+            return null;
+        }
+
         var name = Path.GetFileName(archivePath);
 
         for (var retry = false; ; retry = true)
         {
-            var dialog = PasswordDialog.Ask(this, name, retry);
+            var dialog = PasswordDialog.Ask(this, name, retry, ArchivePasswords.CannotTellDamage(format));
             if (dialog.ShowDialog() != true || dialog.Password is not { } password)
             {
                 return null;
@@ -2805,7 +2815,7 @@ public partial class MainWindow : Window
 
             // 合っていないパスワードで展開を始めると、中身が壊れたファイルが
             // 書き出される。始める前に確かめる
-            var check = ZipEncryption.CheckPassword(archivePath, password, reading, scope);
+            var check = ArchivePasswords.Check(archivePath, format, password, reading, scope);
             switch (check.Outcome)
             {
                 case PasswordCheck.Correct:
@@ -2820,6 +2830,12 @@ public partial class MainWindow : Window
             }
         }
     }
+
+    /// <summary>書庫の形式 (#365)。パスワードの確かめ方を選ぶ。開いていなければ ZIP として扱う (今までと同じ)。</summary>
+    private ArchiveFormat FormatOf(string archivePath)
+        => _tabs.FirstOrDefault(t => string.Equals(t.FilePath, archivePath, StringComparison.OrdinalIgnoreCase))
+               ?.Contents.Format
+           ?? ArchiveFormat.Zip;
 
     /// <summary>書庫の名前の読み方 (#335)。開いているタブの読み方を使う。開いていなければ既定。</summary>
     private NameReading ReadingOf(string archivePath)
@@ -2896,8 +2912,8 @@ public partial class MainWindow : Window
             return true;
         }
 
-        // パスワードを扱えるのは ZIP だけ。パスワード付きの RAR などは尋ねず、展開で「対応していません」と知らせる (#365)
-        if (!open.Contents.RequiresPassword || !ArchiveFormats.IsZipBased(open.Contents.Format))
+        // パスワードを扱えるのは ZIP と 7z (#365)。パスワード付きの RAR などは尋ねず、展開で「対応していません」と知らせる
+        if (!open.Contents.RequiresPassword || !ArchivePasswords.Supports(open.Contents.Format))
         {
             return true;
         }
@@ -3609,17 +3625,28 @@ public partial class MainWindow : Window
         var mismatch = false;
 
         new HashWindow(this, archivePath, targets, (visit, token) =>
-            ArchiveContentReader.Visit(archivePath, contents, password, item =>
+        {
+            try
             {
-                if (!wanted.Contains(item.Name))
+                ArchiveContentReader.Visit(archivePath, contents, password, item =>
                 {
-                    return;
-                }
+                    if (!wanted.Contains(item.Name))
+                    {
+                        return;
+                    }
 
-                visit(new HashTarget(item.Name, item.Size), item.Locked
-                    ? static () => throw new IOException(Strings.MarkEncrypted)
-                    : () => new MismatchWatch(Open(item, token), item.Encrypted, () => mismatch = true));
-            }, token)).ShowDialog();
+                    visit(new HashTarget(item.Name, item.Size), item.Locked
+                        ? static () => throw new IOException(Strings.MarkEncrypted)
+                        : () => new MismatchWatch(Open(item, token), item.Encrypted, () => mismatch = true));
+                }, token);
+            }
+            catch (WrongPasswordOrDamagedException)
+            {
+                // パスワードを渡した 7z の塊を読み進められない (#365)。理由はハッシュ値のウィンドウが出す
+                mismatch = true;
+                throw;
+            }
+        }).ShowDialog();
 
         ForgetPasswordIf(mismatch, archivePath);
 
@@ -6292,14 +6319,14 @@ public partial class MainWindow : Window
                     return new AsyncDragMaterializeResult(false, []);
                 }
 
-                var needsPassword = contents.RequiresPassword && ArchiveFormats.IsZipBased(contents.Format);
+                var needsPassword = contents.RequiresPassword && ArchivePasswords.Supports(contents.Format);
                 if (!needsPassword)
                 {
                     passwordOk = true;
                 }
                 else if (knownPassword is not null)
                 {
-                    var check = ZipEncryption.CheckPassword(contents.FilePath, knownPassword, contents.Names, names);
+                    var check = ArchivePasswords.Check(contents.FilePath, contents.Format, knownPassword, contents.Names, names);
                     switch (check.Outcome)
                     {
                         case PasswordCheck.Correct or PasswordCheck.Unverified:
@@ -7013,9 +7040,9 @@ public partial class MainWindow : Window
             return null;
         }
 
-        // パスワード付きの ZIP では、指す先も暗号化された中身にある
+        // パスワード付きの ZIP と 7z (#365) では、指す先も暗号化された中身にある
         string? password = null;
-        if (contents.RequiresPassword && ArchiveFormats.IsZipBased(contents.Format) && !TryGetPassword(out password, new EntrySelection([link.SourceName])))
+        if (contents.RequiresPassword && ArchivePasswords.Supports(contents.Format) && !TryGetPassword(out password, new EntrySelection([link.SourceName])))
         {
             return null;
         }
@@ -7318,7 +7345,7 @@ public partial class MainWindow : Window
     /// <returns>パスワードを尋ねて取り消された場合は false。開かない。</returns>
     private bool MarkOtherPassword(ArchiveEntry entry, string target)
     {
-        if (Contents is not { RequiresPassword: true } contents || !ArchiveFormats.IsZipBased(contents.Format) || !entry.IsEncrypted)
+        if (Contents is not { RequiresPassword: true } contents || !ArchivePasswords.Supports(contents.Format) || !entry.IsEncrypted)
         {
             _otherPasswordTemps.Remove(target);
             return true;
@@ -7329,15 +7356,18 @@ public partial class MainWindow : Window
             return false;
         }
 
-        MarkOtherPassword(target, contents.FilePath, password, contents.Names);
+        MarkOtherPassword(target, contents.FilePath, contents.Format, password, contents.Names);
         return true;
     }
 
     /// <summary>取り出しに使ったパスワードを書庫全体で確かめ、合わなければ見張らない一時ファイルとして覚える (#438)。</summary>
-    private void MarkOtherPassword(string target, string archivePath, string? password, NameReading reading)
+    /// <remarks>
+    /// 書き戻せるのは ZIP だけなので、ZIP のほかは確かめない。7z (#365) は読み取りのみで、書き戻しでパスワードが変わることは無い。
+    /// </remarks>
+    private void MarkOtherPassword(string target, string archivePath, ArchiveFormat format, string? password, NameReading reading)
     {
         // 確かめられないとき (書庫を読めない、確かめられる項目が無い) は、見張る側に倒さない
-        if (password is not null
+        if (password is not null && ArchiveFormats.IsZipBased(format)
             && ZipEncryption.CheckPassword(archivePath, password, reading, null).Outcome != PasswordCheck.Correct)
         {
             _otherPasswordTemps.Add(target);
@@ -7432,7 +7462,7 @@ public partial class MainWindow : Window
                 return false;
             }
 
-            MarkOtherPassword(target, archivePath, password, reading);
+            MarkOtherPassword(target, archivePath, format, password, reading);
             return true;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
@@ -7811,7 +7841,7 @@ public partial class MainWindow : Window
 
         // パスワード付きの書庫では先に合言葉を用意する。断られても検査は続ける。
         // 名前や索引で分かることは合言葉なしでも調べられるため (#56)
-        var password = contents.RequiresPassword && ArchiveFormats.IsZipBased(contents.Format)
+        var password = contents.RequiresPassword && ArchivePasswords.Supports(contents.Format)
             ? EnsurePassword(contents.FilePath)
             : _passwords.GetValueOrDefault(contents.FilePath);
 
