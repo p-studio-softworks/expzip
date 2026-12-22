@@ -757,7 +757,12 @@ internal enum PasswordCheck
 /// <see cref="PasswordCheck.Wrong"/> のうち、パスワードの間違いと書庫の壊れを見分けられないもの (7z と、確かめの値の無い RAR、#365)。
 /// 尋ね直すときに「パスワードが違うか、書庫が壊れています」と言う。
 /// </param>
-internal readonly record struct PasswordCheckResult(PasswordCheck Outcome, string? Reason = null, bool MaybeDamaged = false);
+/// <param name="Rar4NonAsciiPassword">
+/// <see cref="PasswordCheck.Wrong"/> のうち、RAR4 の項目を ASCII 以外の文字を含むパスワードで読んだもの (#365)。
+/// SharpCompress がこのパスワードを正しく扱えないので、尋ね直すときに対応していないと言う。
+/// </param>
+internal readonly record struct PasswordCheckResult(
+    PasswordCheck Outcome, string? Reason = null, bool MaybeDamaged = false, bool Rar4NonAsciiPassword = false);
 
 /// <summary>書庫の暗号化の状態。</summary>
 /// <param name="IsEncrypted">暗号化されたエントリを含むか。</param>

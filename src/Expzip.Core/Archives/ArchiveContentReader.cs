@@ -178,8 +178,9 @@ internal static class ArchiveContentReader
                     catch (Exception ex) when (keys is not null && session.Layout.Items.Any(static i => i.Encrypted)
                                                && SevenZipEncryption.IsWrongOrDamaged(ex))
                     {
-                        // 塊を読み進められない。どの項目とは言えず、パスワードの間違いと壊れも見分けられない (#365、7z と同じ)
-                        throw new WrongPasswordOrDamagedException(ex);
+                        // 塊を読み進められない。どの項目とは言えず、パスワードの間違いと壊れも見分けられない (#365、7z と同じ)。
+                        // RAR4 で ASCII 以外の文字を含むパスワードなら、対応していないと言う
+                        throw new WrongPasswordOrDamagedException(ex, !session.Layout.IsRar5 && keys.NonAscii);
                     }
 
                     if (!moved)

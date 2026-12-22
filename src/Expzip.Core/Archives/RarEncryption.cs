@@ -45,7 +45,9 @@ internal static class RarEncryption
     /// </summary>
     /// <remarks>
     /// <para>
-    /// RAR4 は、SharpCompress が暗号化されたファイルの部分を開くたびに 2 の 18 乗回の鍵作りをし、覚えない。部分の数 × 2 の 18 乗。
+    /// RAR4 は、SharpCompress が暗号化されたファイルの部分を開くたびに 2 の 18 乗回の鍵作りをし、覚えない。1 回の繰り返しで
+    /// (2 × パスワードの文字数 + 11) バイトを SHA-1 に通すので、パスワードが長いほど時間が延びる。そこで 7z の繰り返し (約 160 ナノ秒) に
+    /// 直して数える (<see cref="Rar4KeyRounds"/>)。部分の数 × 2 の 14 乗 × (2 × 文字数 + 11)。
     /// </para>
     /// <para>
     /// RAR5 は、SharpCompress が分割ファイルごとに 4 組まで鍵を覚える (salt と回数で引き、古いものから捨てる)。見出しの順に同じ覚え方を
@@ -56,7 +58,9 @@ internal static class RarEncryption
     /// 鍵は SharpCompress の中で作られ、その間は中断できない。読み始める前にこの見積もりで断る。
     /// </para>
     /// </remarks>
-    public static long EstimateKeyRounds(RarLayout layout)
+    /// <param name="layout">見出しから読んだ書庫。</param>
+    /// <param name="passwordLength">パスワードの文字数。尋ねる前は、いちばん短い 1 を渡す。</param>
+    public static long EstimateKeyRounds(RarLayout layout, int passwordLength)
     {
         var total = 0L;
         var own = new HashSet<string>(StringComparer.Ordinal);
@@ -74,7 +78,7 @@ internal static class RarEncryption
 
                 if (!part.IsRar5)
                 {
-                    total = Add(total, 1L << part.Power);
+                    total = Add(total, Rar4KeyRounds(passwordLength));
                     continue;
                 }
 
@@ -103,12 +107,33 @@ internal static class RarEncryption
     }
 
     /// <summary>
+    /// RAR4 で、暗号化されたファイルの部分を 1 つ開くときの鍵作りを、7z の繰り返しの回数に直したもの (#365)。
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// SharpCompress (CryptKey3) は、(2 × 文字数 + 11) バイトの値を 2 の 18 乗回並べた列を SHA-1 に通す。時間は列の長さにほぼ比例する。
+    /// 開発用の PC で、4 文字で約 46 ミリ秒、32 文字で約 182 ミリ秒、127 文字で約 622 ミリ秒 (1 バイトあたり 2 の 18 乗回で約 2.4 ミリ秒)。
+    /// 7z の 1 回の繰り返しは約 160 ナノ秒なので、2 の 14 乗回で約 2.6 ミリ秒になる。そこで 1 バイトを 7z の 2 の 14 乗回と数える
+    /// (少し多めに見積もる)。
+    /// </para>
+    /// <para>
+    /// 合計の上限 (2 の 32 乗) までの部分の数は 2 の 18 乗 ÷ (2 × 文字数 + 11)。127 文字で 989 個 (約 10 分)、1 文字で 20,164 個 (約 10 分)。
+    /// </para>
+    /// </remarks>
+    internal static long Rar4KeyRounds(int passwordLength) => (2L * Math.Max(1, passwordLength) + 11) << Rar4RoundsPerByte;
+
+    /// <summary><see cref="Rar4KeyRounds"/> で、SHA-1 に通す 1 バイトを 7z の 2 の何乗回と数えるか。</summary>
+    private const int Rar4RoundsPerByte = 14;
+
+    /// <summary>
     /// 鍵を作る繰り返しの見積もりが上限を超えていれば止める (#365)。パスワードを渡して読む前に呼ぶ。
     /// </summary>
+    /// <param name="layout">見出しから読んだ書庫。</param>
+    /// <param name="passwordLength">パスワードの文字数。尋ねる前は、いちばん短い 1 を渡す。</param>
     /// <exception cref="ArchiveTooLargeException">見積もりが上限を超える場合。</exception>
-    public static void CheckKeyRounds(RarLayout layout)
+    public static void CheckKeyRounds(RarLayout layout, int passwordLength)
     {
-        if (EstimateKeyRounds(layout) > MaxKeyRounds)
+        if (EstimateKeyRounds(layout, passwordLength) > MaxKeyRounds)
         {
             throw new ArchiveTooLargeException(ArchiveLimit.KeyDerivation);
         }
@@ -117,12 +142,16 @@ internal static class RarEncryption
     /// <summary>
     /// パスワードを尋ねる前に、尋ねても読めない書庫かを確かめる (#365)。鍵を作る繰り返しが多すぎる書庫。
     /// </summary>
+    /// <remarks>
+    /// RAR4 はパスワードの長さで回数が変わるので、いちばん短い 1 文字で見積もる。1 文字でも超える書庫だけを、尋ねる前に断る。
+    /// 入力されたパスワードで超えるときは、確かめるときに断る。
+    /// </remarks>
     /// <returns>読めない理由。尋ねてよければ <see langword="null"/>。書庫を読めないときも、尋ねたあとの確かめで知らせるので <see langword="null"/>。</returns>
     public static string? RefusalBeforeAsking(string path)
     {
         try
         {
-            CheckKeyRounds(RarHeader.Read(RarAccess.FirstVolume(path), CancellationToken.None));
+            CheckKeyRounds(RarHeader.Read(RarAccess.FirstVolume(path), CancellationToken.None), passwordLength: 1);
             return null;
         }
         catch (ArchiveTooLargeException ex)
@@ -222,6 +251,10 @@ internal static class RarEncryption
             return new PasswordCheckResult(PasswordCheck.Unverified);
         }
 
+        // 合わないとき、RAR4 で ASCII 以外の文字を含むパスワードなら、尋ね直す文を変える
+        var mismatch = new PasswordCheckResult(
+            PasswordCheck.Wrong, MaybeDamaged: true, Rar4NonAsciiPassword: IsRar4NonAscii(item.Crypt, keys));
+
         try
         {
             if (solid)
@@ -231,7 +264,7 @@ internal static class RarEncryption
                 {
                     if (!reader.MoveToNextEntry())
                     {
-                        return new PasswordCheckResult(PasswordCheck.Wrong, MaybeDamaged: true);
+                        return mismatch;
                     }
                 }
 
@@ -259,7 +292,7 @@ internal static class RarEncryption
         }
         catch (Exception ex) when (ex is WrongPasswordOrDamagedException || SevenZipEncryption.IsWrongOrDamaged(ex))
         {
-            return new PasswordCheckResult(PasswordCheck.Wrong, MaybeDamaged: true);
+            return mismatch;
         }
 
         static void Drain(Func<Stream> open)
@@ -310,7 +343,8 @@ internal static class RarEncryption
 
             var hash = item.Hash ?? new RarHash(null, null, null);
             var macKey = hash.Mac is { } mac ? keys.HashKey(mac) : null;
-            return SevenZipEncryption.OpenWatched(() => new HashCheckedStream(open(), size, hash, macKey));
+            return SevenZipEncryption.OpenWatched(
+                () => new HashCheckedStream(open(), size, hash, macKey), IsRar4NonAscii(crypt, keys));
         };
 
     /// <summary>
@@ -324,6 +358,12 @@ internal static class RarEncryption
     internal sealed class KeyRing(string password)
     {
         private readonly Dictionary<string, (byte[] Check, byte[] HashKey)> _keys = new(StringComparer.Ordinal);
+
+        /// <summary>
+        /// パスワードに ASCII 以外の文字があるか (#365)。SharpCompress (0.50.12) は RAR4 のパスワードを UTF-8 のバイト列にしてから
+        /// 文字の番号でバイトを拾う。RAR4 の鍵は UTF-16 で作るので、ASCII 以外の文字があると正しいパスワードでも合わない。
+        /// </summary>
+        public bool NonAscii { get; } = HasNonAscii(password);
 
         /// <summary>RAR5 の確かめの値が合うか。</summary>
         public bool Matches(RarCrypt crypt)
@@ -391,6 +431,12 @@ internal static class RarEncryption
 
     /// <summary>RAR5 で、BLAKE2sp の値を照合の鍵で変換する (RAR 5.0 の書庫の決まり)。</summary>
     internal static byte[] MacBlake2(byte[] digest, byte[] hashKey) => HMACSHA256.HashData(hashKey, digest);
+
+    /// <summary>パスワードに ASCII 以外の文字があるか (#365)。</summary>
+    internal static bool HasNonAscii(string password) => password.Any(static c => c > 0x7F);
+
+    /// <summary>RAR4 の項目を ASCII 以外の文字を含むパスワードで読むか (#365)。合わなかったときの理由の文を変える。</summary>
+    private static bool IsRar4NonAscii(RarCrypt? crypt, KeyRing keys) => crypt is { IsRar5: false } && keys.NonAscii;
 
     private static string Id(RarCrypt crypt) => $"{crypt.Power}:{Convert.ToHexString(crypt.Salt ?? [])}";
 

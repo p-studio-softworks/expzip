@@ -125,10 +125,10 @@ internal static class RarAccess
     {
         var layout = RarHeader.Read(FirstVolume(path), cancellationToken);
 
-        // 鍵は SharpCompress の中で作られ、その間は中断できない。読み始める前に断る
+        // 鍵は SharpCompress の中で作られ、その間は中断できない。読み始める前に断る。RAR4 はパスワードが長いほど時間が延びる
         if (password is not null)
         {
-            RarEncryption.CheckKeyRounds(layout);
+            RarEncryption.CheckKeyRounds(layout, password.Length);
         }
 
         var streams = new List<Stream>();

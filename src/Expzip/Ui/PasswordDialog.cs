@@ -39,10 +39,16 @@ internal sealed class PasswordDialog : Window
     /// <param name="maxLength">
     /// 入力できる長さの上限 (#365)。7z と RAR が持つ。<see langword="null"/> なら限らない (ZIP)。
     /// </param>
+    /// <param name="rar4NonAsciiPassword">
+    /// 前の確かめが、RAR4 の書庫を ASCII 以外の文字を含むパスワードで確かめて合わなかったか (#365)。尋ね直すときに、対応していないと言う。
+    /// </param>
     public static PasswordDialog Ask(
-        Window owner, string archiveName, bool retry, bool cannotTellDamage = false, int? maxLength = null)
+        Window owner, string archiveName, bool retry, bool cannotTellDamage = false, int? maxLength = null,
+        bool rar4NonAsciiPassword = false)
         => new(owner, !retry
             ? Strings.AskPassword(archiveName)
+            : rar4NonAsciiPassword
+            ? Strings.AskPasswordAgainRar4NonAscii(archiveName)
             : cannotTellDamage
             ? Strings.AskPasswordAgainOrDamaged(archiveName)
             : Strings.AskPasswordAgain(archiveName), allowEmpty: false, maxLength: maxLength);

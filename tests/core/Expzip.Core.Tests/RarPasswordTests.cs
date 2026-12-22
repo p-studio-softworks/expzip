@@ -468,7 +468,7 @@ public sealed class RarPasswordTests : IDisposable
     public void RAR4でASCII以外のパスワードは正しくても今は読めない()
     {
         // RAR4 の鍵はパスワードを UTF-16LE で扱う。SharpCompress 0.50.12 (CryptKey3) は UTF-8 のバイト列を文字の番号で拾うので、
-        // ASCII 以外を含むと違う鍵になる。直ったらこのテストが落ちるので、そのときに仕様書と案内を見直す
+        // ASCII 以外を含むと違う鍵になる。直ったら (#547) このテストが落ちるので、そのときに仕様書と案内を見直す
         var japanese = "パスワード";
         var archive = Build4(Files, japanese);
 
@@ -476,7 +476,73 @@ public sealed class RarPasswordTests : IDisposable
 
         Assert.Equal(PasswordCheck.Wrong, check.Outcome);
         Assert.True(check.MaybeDamaged);
+        Assert.True(check.Rar4NonAsciiPassword);
         Assert.Empty(Directory.EnumerateFiles(Output, "*", SearchOption.AllDirectories));
+    }
+
+    [Fact]
+    public void RAR4でASCII以外のパスワードが合わなければ対応していないと言う()
+    {
+        // 確かめで尋ね直す文、展開とハッシュ値の理由、検査の理由のすべてで、パスワードの違いでなく対応していないと言う
+        var japanese = "パスワード";
+        var archive = Build4(Files, japanese);
+        foreach (var (name, _) in Files)
+        {
+            File.WriteAllText(Path.Combine(Output, name), "USER DATA");
+        }
+
+        var result = Extract(archive, japanese, overwrite: true);
+        Assert.True(result.PasswordMismatch, Describe(result));
+        Assert.Equal(Files.Length, result.Failed.Count);
+        Assert.All(result.Failed, f => Assert.Equal(Strings.Rar4NonAsciiPassword, f.Reason));
+        AssertUserData();
+
+        var failures = new List<Exception>();
+        ArchiveContentReader.Visit(archive, Open(archive), japanese, item =>
+        {
+            try
+            {
+                using var stream = ArchiveContentReader.OpenChecked(item);
+                stream.CopyTo(Stream.Null);
+            }
+            catch (Exception ex)
+            {
+                failures.Add(ex);
+            }
+        }, CancellationToken.None);
+        Assert.Equal(Files.Length, failures.Count);
+        Assert.All(failures, ex => Assert.Equal(Strings.Rar4NonAsciiPassword, Strings.Reason(ex)));
+
+        var report = ArchiveInspector.Inspect(Open(archive), japanese);
+        Assert.True(report.PasswordMismatch);
+        Assert.Contains(report.Findings, f => f.Issue == InspectionIssue.Unreadable
+                                              && f.Detail == Strings.Rar4NonAsciiPasswordInspected);
+        Assert.DoesNotContain(report.Findings, f => f.Detail == Strings.WrongPasswordOrDamagedInspected);
+    }
+
+    [Fact]
+    public void ASCIIだけのパスワードやRAR5では今までの文のまま()
+    {
+        // RAR4 で ASCII だけの違うパスワード
+        var rar4 = Build4(Files, Rar4Password);
+        var check = Check(rar4, Rar4WrongPassword);
+        Assert.False(check.Rar4NonAsciiPassword);
+        Assert.All(Extract(rar4, Rar4WrongPassword).Failed, f => Assert.Equal(Strings.WrongPasswordOrDamaged, f.Reason));
+
+        // RAR4 で ASCII だけの正しいパスワードでも、暗号文が壊れていれば
+        var damaged = Build4(Files, Rar4Password, b => b.Tamper = Flip);
+        Assert.All(Extract(damaged, Rar4Password, overwrite: true).Failed,
+            f => Assert.Equal(Strings.WrongPasswordOrDamaged, f.Reason));
+
+        // RAR5 は ASCII 以外の文字を含むパスワードを読める。違えば「パスワードが違います」、壊れていれば今までの文
+        var rar5 = Build5(Files, new RarSampleCrypt("パスワード", FastPower) { BadCheckSum = true });
+        Assert.Equal(PasswordCheck.Correct, Check(rar5, "パスワード").Outcome);
+        var wrong5 = Check(rar5, "パスワート");
+        Assert.Equal(PasswordCheck.Wrong, wrong5.Outcome);
+        Assert.False(wrong5.Rar4NonAsciiPassword);
+        var damaged5 = Build5(Files, new RarSampleCrypt("パスワード", FastPower) { Tamper = Flip });
+        Assert.All(Extract(damaged5, "パスワード", overwrite: true).Failed,
+            f => Assert.Equal(Strings.WrongPasswordOrDamaged, f.Reason));
     }
 
     // ---- 鍵を作る繰り返しの回数 ----
@@ -536,32 +602,71 @@ public sealed class RarPasswordTests : IDisposable
         var archive = sample.Save(Path.Combine(_log.Root, "same-salt.rar"));
 
         Assert.Equal(3L << RarHeader.MaxKeyPower,
-            RarEncryption.EstimateKeyRounds(RarHeader.Read(archive, CancellationToken.None)));
+            RarEncryption.EstimateKeyRounds(RarHeader.Read(archive, CancellationToken.None), Password.Length));
     }
 
     [Fact]
-    public void RAR4で回数の合計が上限ちょうどなら断らず超えると尋ねる前に断る()
+    public void RAR4の鍵作りはパスワードの長さで数える()
     {
-        // 項目ごとに 2 の 18 乗回。16,384 個でちょうど 2 の 32 乗
-        const int AtLimit = (int)(RarEncryption.MaxKeyRounds >> RarHeader.Rar4KeyPower);
-        Assert.Equal(16_384, AtLimit);
+        // 1 回の繰り返しで (2 × 文字数 + 11) バイトを SHA-1 に通す。1 バイトを 7z の 2 の 14 乗回と数える
+        Assert.Equal(13L << 14, RarEncryption.Rar4KeyRounds(1));
+        Assert.Equal(19L << 14, RarEncryption.Rar4KeyRounds(4));
+        Assert.Equal(265L << 14, RarEncryption.Rar4KeyRounds(ArchivePasswords.MaxLength));
 
-        Assert.Null(ArchivePasswords.RefusalBeforeAsking(ManyRar4(AtLimit), ArchiveFormat.Rar));
+        // 上限までの部分の数。127 文字で 989 個、1 文字で 20,164 個
+        Assert.Equal(989L, RarEncryption.MaxKeyRounds / RarEncryption.Rar4KeyRounds(ArchivePasswords.MaxLength));
+        Assert.Equal(20_164L, RarEncryption.MaxKeyRounds / RarEncryption.Rar4KeyRounds(1));
+
+        var layout = RarHeader.Read(ManyRar4(10), CancellationToken.None);
+        Assert.Equal(10 * RarEncryption.Rar4KeyRounds(32), RarEncryption.EstimateKeyRounds(layout, 32));
+    }
+
+    [Fact]
+    public void RAR4で1文字でも上限を超える書庫は尋ねる前に断る()
+    {
+        // 尋ねる前はパスワードの長さが分からないので、いちばん短い 1 文字で見積もる
+        Assert.Null(ArchivePasswords.RefusalBeforeAsking(ManyRar4(20_164), ArchiveFormat.Rar));
         Assert.Equal(
             Strings.Reason(new ArchiveTooLargeException(ArchiveLimit.KeyDerivation)),
-            ArchivePasswords.RefusalBeforeAsking(ManyRar4(AtLimit + 1), ArchiveFormat.Rar));
+            ArchivePasswords.RefusalBeforeAsking(ManyRar4(20_165), ArchiveFormat.Rar));
+    }
+
+    [Fact]
+    public void RAR4で長いパスワードだと上限を超える書庫は確かめるときに断る()
+    {
+        var longest = new string('p', ArchivePasswords.MaxLength);
+        var atLimit = ManyRar4(989);
+        var over = ManyRar4(990);
+        var reason = Strings.Reason(new ArchiveTooLargeException(ArchiveLimit.KeyDerivation));
+
+        // 尋ねる前には断らない (短いパスワードなら読めるため)
+        Assert.Null(ArchivePasswords.RefusalBeforeAsking(over, ArchiveFormat.Rar));
+
+        // 127 文字では、989 個は鍵を作って確かめ (でたらめな暗号文なので合わない)、990 個は鍵を作る前に断る
+        var check = Check(atLimit, longest);
+        Assert.Equal(PasswordCheck.Wrong, check.Outcome);
+        var refused = Check(over, longest);
+        Assert.Equal(PasswordCheck.Unreadable, refused.Outcome);
+        Assert.Equal(reason, refused.Reason);
+
+        // 短いパスワードなら 990 個でも断らない
+        Assert.Equal(PasswordCheck.Wrong, Check(over, Rar4Password).Outcome);
+
+        // 展開も、鍵を作る前に同じ理由で止まる
+        Assert.Throws<ArchiveTooLargeException>(
+            () => RarAccess.Open(over, NameReading.Default, longest, CancellationToken.None));
     }
 
     [Fact]
     public void パスワードを渡さなければ回数の合計を確かめない()
     {
         // 一覧を読むだけなら鍵を作らないので、項目の多い書庫も開ける
-        var archive = ManyRar4(16_385);
+        var archive = ManyRar4(20_165);
 
         var contents = Open(archive);
 
         Assert.True(contents.RequiresPassword);
-        Assert.Equal(16_385, contents.FileCount);
+        Assert.Equal(20_165, contents.FileCount);
     }
 
     // ---- パスワードが残らないこと ----
