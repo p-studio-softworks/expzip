@@ -8,7 +8,8 @@ using ICSharpCode.SharpZipLib.Checksum;
 namespace Expzip.Archives;
 
 /// <summary>
-/// パスワード付きの RAR (中身だけを暗号化したもの) を読む (#365)。名前まで暗号化した書庫は、今までどおり開かない。
+/// パスワード付きの RAR を読む (#365)。名前まで暗号化した RAR5 は、見出しも同じパスワードで復号して読む (#539)。
+/// 名前まで暗号化した RAR4 は、今までどおり開かない。
 /// </summary>
 /// <remarks>
 /// <para>
@@ -64,6 +65,18 @@ internal static class RarEncryption
     {
         var total = 0L;
         var own = new HashSet<string>(StringComparer.Ordinal);
+
+        // 名前まで暗号化した RAR5 の見出しの鍵 (#539)。SharpCompress は分割ファイルごとに 1 回作る。Expzip は見出しを読み直すたびに、
+        // 塩と回数の組ごとに、見出しを解く鍵を 1 回と、確かめの値を作る 2 回を作る
+        var headerOwn = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var part in layout.HeaderKeyParts)
+        {
+            total = Add(total, 1L << part.Power);
+            if (headerOwn.Add(Id(part)))
+            {
+                total = Add(total, (1L << part.Power) + (part.Check is null ? 0 : 2L << part.Power));
+            }
+        }
 
         foreach (var volume in layout.KeyParts)
         {
@@ -189,7 +202,18 @@ internal static class RarEncryption
         RarSession session;
         try
         {
+            // 名前まで暗号化した RAR5 は、見出しをこのパスワードで復号する (#539)
             session = RarAccess.Open(path, names, password, CancellationToken.None);
+        }
+        catch (WrongPasswordException)
+        {
+            // 見出しの確かめの値が合わない。パスワードが違うと言い切れる (#539)
+            return new PasswordCheckResult(PasswordCheck.Wrong);
+        }
+        catch (WrongPasswordOrDamagedException)
+        {
+            // 確かめの値の無い見出しで、CRC が合わない。間違いと壊れを見分けられない (#539)
+            return new PasswordCheckResult(PasswordCheck.Wrong, MaybeDamaged: true);
         }
         catch (Exception ex) when (RarReader.Translate(ex) is { } translated)
         {

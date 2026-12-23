@@ -3980,6 +3980,11 @@ internal static partial class Strings
                 "先頭にプログラムなどのデータが付いた書庫は書き換えられません。",
                 "An archive with a program or other data in front of it cannot be changed."),
 
+            // RAR4 の名前まで暗号化した書庫は、パスワードを入力しても開けない (#539)
+            Expzip.Archives.EncryptedHeaderException { IsRar4: true } => Pick(
+                "この書庫は古い形式 (RAR4) で、ファイル名まで暗号化されているため開けません。",
+                "This archive is in an old format (RAR4) and its file names are encrypted, so it cannot be opened."),
+
             Expzip.Archives.EncryptedHeaderException => Pick(
                 "ファイル名まで暗号化された書庫は開けません。", "Archives with encrypted file names cannot be opened."),
 

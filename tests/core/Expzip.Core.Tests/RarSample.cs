@@ -31,6 +31,27 @@ internal sealed record RarSampleCrypt(string Password, int Power)
     public Func<byte[], byte[]>? Tamper { get; init; }
 }
 
+/// <summary>テストの RAR5 の、見出しの暗号化の設定 (#539)。</summary>
+/// <param name="Password">パスワード。</param>
+/// <param name="Power">鍵を作る繰り返しの回数 (2 の n 乗) の n。</param>
+internal sealed record RarSampleHeaderCrypt(string Password, int Power)
+{
+    /// <summary>確かめの値を書くか。RAR はいつも書く。</summary>
+    public bool WithCheck { get; init; } = true;
+
+    /// <summary>暗号の版。RAR5 の決まりでは 0 (AES-256) だけ。</summary>
+    public int Version { get; init; }
+
+    /// <summary>鍵を作らずに、でたらめな暗号文を書く (回数で、復号する前に断られる確かめに使う)。</summary>
+    public bool SkipKeyDerivation { get; init; }
+
+    /// <summary>暗号化する前の見出しを書き換える (CRC を合わなくするなど)。何番目の見出しかも渡す。</summary>
+    public Func<int, byte[], byte[]>? TamperPlain { get; init; }
+
+    /// <summary>暗号化した見出しを書き換える。何番目の見出しかも渡す。</summary>
+    public Func<int, byte[], byte[]>? TamperCipher { get; init; }
+}
+
 /// <summary>
 /// テストのための RAR5 を組み立てる (#336)。中身は圧縮しない (格納)。
 /// </summary>
@@ -40,10 +61,14 @@ internal sealed record RarSampleCrypt(string Password, int Power)
 /// </remarks>
 internal sealed class RarSample
 {
-    private readonly MemoryStream _body = new();
+    /// <summary>しるしと書庫の見出しの後ろに並べるもの。見出しは、見出しを暗号化するときに暗号化する。</summary>
+    private readonly List<(byte[] Bytes, bool IsHeader)> _parts = [];
 
     /// <summary>書庫の見出しの印 (ソリッドなど)。</summary>
     public ulong ArchiveFlags { get; set; }
+
+    /// <summary>見出しを暗号化する (名前まで暗号化した書庫、#539)。</summary>
+    public RarSampleHeaderCrypt? HeaderCrypt { get; set; }
 
     /// <summary>終わりの見出しで「続きの分割ファイルがある」とするか。</summary>
     public bool MoreVolumes { get; set; }
@@ -175,14 +200,14 @@ internal sealed class RarSample
 
         var hasExtra = extra.Length > 0;
         WriteHeader(headerType, (hasExtra ? 0x1UL : 0) | 0x2UL, body.ToArray(), extra.ToArray(), (ulong)packed.Length);
-        _body.Write(packed);
+        _parts.Add((packed, false));
         return this;
     }
 
-    /// <summary>種類と中身をそのまま書いた見出しを足す (壊れた見出しの見本)。</summary>
+    /// <summary>種類と中身をそのまま書いた見出しを足す (壊れた見出しの見本)。見出しを暗号化するときも、暗号化しない。</summary>
     public RarSample Raw(byte[] bytes)
     {
-        _body.Write(bytes);
+        _parts.Add((bytes, false));
         return this;
     }
 
@@ -192,20 +217,79 @@ internal sealed class RarSample
         using var output = System.IO.File.Create(path);
         output.Write([0x52, 0x61, 0x72, 0x21, 0x1A, 0x07, 0x01, 0x00]);
 
+        // 見出しの暗号化 (#539)。暗号化の見出しは、しるしの直後に暗号化せずに置き、後ろの見出しをすべて暗号化する
+        byte[]? key = null;
+        if (HeaderCrypt is { } crypt)
+        {
+            var salt = RandomNumberGenerator.GetBytes(16);
+            var check = crypt.SkipKeyDerivation
+                ? RandomNumberGenerator.GetBytes(8)
+                : Archives.RarEncryption.Derive(crypt.Password, salt, crypt.Power).Check;
+            key = crypt.SkipKeyDerivation
+                ? new byte[32]
+                : Rfc2898DeriveBytes.Pbkdf2(
+                    Encoding.UTF8.GetBytes(crypt.Password), salt, 1 << crypt.Power, HashAlgorithmName.SHA256, 32);
+
+            var body = new MemoryStream();
+            Vint(body, (ulong)crypt.Version);
+            Vint(body, crypt.WithCheck ? 1UL : 0);
+            body.WriteByte((byte)crypt.Power);
+            body.Write(salt);
+            if (crypt.WithCheck)
+            {
+                body.Write(check);
+                body.Write(SHA256.HashData(check).AsSpan(0, 4));
+            }
+
+            output.Write(Header(4, 0, body.ToArray(), [], 0));
+        }
+
+        var index = 0;
+        void WriteHeaderBytes(byte[] header)
+        {
+            if (key is null || HeaderCrypt is not { } crypt)
+            {
+                output.Write(header);
+                return;
+            }
+
+            var plain = crypt.TamperPlain?.Invoke(index, header) ?? header;
+            var padded = new byte[(plain.Length + 15) / 16 * 16];
+            plain.CopyTo(padded, 0);
+            var iv = RandomNumberGenerator.GetBytes(16);
+            using var aes = Aes.Create();
+            aes.Key = key;
+            var cipher = aes.EncryptCbc(padded, iv, PaddingMode.None);
+            cipher = crypt.TamperCipher?.Invoke(index, cipher) ?? cipher;
+            output.Write(iv);
+            output.Write(cipher);
+            index++;
+        }
+
         var main = new MemoryStream();
         Vint(main, ArchiveFlags);
-        output.Write(Header(1, 0, main.ToArray(), [], 0));
+        WriteHeaderBytes(Header(1, 0, main.ToArray(), [], 0));
 
-        output.Write(_body.ToArray());
+        foreach (var (bytes, isHeader) in _parts)
+        {
+            if (isHeader)
+            {
+                WriteHeaderBytes(bytes);
+            }
+            else
+            {
+                output.Write(bytes);
+            }
+        }
 
         var end = new MemoryStream();
         Vint(end, MoreVolumes ? 1UL : 0);
-        output.Write(Header(5, 0, end.ToArray(), [], 0));
+        WriteHeaderBytes(Header(5, 0, end.ToArray(), [], 0));
         return path;
     }
 
     private void WriteHeader(int type, ulong flags, byte[] body, byte[] extra, ulong dataSize)
-        => _body.Write(Header(type, flags, body, extra, dataSize));
+        => _parts.Add((Header(type, flags, body, extra, dataSize), true));
 
     /// <summary>CRC32、大きさ (vint)、種類、印、[拡張の大きさ]、[データの大きさ]、中身、拡張。</summary>
     private static byte[] Header(int type, ulong flags, byte[] body, byte[] extra, ulong dataSize)

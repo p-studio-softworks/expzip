@@ -15,12 +15,16 @@ internal static class RarReader
     /// <exception cref="EncryptedHeaderException">名前まで暗号化した書庫の場合。</exception>
     /// <exception cref="MissingVolumeException">分割の途中が欠けている場合。</exception>
     /// <exception cref="ArchiveTooLargeException">項目が多すぎる、辞書が大きすぎる場合。</exception>
+    /// <exception cref="WrongPasswordException">名前まで暗号化した RAR5 で、パスワードが違うと言い切れる場合 (#539)。</exception>
+    /// <exception cref="WrongPasswordOrDamagedException">名前まで暗号化した RAR5 で、見出しを読めない場合 (#539)。</exception>
+    /// <param name="password">名前まで暗号化した RAR5 を開くときのパスワード (#539)。</param>
     public static ArchiveContents Open(
-        string path, NameReading names, IProgress<OpenProgress>? progress, CancellationToken cancellationToken)
+        string path, NameReading names, IProgress<OpenProgress>? progress, CancellationToken cancellationToken,
+        string? password = null)
     {
         try
         {
-            return Read(path, names, progress, cancellationToken);
+            return Read(path, names, progress, cancellationToken, password);
         }
         catch (Exception ex) when (Translate(ex) is { } translated)
         {
@@ -48,13 +52,16 @@ internal static class RarReader
     };
 
     private static ArchiveContents Read(
-        string path, NameReading names, IProgress<OpenProgress>? progress, CancellationToken cancellationToken)
+        string path, NameReading names, IProgress<OpenProgress>? progress, CancellationToken cancellationToken,
+        string? password)
     {
         var first = RarAccess.FirstVolume(path);
 
         // 選び直すときの候補のために、名前のバイト列を読むついでに覚えておく (#335)。RAR4 の Unicode の印の無い名前だけが通る
         var recorder = new NameBytesRecorder(names.Encoding);
-        using var session = RarAccess.Open(first, names, null, cancellationToken, recorder);
+
+        // 名前まで暗号化した RAR5 だけ、パスワードを渡して開く (#539)。中身だけを暗号化した書庫は、今までどおり渡さずに一覧を読む
+        using var session = OpenSession(first, names, password, cancellationToken, recorder);
 
         var builder = new ArchiveTreeBuilder(first);
         var entries = session.Entries;
@@ -119,13 +126,16 @@ internal static class RarReader
         progress?.Report(new OpenProgress(entries.Count, entries.Count));
 
         var layout = session.Layout;
+
+        // 名前まで暗号化した書庫は、読み直すたびに見出しの復号にパスワードが要る (#539)
         var contents = builder.Build(
             first, ArchiveFormat.Rar, TotalLength(layout.Volumes), encrypted,
-            requiresPassword: encrypted,
+            requiresPassword: encrypted || layout.HeaderEncrypted,
             isSelfExtracting: layout.Offset > 0,
             comment: Comment(layout, names));
 
         contents.Names = names;
+        contents.HeaderEncrypted = layout.HeaderEncrypted;
         contents.Links = linkTable;
         contents.Sequence = sequence.Build();
         if (!layout.IsRar5)
@@ -134,6 +144,30 @@ internal static class RarReader
         }
 
         return contents;
+    }
+
+    /// <summary>
+    /// 一覧を読むために開く。パスワードは、見出しが暗号化されているときだけ渡す (#539)。
+    /// </summary>
+    /// <remarks>
+    /// 中身だけを暗号化した書庫にパスワードを渡すと、鍵を作る回数の見積もりで断られることがある。今までどおり渡さずに開く。
+    /// </remarks>
+    private static RarSession OpenSession(
+        string first, NameReading names, string? password, CancellationToken cancellationToken, NameBytesRecorder recorder)
+    {
+        if (password is null)
+        {
+            return RarAccess.Open(first, names, null, cancellationToken, recorder);
+        }
+
+        try
+        {
+            return RarAccess.Open(first, names, null, cancellationToken, recorder);
+        }
+        catch (EncryptedHeaderException ex) when (ex.PasswordFormat == ArchiveFormat.Rar)
+        {
+            return RarAccess.Open(first, names, password, cancellationToken, recorder);
+        }
     }
 
     /// <summary>書庫のコメント。RAR5 は UTF-8、RAR4 は名前と同じ読み方で読む。</summary>

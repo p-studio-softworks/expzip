@@ -141,17 +141,30 @@ public sealed class RarPasswordTests : IDisposable
     }
 
     [Fact]
-    public void 名前まで暗号化した書庫は今までどおり開かない()
+    public void 名前まで暗号化したRAR4は今までどおり開かない()
     {
-        foreach (var name in new[] { "Rar.encrypted_filesAndHeader.rar", "Rar5.encrypted_filesAndHeader.rar" })
-        {
-            var archive = Sample(name);
-            Assert.Throws<EncryptedHeaderException>(() => Open(archive));
+        var archive = Sample("Rar.encrypted_filesAndHeader.rar");
+        var error = Assert.Throws<EncryptedHeaderException>(() => Open(archive));
+        Assert.True(error.IsRar4);
+        Assert.Null(error.PasswordFormat);
+        Assert.Throws<EncryptedHeaderException>(
+            () => ArchiveReader.Open(archive, NameReading.Default, null, CancellationToken.None, password: SamplePassword));
 
-            var check = Check(archive, SamplePassword);
-            Assert.Equal(PasswordCheck.Unreadable, check.Outcome);
-            Assert.Equal(Strings.Reason(new EncryptedHeaderException(new InvalidDataException())), check.Reason);
-        }
+        var check = Check(archive, SamplePassword);
+        Assert.Equal(PasswordCheck.Unreadable, check.Outcome);
+        Assert.Equal(Strings.Reason(new EncryptedHeaderException(new InvalidDataException(), isRar4: true)), check.Reason);
+        Assert.Contains("RAR4", check.Reason);
+    }
+
+    [Fact]
+    public void 名前まで暗号化したRAR5はパスワードを求め同じパスワードで確かめられる()
+    {
+        var archive = Sample("Rar5.encrypted_filesAndHeader.rar");
+        var error = Assert.Throws<EncryptedHeaderException>(() => Open(archive));
+        Assert.Equal(ArchiveFormat.Rar, error.PasswordFormat);
+
+        Assert.Equal(PasswordCheck.Correct, Check(archive, SamplePassword).Outcome);
+        Assert.Equal(PasswordCheck.Wrong, Check(archive, "wrong").Outcome);
     }
 
     // ---- RAR5 (組み立てた書庫) ----

@@ -114,16 +114,21 @@ internal static class RarAccess
     /// <param name="names">名前の読み方 (#335)。RAR4 の Unicode の印の無い名前だけが使う。</param>
     /// <param name="password">
     /// パスワード (#365)。一覧だけを読むときは渡さない。渡すときは、鍵を作る繰り返しの見積もりを、開く前に確かめる。
+    /// 名前まで暗号化した RAR5 では、見出しの復号にも使う。一覧を読むときも渡す (#539)。
     /// </param>
     /// <param name="cancellationToken">中断用。</param>
     /// <param name="recorder">名前のバイト列を覚えるもの (開くとき、#335)。</param>
     /// <exception cref="DamagedDataException">見出しが壊れている、または項目の数が合わない場合。</exception>
     /// <exception cref="ArchiveTooLargeException">パスワードを渡したときに、鍵を作る繰り返しが多すぎる場合も (#365)。</exception>
+    /// <exception cref="EncryptedHeaderException">名前まで暗号化した書庫で、開けないかパスワードを渡されていない場合 (#539)。</exception>
+    /// <exception cref="WrongPasswordException">名前まで暗号化した RAR5 で、見出しの確かめの値が合わない場合 (#539)。</exception>
+    /// <exception cref="WrongPasswordOrDamagedException">名前まで暗号化した RAR5 で、見出しの CRC が合わない場合 (#539)。</exception>
     public static RarSession Open(
         string path, NameReading names, string? password, CancellationToken cancellationToken,
         NameBytesRecorder? recorder = null)
     {
-        var layout = RarHeader.Read(FirstVolume(path), cancellationToken);
+        // 名前まで暗号化した RAR5 は、Expzip が見出しを復号して確かめてから SharpCompress に渡し、下の突き合わせにかける (#539)
+        var layout = RarHeader.Read(FirstVolume(path), cancellationToken, password);
 
         // 鍵は SharpCompress の中で作られ、その間は中断できない。読み始める前に断る。RAR4 はパスワードが長いほど時間が延びる
         if (password is not null)

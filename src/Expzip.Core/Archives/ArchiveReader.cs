@@ -54,7 +54,7 @@ internal static class ArchiveReader
                 ArchiveFormat.CabExe => CabReader.Open(path, progress, cancellationToken, format),
                 ArchiveFormat.SevenZip => SharpArchiveReader.Open(
                     path, format, NameReading.Default, progress, cancellationToken, password),
-                ArchiveFormat.Rar => RarReader.Open(path, names, progress, cancellationToken),
+                ArchiveFormat.Rar => RarReader.Open(path, names, progress, cancellationToken, password),
                 ArchiveFormat.Tar => SharpArchiveReader.Open(path, format, names, progress, cancellationToken),
                 ArchiveFormat.GZip or ArchiveFormat.BZip2 or ArchiveFormat.Xz or ArchiveFormat.Zstandard
                     => CompressedFile.Open(path, format, progress, cancellationToken),

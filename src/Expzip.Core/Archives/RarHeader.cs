@@ -95,6 +95,15 @@ internal sealed class RarLayout
     /// 鍵を作る回数の見積もりに使う。
     /// </summary>
     public IReadOnlyList<IReadOnlyList<RarCrypt>> KeyParts { get; init; } = [];
+
+    /// <summary>
+    /// 名前まで暗号化した RAR5 の、分割ファイルごとの暗号化の見出しの記録 (#539)。鍵を作る回数の見積もりに使う。
+    /// 見出しが暗号化されていなければ空。
+    /// </summary>
+    public IReadOnlyList<RarCrypt> HeaderKeyParts { get; init; } = [];
+
+    /// <summary>名前まで暗号化した RAR5 を、パスワードで復号して読んだか (#539)。</summary>
+    public bool HeaderEncrypted => HeaderKeyParts.Count > 0;
 }
 
 /// <summary>RAR の見出しを、SharpCompress に渡す前に自分で読む (#336)。</summary>
@@ -114,6 +123,13 @@ internal sealed class RarLayout
 /// </list>
 /// <para>
 /// 読むのは見出しだけで、中身は読み飛ばす。見出しの CRC が合わないもの、長さが書庫を超えるものは壊れているとする。
+/// </para>
+/// <para>
+/// 名前まで暗号化した RAR5 (#539) は、暗号化の見出しの塩・回数・確かめの値を読み、パスワードを渡されたら Expzip が後ろの見出しを
+/// 復号して、同じ確かめをすべてかける。確かめの値があれば先に照らし、合わなければパスワードが違うと言い切る
+/// (<see cref="WrongPasswordException"/>)。無ければ、CRC が合わないときに、間違いと壊れを見分けずに
+/// <see cref="WrongPasswordOrDamagedException"/> にする。パスワードを渡されなければ、形式を付けた <see cref="EncryptedHeaderException"/>
+/// で知らせ、画面が尋ねる。RAR4 と、暗号の版を知らない RAR5 は、今までどおり開かない。
 /// </para>
 /// </remarks>
 internal static class RarHeader
@@ -237,13 +253,33 @@ internal static class RarHeader
     /// </summary>
     /// <param name="firstVolume">最初の分割ファイル (分割していなければ書庫そのもの)。</param>
     /// <param name="cancellationToken">中断用。</param>
+    /// <param name="password">名前まで暗号化した RAR5 で、見出しの復号に使うパスワード (#539)。</param>
     /// <exception cref="DamagedDataException">見出しが壊れている場合。</exception>
     /// <exception cref="ArchiveTooLargeException">
     /// 項目が多すぎる、辞書が大きすぎる場合。パスワードから鍵を作る繰り返しの回数が上限を超える項目がある場合も (#365)。
     /// </exception>
-    /// <exception cref="EncryptedHeaderException">名前まで暗号化した書庫の場合。</exception>
+    /// <exception cref="EncryptedHeaderException">
+    /// 名前まで暗号化した書庫の場合。RAR5 でパスワードを渡されていなければ <see cref="EncryptedHeaderException.PasswordFormat"/> が立つ (#539)。
+    /// </exception>
+    /// <exception cref="WrongPasswordException">名前まで暗号化した RAR5 で、確かめの値がパスワードに合わない場合 (#539)。</exception>
+    /// <exception cref="WrongPasswordOrDamagedException">
+    /// 名前まで暗号化した RAR5 で、確かめの値が無く、復号した見出しの CRC が合わない場合 (#539)。
+    /// </exception>
     /// <exception cref="MissingVolumeException">分割の途中が欠けている場合。</exception>
-    public static RarLayout Read(string firstVolume, CancellationToken cancellationToken)
+    public static RarLayout Read(string firstVolume, CancellationToken cancellationToken, string? password = null)
+    {
+        var keys = new HeaderKeys(password);
+        try
+        {
+            return Read(firstVolume, keys, cancellationToken);
+        }
+        finally
+        {
+            keys.Clear();
+        }
+    }
+
+    private static RarLayout Read(string firstVolume, HeaderKeys keys, CancellationToken cancellationToken)
     {
         var volumes = new List<string> { firstVolume };
         var items = new List<RarItem>();
@@ -272,7 +308,7 @@ internal static class RarHeader
             }
 
             stream.Position = index == 0 ? offset : 0;
-            var reader = new HeaderReader(stream, cancellationToken);
+            var reader = new HeaderReader(stream, cancellationToken) { Keys = keys };
             var parts = new List<RarCrypt>();
             keyParts.Add(parts);
             var result = reader.ReadVolume(items, parts, ref maxDictionary, ref nameBytes, ref comment);
@@ -287,9 +323,17 @@ internal static class RarHeader
                 throw new DamagedDataException(new InvalidDataException("RAR volumes differ in version."));
             }
 
+            // 尋ねても開けないもの。RAR4 と、暗号の版を知らない RAR5 (#539)
             if (result.EncryptedHeaders)
             {
-                throw new EncryptedHeaderException(new InvalidDataException("RAR headers are encrypted."));
+                throw new EncryptedHeaderException(
+                    new InvalidDataException("RAR headers are encrypted."), isRar4: !result.IsRar5);
+            }
+
+            // 名前まで暗号化した RAR5 は、どの分割ファイルも暗号化の見出しで始まる。混ざっていれば読み違えている
+            if (index > 0 && keys.Parts.Count > 0 && keys.Parts.Count != index + 1)
+            {
+                throw new DamagedDataException(new InvalidDataException("RAR volumes differ in header encryption."));
             }
 
             CheckBudget(items.Count, nameBytes);
@@ -340,7 +384,39 @@ internal static class RarHeader
             Comment = comment,
             CommentIsUtf8 = rar5,
             KeyParts = keyParts,
+            HeaderKeyParts = [.. keys.Parts],
         };
+    }
+
+    /// <summary>
+    /// 名前まで暗号化した RAR5 の見出しの鍵 (#539)。1 回の <see cref="Read(string, CancellationToken, string?)"/> のあいだだけ持ち、
+    /// 終えたら消す。分割ファイルが同じ塩と回数なら、鍵は 1 回だけ作る。
+    /// </summary>
+    private sealed class HeaderKeys(string? password)
+    {
+        public string? Password => password;
+
+        /// <summary>確かめの値を作る。</summary>
+        public RarEncryption.KeyRing? Ring { get; } = password is null ? null : new RarEncryption.KeyRing(password);
+
+        /// <summary>塩と回数の組ごとの、見出しを解く鍵。</summary>
+        public Dictionary<string, byte[]> AesKeys { get; } = new(StringComparer.Ordinal);
+
+        /// <summary>分割ファイルごとの暗号化の見出しの記録。</summary>
+        public List<RarCrypt> Parts { get; } = [];
+
+        /// <summary>ここまでに数えた、鍵を作る繰り返しの回数。</summary>
+        public long Rounds { get; set; }
+
+        public void Clear()
+        {
+            foreach (var key in AesKeys.Values)
+            {
+                System.Security.Cryptography.CryptographicOperations.ZeroMemory(key);
+            }
+
+            AesKeys.Clear();
+        }
     }
 
     /// <summary>
@@ -368,6 +444,15 @@ internal static class RarHeader
     private sealed class HeaderReader(Stream stream, CancellationToken cancellationToken)
     {
         private readonly long _length = stream.Length;
+
+        /// <summary>名前まで暗号化した RAR5 の、暗号化の見出しより後ろの見出しを解く鍵 (#539)。</summary>
+        private byte[]? _headerKey;
+
+        /// <summary>見出しを解くパスワードを、確かめの値で確かめてあるか (#539)。</summary>
+        private bool _headerChecked;
+
+        /// <summary>名前まで暗号化した RAR5 の見出しの鍵 (#539)。自己解凍の RAR の本体を探すときは無い。</summary>
+        public HeaderKeys? Keys { get; init; }
 
         /// <summary>しるしから始まる 1 個の分割ファイルを読む。</summary>
         /// <param name="items">項目を足す先。</param>
@@ -411,6 +496,31 @@ internal static class RarHeader
                 return null;
             }
 
+            var (all, sizeLength) = _headerKey is null ? ReadPlainRar5Header() : ReadEncryptedRar5Header(_headerKey);
+            var data = all[sizeLength..];
+            var at = 0;
+            var type = (int)ReadVint(data, ref at);
+            var flags = ReadVint(data, ref at);
+            var extraLength = (flags & 0x1) != 0 ? ReadVint(data, ref at) : 0;
+            var dataSize = (flags & 0x2) != 0 ? ReadVint(data, ref at) : 0;
+
+            if (extraLength > (ulong)data.Length)
+            {
+                throw Damaged("RAR5 extra area is too long.");
+            }
+
+            var extraStart = data.Length - (int)extraLength;
+            if (extraStart < at)
+            {
+                throw Damaged("RAR5 extra area overlaps the header.");
+            }
+
+            return new Rar5Header(data, type, flags, dataSize, at, extraStart, (int)extraLength);
+        }
+
+        /// <summary>暗号化されていない見出しを読む。長さ (vint) から後ろと、長さのバイト数を返す。CRC を確かめる。</summary>
+        private (byte[] All, int SizeLength) ReadPlainRar5Header()
+        {
             Span<byte> crcBytes = stackalloc byte[4];
             stream.ReadExactly(crcBytes);
             var expected = BinaryPrimitives.ReadUInt32LittleEndian(crcBytes);
@@ -433,25 +543,195 @@ internal static class RarHeader
                 throw Damaged("RAR5 header CRC mismatch.");
             }
 
-            var data = all[sizeLength..];
-            var at = 0;
-            var type = (int)ReadVint(data, ref at);
+            return (all, sizeLength);
+        }
+
+        /// <summary>
+        /// 暗号化された見出しを 1 個読む (#539)。16 バイトの初期化ベクトルの後ろに、CRC から始まる見出しを AES-256 (CBC) で
+        /// 暗号化したものが、16 バイトの倍数に埋めて並ぶ (RAR 5.0 の書庫の決まり)。
+        /// </summary>
+        /// <remarks>
+        /// 先頭の 16 バイトを解いて長さを読み、残りを解いて CRC を確かめる。長さがおかしいとき、書庫を超えるとき、CRC が合わないときは、
+        /// 確かめの値でパスワードを確かめてあれば壊れているとし、確かめていなければ間違いと壊れを見分けない。
+        /// 見出しの後ろのデータは、見出しの暗号化の外にある (ファイルの中身は、そのファイルの暗号化の記録で暗号化されている)。
+        /// </remarks>
+        private (byte[] All, int SizeLength) ReadEncryptedRar5Header(byte[] key)
+        {
+            const int block = 16;
+            if (_length - stream.Position < block * 2)
+            {
+                throw HeaderMismatch("RAR5 encrypted header is truncated.");
+            }
+
+            var iv = new byte[block];
+            stream.ReadExactly(iv);
+            var first = new byte[block];
+            stream.ReadExactly(first);
+
+            using var aes = System.Security.Cryptography.Aes.Create();
+            aes.Key = key;
+            var plainFirst = aes.DecryptCbc(first, iv, System.Security.Cryptography.PaddingMode.None);
+
+            var expected = BinaryPrimitives.ReadUInt32LittleEndian(plainFirst);
+
+            // 長さ (vint) は、先頭の 16 バイトの中に収まる (2 MB までなら 3 バイト)
+            ulong size = 0;
+            var sizeLength = 0;
+            for (var shift = 0; ; shift += 7)
+            {
+                if (4 + sizeLength >= block || shift >= 70)
+                {
+                    throw HeaderMismatch("RAR5 encrypted header size is invalid.");
+                }
+
+                var b = plainFirst[4 + sizeLength++];
+                size |= (ulong)(b & 0x7F) << shift;
+                if ((b & 0x80) == 0)
+                {
+                    break;
+                }
+            }
+
+            var total = 4L + sizeLength + (long)Math.Min(size, (ulong)int.MaxValue);
+            var padded = (total + block - 1) / block * block;
+            if (size == 0 || size > MaxRar5HeaderSize || padded - block > _length - stream.Position)
+            {
+                throw HeaderMismatch("RAR5 encrypted header size is invalid.");
+            }
+
+            var plain = new byte[padded];
+            plainFirst.CopyTo(plain, 0);
+            if (padded > block)
+            {
+                var rest = new byte[padded - block];
+                stream.ReadExactly(rest);
+                aes.DecryptCbc(rest, first, plain.AsSpan(block), System.Security.Cryptography.PaddingMode.None);
+            }
+
+            var all = plain.AsSpan(4, sizeLength + (int)size).ToArray();
+            if (Crc(all) != expected)
+            {
+                throw HeaderMismatch("RAR5 header CRC mismatch.");
+            }
+
+            return (all, sizeLength);
+        }
+
+        /// <summary>
+        /// 暗号化された見出しが読めない (#539)。確かめの値でパスワードを確かめてあれば壊れている。確かめていなければ、間違いと壊れを
+        /// 見分けない。
+        /// </summary>
+        private Exception HeaderMismatch(string message)
+            => _headerChecked
+                ? Damaged(message)
+                : new WrongPasswordOrDamagedException(new InvalidDataException(message));
+
+        /// <summary>
+        /// 暗号化の見出しを読む (#539)。版、印、回数 (1 バイト)、塩 (16 バイト)、印があれば確かめの値 (8 バイト) とその検査の値
+        /// (SHA-256 の頭 4 バイト)。版が 0 (AES-256) でなければ <see langword="null"/>。
+        /// </summary>
+        /// <exception cref="ArchiveTooLargeException">回数が上限を超える場合。</exception>
+        private static RarCrypt? ParseRar5HeaderCrypt(Rar5Header header)
+        {
+            var data = header.Data;
+            var at = header.Body;
+            var end = header.ExtraStart;
+            var version = ReadVint(data, ref at);
             var flags = ReadVint(data, ref at);
-            var extraLength = (flags & 0x1) != 0 ? ReadVint(data, ref at) : 0;
-            var dataSize = (flags & 0x2) != 0 ? ReadVint(data, ref at) : 0;
 
-            if (extraLength > (ulong)data.Length)
+            if (version != 0)
             {
-                throw Damaged("RAR5 extra area is too long.");
+                return null;
             }
 
-            var extraStart = data.Length - (int)extraLength;
-            if (extraStart < at)
+            if (at + 1 + 16 > end)
             {
-                throw Damaged("RAR5 extra area overlaps the header.");
+                throw Damaged("RAR5 archive encryption header is too short.");
             }
 
-            return new Rar5Header(data, type, flags, dataSize, at, extraStart, (int)extraLength);
+            var power = data[at++];
+            var salt = data.AsSpan(at, 16).ToArray();
+            at += 16;
+
+            if (power > MaxKeyPower)
+            {
+                throw new ArchiveTooLargeException(ArchiveLimit.KeyDerivation);
+            }
+
+            byte[]? check = null;
+            if ((flags & 0x1) != 0)
+            {
+                if (at + 8 + 4 > end)
+                {
+                    throw Damaged("RAR5 password check is too short.");
+                }
+
+                var value = data.AsSpan(at, 8);
+                if (System.Security.Cryptography.SHA256.HashData(value).AsSpan(0, 4).SequenceEqual(data.AsSpan(at + 8, 4)))
+                {
+                    check = value.ToArray();
+                }
+            }
+
+            return new RarCrypt(IsRar5: true, power, salt, check, HashMac: false, Supported: true);
+        }
+
+        /// <summary>
+        /// 暗号化の見出しのあとの見出しを解く用意をする (#539)。
+        /// </summary>
+        /// <remarks>
+        /// 鍵を作る前に、回数を数える。分割ファイルごとに SharpCompress が 1 回作り、Expzip は塩と回数の組ごとに、見出しを解く鍵を 1 回と、
+        /// 確かめの値があれば確かめの値を作る 2 回 (<see cref="RarEncryption.Derive"/>) を作る。パスワードが無ければここで知らせる。
+        /// 確かめの値があれば、鍵を作る前に照らし、合わなければパスワードが違うと言い切る。
+        /// </remarks>
+        private void StartEncryptedHeaders(RarCrypt crypt)
+        {
+            var keys = Keys ?? throw Damaged("RAR5 headers are encrypted.");
+            var id = $"{crypt.Power}:{Convert.ToHexString(crypt.Salt!)}";
+            var known = keys.AesKeys.ContainsKey(id) || keys.Parts.Any(p => $"{p.Power}:{Convert.ToHexString(p.Salt!)}" == id);
+
+            var rounds = 1L << crypt.Power;
+            if (!known)
+            {
+                rounds += (1L << crypt.Power) + (crypt.Check is null ? 0 : 2L << crypt.Power);
+            }
+
+            keys.Rounds += rounds;
+            if (keys.Rounds > RarEncryption.MaxKeyRounds)
+            {
+                throw new ArchiveTooLargeException(ArchiveLimit.KeyDerivation);
+            }
+
+            keys.Parts.Add(crypt);
+
+            if (keys.Password is not { } password)
+            {
+                throw new EncryptedHeaderException(new InvalidDataException("RAR headers are encrypted."), ArchiveFormat.Rar);
+            }
+
+            if (crypt.Check is not null && !keys.Ring!.Matches(crypt))
+            {
+                throw new WrongPasswordException(new System.Security.Cryptography.CryptographicException());
+            }
+
+            if (!keys.AesKeys.TryGetValue(id, out var key))
+            {
+                var bytes = Encoding.UTF8.GetBytes(password);
+                try
+                {
+                    key = System.Security.Cryptography.Rfc2898DeriveBytes.Pbkdf2(
+                        bytes, crypt.Salt!, 1 << crypt.Power, System.Security.Cryptography.HashAlgorithmName.SHA256, 32);
+                }
+                finally
+                {
+                    System.Security.Cryptography.CryptographicOperations.ZeroMemory(bytes);
+                }
+
+                keys.AesKeys[id] = key;
+            }
+
+            _headerKey = key;
+            _headerChecked = crypt.Check is not null;
         }
 
         private VolumeResult ReadRar5(
@@ -461,9 +741,11 @@ internal static class RarHeader
             var more = false;
             var sawEnd = false;
             var lastSplitAfter = false;
+            var headers = 0;
 
             while (TryReadRar5Header() is { } header)
             {
+                headers++;
                 switch (header.Type)
                 {
                     case 1: // 書庫の見出し
@@ -523,7 +805,22 @@ internal static class RarHeader
                     }
 
                     case 4: // 暗号化の見出し。これより後ろは暗号化されている
-                        return new VolumeResult(true, solid, EncryptedHeaders: true, MoreVolumes: false, NewNaming: true);
+                    {
+                        // 暗号の版を知らないもの、2 回目の暗号化の見出しは、今までどおり開かない (#539)
+                        if (_headerKey is not null || ParseRar5HeaderCrypt(header) is not { } crypt)
+                        {
+                            return new VolumeResult(true, solid, EncryptedHeaders: true, MoreVolumes: false, NewNaming: true);
+                        }
+
+                        // 暗号化の見出しは、しるしの直後に置く決まり。前に暗号化されていない見出しがあれば読み違えている
+                        if (headers > 1)
+                        {
+                            throw Damaged("RAR5 archive encryption header is not first.");
+                        }
+
+                        StartEncryptedHeaders(crypt);
+                        break;
+                    }
 
                     case 5: // 書庫の終わり
                     {
