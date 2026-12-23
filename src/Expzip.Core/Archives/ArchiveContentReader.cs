@@ -179,8 +179,8 @@ internal static class ArchiveContentReader
                                                && SevenZipEncryption.IsWrongOrDamaged(ex))
                     {
                         // 塊を読み進められない。どの項目とは言えず、パスワードの間違いと壊れも見分けられない (#365、7z と同じ)。
-                        // RAR4 で ASCII 以外の文字を含むパスワードなら、対応していないと言う
-                        throw new WrongPasswordOrDamagedException(ex, !session.Layout.IsRar5 && keys.NonAscii);
+                        // RAR4 で SharpCompress が正しく扱えないパスワードなら、対応していないと言う (#547)
+                        throw new WrongPasswordOrDamagedException(ex, !session.Layout.IsRar5 && keys.Rar4Unsupported);
                     }
 
                     if (!moved)

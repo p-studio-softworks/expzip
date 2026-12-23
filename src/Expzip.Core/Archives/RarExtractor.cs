@@ -383,8 +383,8 @@ internal static class RarExtractor
             }
             else
             {
-                // RAR4 で ASCII 以外の文字を含むパスワードなら、対応していないと言う
-                state.FailWrongPasswordOrDamaged(name, !session.Layout.IsRar5 && keys.NonAscii);
+                // RAR4 で SharpCompress が正しく扱えないパスワードなら、対応していないと言う (#547)
+                state.FailWrongPasswordOrDamaged(name, !session.Layout.IsRar5 && keys.Rar4Unsupported);
             }
         }
         catch (Exception ex) when (ex is SharpCompressException or IOException or InvalidDataException

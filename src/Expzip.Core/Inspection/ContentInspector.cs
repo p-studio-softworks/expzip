@@ -41,11 +41,11 @@ internal static class ContentInspector
     public readonly record struct Counts(int Checked, int Scanned);
 
     /// <summary>
-    /// パスワードを渡した 7z と RAR の中身を読めなかったときの検査の理由 (#365)。RAR4 を ASCII 以外の文字を含むパスワードで読んだときは、
-    /// 対応していないと言う。
+    /// パスワードを渡した 7z と RAR の中身を読めなかったときの検査の理由 (#365)。RAR4 を SharpCompress が正しく扱えないパスワード
+    /// (ASCII 以外の文字を含むものか、29 文字以上のもの) で読んだときは、対応していないと言う (#547)。
     /// </summary>
     private static string Inspected(WrongPasswordOrDamagedException ex)
-        => ex.Rar4NonAsciiPassword ? Strings.Rar4NonAsciiPasswordInspected : Strings.WrongPasswordOrDamagedInspected;
+        => ex.Rar4UnsupportedPassword ? Strings.Rar4UnsupportedPasswordInspected : Strings.WrongPasswordOrDamagedInspected;
 
     public static Counts Inspect(InspectionContext context)
     {

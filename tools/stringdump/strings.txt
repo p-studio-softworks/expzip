@@ -289,10 +289,10 @@ AskPasswordAgainOrDamaged (archiveName: 資料.zip)
   en  That password is not correct, or the archive is damaged.
       | Enter the password for "⟦資料.zip⟧".
 
-AskPasswordAgainRar4NonAscii (archiveName: 資料.zip)
-  ja  この書庫は古い形式 (RAR4) のため、半角の英数字と記号以外の文字を含むパスワードには対応していません。
+AskPasswordAgainRar4Unsupported (archiveName: 資料.zip)
+  ja  この書庫は古い形式 (RAR4) のため、半角の英数字と記号以外の文字を含むパスワードと、29 文字以上のパスワードには対応していません。
       | 「⟦資料.zip⟧」のパスワードを入力してください。
-  en  This archive is in an older format (RAR4), so passwords that contain characters other than ASCII letters, numbers, and symbols are not supported.
+  en  This archive is in an older format (RAR4), so passwords that contain characters other than ASCII letters, numbers, and symbols, and passwords of 29 or more characters, are not supported.
       | Enter the password for "⟦資料.zip⟧".
 
 AttributeTags (attributes: None)
@@ -2393,13 +2393,13 @@ Plural (count: 1048576, singular: 見本, plural: 見本)
   ja  ⟦見本⟧
   en  ⟦見本⟧
 
-Rar4NonAsciiPassword
-  ja  この書庫は古い形式 (RAR4) のため、半角の英数字と記号以外の文字を含むパスワードには対応していません。もう一度操作すると、パスワードを入力し直せます。
-  en  This archive is in an older format (RAR4), so passwords that contain characters other than ASCII letters, numbers, and symbols are not supported. If you try the operation again, you can enter the password again.
+Rar4UnsupportedPassword
+  ja  この書庫は古い形式 (RAR4) のため、半角の英数字と記号以外の文字を含むパスワードと、29 文字以上のパスワードには対応していません。もう一度操作すると、パスワードを入力し直せます。
+  en  This archive is in an older format (RAR4), so passwords that contain characters other than ASCII letters, numbers, and symbols, and passwords of 29 or more characters, are not supported. If you try the operation again, you can enter the password again.
 
-Rar4NonAsciiPasswordInspected
-  ja  古い形式 (RAR4) のため、半角の英数字と記号以外の文字を含むパスワードには対応していません
-  en  older format (RAR4), so passwords that contain characters other than ASCII letters, numbers, and symbols are not supported
+Rar4UnsupportedPasswordInspected
+  ja  古い形式 (RAR4) のため、半角の英数字と記号以外の文字を含むパスワードと、29 文字以上のパスワードには対応していません
+  en  older format (RAR4), so passwords that contain characters other than ASCII letters, numbers, and symbols, and passwords of 29 or more characters, are not supported
 
 ReadCancelled
   ja  読み込みを中断しました

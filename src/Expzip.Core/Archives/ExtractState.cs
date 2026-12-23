@@ -52,10 +52,13 @@ internal sealed class ExtractState(
     /// 7z では 2 つを見分けられないので、1 つの理由で出す。
     /// </summary>
     /// <param name="name">失敗にする名前。</param>
-    /// <param name="rar4NonAsciiPassword">RAR4 を ASCII 以外の文字を含むパスワードで読んだか。理由を「対応していません」にする (#365)。</param>
-    public void FailWrongPasswordOrDamaged(string name, bool rar4NonAsciiPassword = false)
+    /// <param name="rar4UnsupportedPassword">
+    /// RAR4 を、SharpCompress が正しく扱えないパスワード (ASCII 以外の文字を含むものか、29 文字以上のもの) で読んだか。
+    /// 理由を「対応していません」にする (#365、#547)。
+    /// </param>
+    public void FailWrongPasswordOrDamaged(string name, bool rar4UnsupportedPassword = false)
     {
-        _failed.Add((name, rar4NonAsciiPassword ? Strings.Rar4NonAsciiPassword : Strings.WrongPasswordOrDamaged));
+        _failed.Add((name, rar4UnsupportedPassword ? Strings.Rar4UnsupportedPassword : Strings.WrongPasswordOrDamaged));
         _passwordMismatch = true;
     }
 
@@ -162,7 +165,7 @@ internal sealed class ExtractState(
         catch (Exception ex) when (PasswordGiven && encrypted && IsReadSideFailure(ex))
         {
             // 読めなかったものは残さない (AtomicFile が消す)。パスワードの間違いと壊れは見分けられない (#365)
-            FailWrongPasswordOrDamaged(key, ex is WrongPasswordOrDamagedException { Rar4NonAsciiPassword: true });
+            FailWrongPasswordOrDamaged(key, ex is WrongPasswordOrDamagedException { Rar4UnsupportedPassword: true });
         }
         catch (Exception ex) when (ex is System.Security.Cryptography.CryptographicException
                                    or SharpCompress.Common.CryptographicException)

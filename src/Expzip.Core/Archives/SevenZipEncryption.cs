@@ -212,32 +212,32 @@ internal static class SevenZipEncryption
     /// 7z と RAR で使う。
     /// </summary>
     /// <param name="open">中身を開くもの。</param>
-    /// <param name="rar4NonAsciiPassword">
-    /// RAR4 の項目を、ASCII 以外の文字を含むパスワードで読むか。失敗をすべて
-    /// <see cref="WrongPasswordOrDamagedException.Rar4NonAsciiPassword"/> の付いたものにする (#365)。
+    /// <param name="rar4UnsupportedPassword">
+    /// RAR4 の項目を、SharpCompress が正しく扱えないパスワード (ASCII 以外の文字を含むものか、29 文字以上のもの) で読むか。失敗をすべて
+    /// <see cref="WrongPasswordOrDamagedException.Rar4UnsupportedPassword"/> の付いたものにする (#365、#547)。
     /// </param>
-    public static Stream OpenWatched(Func<Stream> open, bool rar4NonAsciiPassword = false)
+    public static Stream OpenWatched(Func<Stream> open, bool rar4UnsupportedPassword = false)
     {
         try
         {
-            return new WatchedStream(open(), rar4NonAsciiPassword);
+            return new WatchedStream(open(), rar4UnsupportedPassword);
         }
         catch (Exception ex) when (IsWrongOrDamaged(ex) || ex is WrongPasswordOrDamagedException)
         {
-            throw Relabel(ex, rar4NonAsciiPassword);
+            throw Relabel(ex, rar4UnsupportedPassword);
         }
     }
 
     /// <summary>失敗を <see cref="WrongPasswordOrDamagedException"/> にそろえる。既にそうなっていれば、RAR4 の印だけを足す。</summary>
-    private static WrongPasswordOrDamagedException Relabel(Exception ex, bool rar4NonAsciiPassword)
+    private static WrongPasswordOrDamagedException Relabel(Exception ex, bool rar4UnsupportedPassword)
         => ex is WrongPasswordOrDamagedException wrong
-            ? wrong.Rar4NonAsciiPassword || !rar4NonAsciiPassword
+            ? wrong.Rar4UnsupportedPassword || !rar4UnsupportedPassword
                 ? wrong
-                : new WrongPasswordOrDamagedException(wrong.InnerException ?? wrong, rar4NonAsciiPassword: true)
-            : new WrongPasswordOrDamagedException(ex, rar4NonAsciiPassword);
+                : new WrongPasswordOrDamagedException(wrong.InnerException ?? wrong, rar4UnsupportedPassword: true)
+            : new WrongPasswordOrDamagedException(ex, rar4UnsupportedPassword);
 
     /// <summary>読んでいる途中と閉じるときの失敗を、<see cref="WrongPasswordOrDamagedException"/> にそろえる流れ。</summary>
-    private sealed class WatchedStream(Stream inner, bool rar4NonAsciiPassword) : Stream
+    private sealed class WatchedStream(Stream inner, bool rar4UnsupportedPassword) : Stream
     {
         private bool _failed;
 
@@ -264,7 +264,7 @@ internal static class SevenZipEncryption
             catch (Exception ex) when (IsWrongOrDamaged(ex) || ex is WrongPasswordOrDamagedException)
             {
                 _failed = true;
-                throw Relabel(ex, rar4NonAsciiPassword);
+                throw Relabel(ex, rar4UnsupportedPassword);
             }
         }
 
@@ -291,7 +291,7 @@ internal static class SevenZipEncryption
                     // 読む途中で失敗していれば、その例外を上書きしない
                     if (!_failed)
                     {
-                        throw Relabel(ex, rar4NonAsciiPassword);
+                        throw Relabel(ex, rar4UnsupportedPassword);
                     }
                 }
             }
@@ -306,13 +306,13 @@ internal static class SevenZipEncryption
 /// </summary>
 /// <remarks>文は固定にする。パスワードも元の例外の文も入れない。</remarks>
 /// <param name="inner">元の例外。</param>
-/// <param name="rar4NonAsciiPassword">
-/// RAR4 の項目を、ASCII 以外の文字を含むパスワードで読んだか (#365)。SharpCompress は RAR4 のパスワードを UTF-8 のバイト列で扱うので、
-/// 正しいパスワードでも合わない。理由の文を変える。
+/// <param name="rar4UnsupportedPassword">
+/// RAR4 の項目を、SharpCompress が正しく扱えないパスワード (ASCII 以外の文字を含むものか、29 文字以上のもの) で読んだか (#365、#547)。
+/// 正しいパスワードでも合わないので、理由の文を変える。
 /// </param>
-internal sealed class WrongPasswordOrDamagedException(Exception inner, bool rar4NonAsciiPassword = false)
+internal sealed class WrongPasswordOrDamagedException(Exception inner, bool rar4UnsupportedPassword = false)
     : IOException("The password is not correct, or the archive is damaged.", inner)
 {
-    /// <summary>RAR4 の項目を、ASCII 以外の文字を含むパスワードで読んだか (#365)。</summary>
-    public bool Rar4NonAsciiPassword => rar4NonAsciiPassword;
+    /// <summary>RAR4 の項目を、SharpCompress が正しく扱えないパスワードで読んだか (#365、#547)。</summary>
+    public bool Rar4UnsupportedPassword => rar4UnsupportedPassword;
 }

@@ -110,6 +110,7 @@ Stop-Expzip $app
 Section 'RAR4 で日本語のパスワード'
 # 見本は Core のテストの Rar4Sample で作った RAR4 (a.txt を、パスワード「パスワード」の AES-128 で格納したもの)。
 # SharpCompress は RAR4 のパスワードを UTF-8 で扱うので、正しくても合わない。違うとは言わず、対応していないと言う
+# (29 文字以上のパスワードも同じ文になる。#547。見分けはコアのテストで確かめる)
 $rar4 = Join-Path $script:Work 'japanese.rar'
 Copy-Item (Join-Path $PSScriptRoot '..\fixtures\rar4_japanese_password.rar') $rar4
 $app = Start-Expzip @($rar4)
@@ -123,7 +124,7 @@ $dialog = Find-Window $app 'パスワード'
 Check '合わないので尋ね直す' ($null -ne $dialog)
 if ($dialog) {
     $prompt = ((ByType $dialog $script:ControlType::Text | ForEach-Object { $_.Current.Name }) -join "`n").Replace("`r`n", "`n")
-    Check '対応していないと言う' ($prompt -match [regex]::Escape('この書庫は古い形式 (RAR4) のため、半角の英数字と記号以外の文字を含むパスワードには対応していません。')) $prompt
+    Check '対応していないと言う' ($prompt -match [regex]::Escape('この書庫は古い形式 (RAR4) のため、半角の英数字と記号以外の文字を含むパスワードと、29 文字以上のパスワードには対応していません。')) $prompt
     Check '違うか壊れているとは言わない' ($prompt -notmatch 'パスワードが違う') $prompt
     Check '尋ね直すときも名前を出す' ($prompt -match '「japanese\.rar」のパスワードを入力してください。') $prompt
     $dialog.SetFocus()

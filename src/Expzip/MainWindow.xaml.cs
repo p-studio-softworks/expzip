@@ -2808,13 +2808,13 @@ public partial class MainWindow : Window
         // 前の確かめで、パスワードの間違いと書庫の壊れを見分けられなかったか (7z と、確かめの値の無い RAR、#365)
         var maybeDamaged = false;
 
-        // 前の確かめが、RAR4 を ASCII 以外の文字を含むパスワードで確かめて合わなかったか (#365)
-        var rar4NonAscii = false;
+        // 前の確かめが、RAR4 を SharpCompress が正しく扱えないパスワードで確かめて合わなかったか (#365、#547)
+        var rar4Unsupported = false;
 
         for (var retry = false; ; retry = true)
         {
             var dialog = PasswordDialog.Ask(
-                this, name, retry, maybeDamaged, ArchivePasswords.MaxLengthFor(format), rar4NonAscii);
+                this, name, retry, maybeDamaged, ArchivePasswords.MaxLengthFor(format), rar4Unsupported);
             if (dialog.ShowDialog() != true || dialog.Password is not { } password)
             {
                 return null;
@@ -2824,7 +2824,7 @@ public partial class MainWindow : Window
             // 書き出される。始める前に確かめる
             var check = ArchivePasswords.Check(archivePath, format, password, reading, scope);
             maybeDamaged = check.MaybeDamaged;
-            rar4NonAscii = check.Rar4NonAsciiPassword;
+            rar4Unsupported = check.Rar4UnsupportedPassword;
             switch (check.Outcome)
             {
                 case PasswordCheck.Correct:
