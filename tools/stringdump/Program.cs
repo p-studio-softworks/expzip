@@ -464,10 +464,10 @@ IEnumerable<object?> Alternates(ParameterInfo parameter)
         yield return Activator.CreateInstance(sizeUnknown, [false]);
         yield return Activator.CreateInstance(sizeUnknown, [true]);
 
-        // 名前まで暗号化した書庫 (7z、RAR)
-        yield return Activator.CreateInstance(
-            assembly.GetType("Expzip.Archives.EncryptedHeaderException", throwOnError: true)!,
-            new InvalidDataException("Encrypted headers."));
+        // 名前まで暗号化した書庫 (7z、RAR)。RAR4 は別の文で断る (#539)。省ける引数も、型の名前から作るときは渡す
+        var encryptedHeader = assembly.GetType("Expzip.Archives.EncryptedHeaderException", throwOnError: true)!;
+        yield return Activator.CreateInstance(encryptedHeader, new InvalidDataException("Encrypted headers."), null, false);
+        yield return Activator.CreateInstance(encryptedHeader, new InvalidDataException("Encrypted headers."), null, true);
 
         // リンクと同じ名前のフォルダーの中に項目ができる書き換え (#366)
         yield return Activator.CreateInstance(

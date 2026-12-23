@@ -2501,6 +2501,11 @@ Reason (error: Expzip.Archives.EncryptedHeaderException: Encrypted headers.
    --- End of inner exception stack trace ---)
   ja  ファイル名まで暗号化された書庫は開けません。
   en  Archives with encrypted file names cannot be opened.
+Reason (error: Expzip.Archives.EncryptedHeaderException: Encrypted headers.
+ ---> System.IO.InvalidDataException: Encrypted headers.
+   --- End of inner exception stack trace ---)
+  ja  この書庫は古い形式 (RAR4) で、ファイル名まで暗号化されているため開けません。
+  en  This archive is in an old format (RAR4) and its file names are encrypted, so it cannot be opened.
 Reason (error: Expzip.Archives.LinkOverlapException: A link would overlap a folder in the archive.)
   ja  書庫の中に、同じ名前のリンクとフォルダーが両方できてしまいます。
   en  The archive would then contain a link and a folder with the same name.
