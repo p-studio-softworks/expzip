@@ -33,7 +33,7 @@ namespace Expzip;
 /// メインウィンドウ。
 /// エクスプローラーライクな2ペイン構成 (docs/SPEC.md 4.1節)。
 /// </summary>
-public partial class MainWindow : Window, IPasswordPrompts
+public partial class MainWindow : Window, IPasswordPrompts, IUserPrompts
 {
     private const string AppName = "Expzip";
 
@@ -4063,7 +4063,7 @@ public partial class MainWindow : Window, IPasswordPrompts
         }
     }
 
-    /// <summary>取り出せなかったものの一覧。書き方は展開の結果 (<see cref="ShowExtractResult"/>) と揃える。</summary>
+    /// <summary>取り出せなかったものの一覧。書き方は展開の結果 (<see cref="ExtractFlow.Summarize"/>) と揃える。</summary>
     /// <param name="result">取り出しの結果。</param>
     /// <param name="failures">並べる失敗した項目。省くと <see cref="ExtractResult.Failed"/> のすべて。ドラッグでは取り出さなかったリンクを除く (#427)。</param>
     private static string DescribeNotExtracted(ExtractResult result, IReadOnlyList<(string Name, string Reason)>? failures = null)
@@ -4071,7 +4071,7 @@ public partial class MainWindow : Window, IPasswordPrompts
         failures ??= result.Failed;
         var message = new System.Text.StringBuilder();
 
-        AppendRejected(message, result, blankLineBefore: false);
+        ExtractMessages.AppendRejected(message, result, blankLineBefore: false);
 
         if (failures.Count > 0)
         {
@@ -4083,59 +4083,6 @@ public partial class MainWindow : Window, IPasswordPrompts
         }
 
         return message.ToString().TrimEnd();
-    }
-
-    /// <summary>展開しなかった項目 (展開先の外 / リンクの下) を理由ごとに並べる (#402)。</summary>
-    private static void AppendRejected(System.Text.StringBuilder message, ExtractResult result, bool blankLineBefore)
-    {
-        var items = result.RejectedItems();
-        if (items.Count == 0)
-        {
-            return;
-        }
-
-        var outside = items.Where(static r => r.Reason == RejectReason.UnsafePath).Select(static r => r.Name).ToList();
-        var underLink = items.Where(static r => r.Reason == RejectReason.UnderLink).Select(static r => r.Name).ToList();
-
-        if (outside.Count > 0)
-        {
-            if (blankLineBefore)
-            {
-                message.AppendLine();
-            }
-
-            message.AppendLine(Strings.RejectedFilesLine(outside.Count));
-            message.AppendLine(Strings.RejectedFilesDetail);
-            foreach (var name in outside.Take(5))
-            {
-                message.AppendLine($"  {name}");
-            }
-
-            if (outside.Count > 5)
-            {
-                message.AppendLine("  " + Strings.More(outside.Count - 5).Trim());
-            }
-        }
-
-        if (underLink.Count > 0)
-        {
-            if (blankLineBefore || outside.Count > 0)
-            {
-                message.AppendLine();
-            }
-
-            message.AppendLine(Strings.RejectedUnderLinkLine(underLink.Count));
-            message.AppendLine(Strings.RejectedUnderLinkDetail);
-            foreach (var name in underLink.Take(5))
-            {
-                message.AppendLine($"  {name}");
-            }
-
-            if (underLink.Count > 5)
-            {
-                message.AppendLine("  " + Strings.More(underLink.Count - 5).Trim());
-            }
-        }
     }
 
     /// <summary>
@@ -7557,146 +7504,81 @@ public partial class MainWindow : Window, IPasswordPrompts
             }
         }
 
-        var picker = new OpenFolderDialog { Title = title };
-
-        if (picker.ShowDialog(this) != true)
+        if (ExtractFlow.ChooseDestination(title) is not { } destination)
         {
             return;
         }
 
-        var destination = picker.FolderName;
-
-        // 本当に同じ名前があるときだけ確認する。展開先に何か入っているだけで
-        // 尋ねるのは、関係のないファイルを見て驚かせるだけになる (#48)
-        List<ExtractConflict> conflicts;
-        List<LeavingLink> leaving;
+        // 同じ名前のものと、外へつながるリンクを調べる
+        ExtractScan scan;
         try
         {
             Mouse.OverrideCursor = Cursors.Wait;
             // 中身の木はここで取っておく。Contents はタブの選択から引くため、裏の糸からは読めない (#107)
-            var root = Contents.Root;
-            var sequence = Contents.Sequence;
-            (conflicts, leaving) = await Task.Run(() =>
-            {
-                var (files, folders) = EntrySelection.NamesIn(root, selection, sequence);
-                List<LeavingLink> links;
-                try
-                {
-                    links = ArchiveExtractor.FindLinksLeaving(files, destination, basePath, folders);
-                }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-                {
-                    // 調べられなければ尋ねない。前からあるリンクはそのまま通る (#329) ので、今までと同じ動きになる
-                    links = [];
-                }
-
-                return (ArchiveExtractor.FindConflicts(files, destination, basePath, folders), links);
-            });
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            // 調べられなくても、確認に挙げていないファイルは展開で置き換えない
-            conflicts = [];
-            leaving = [];
+            var target = new ExtractTarget(Contents.Root, Contents.Sequence, selection, basePath);
+            scan = await Task.Run(() => ExtractFlow.Scan(target, destination));
         }
         finally
         {
             Mouse.OverrideCursor = null;
         }
 
-        // 展開先の中に前からあるリンクが、展開先の外へつながっていれば、書き込む前に知らせる (#529)。
-        // 意図して置いたリンクは使えるように通す (#329) が、外へ書くことは黙ってしない。
-        // 初めに選ばれているのは「いいえ」。見ないで Enter キーを押しても、外へは書かない
-        if (leaving.Count > 0)
+        // 確かめて、何を置き換えるかを決める
+        if (ExtractFlow.Decide(destination, scan.Conflicts, scan.Leaving) is not { } plan)
         {
-            var destinationRoot = Path.GetFullPath(destination);
-            var preview = string.Join(Environment.NewLine, leaving.Take(5)
-                .Select(l => Strings.LinkLeavingLine(Path.GetRelativePath(destinationRoot, l.Link), l.Target)));
-            var more = leaving.Count > 5 ? Strings.More(leaving.Count - 5) : string.Empty;
-
-            var go = MessageBox.Show(
-                this, Strings.ConfirmLinksLeaving(leaving.Count, preview, more), AppName,
-                MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No);
-            if (go != MessageBoxResult.Yes)
-            {
-                return;
-            }
-        }
-
-        // 置き換えるのは、確認に挙げて「はい」と答えたファイルだけ (#353)。何も挙がらなければ何も置き換えない
-        var overwrite = ExtractOverwrite.Only([]);
-        IReadOnlySet<string> declined = new HashSet<string>(StringComparer.Ordinal);
-        // 同じ名前のものがあれば、必ず確認を出す。置き換えられないもの (フォルダーやファイルを消すことになるもの) も、
-        // 同じ確認の中に分けて挙げる (#372)
-        var replaceable = conflicts.Where(static c => c.Block is null)
-            .OrderByDescending(static c => c.IsProtected).ToList();
-        var blocked = conflicts.Where(static c => c.Block is not null).ToList();
-
-        if (conflicts.Count > 0)
-        {
-            var destinationRoot = Path.GetFullPath(destination);
-            string Relative(ExtractConflict c) => Path.GetRelativePath(destinationRoot, c.Target);
-
-            var blockedText = blocked.Count == 0
-                ? null
-                : Strings.ConfirmOverwriteBlocked(
-                    blocked.Count,
-                    string.Join(Environment.NewLine, blocked.Take(5).Select(c => "  " + Relative(c))),
-                    blocked.Count > 5 ? Strings.More(blocked.Count - 5) : string.Empty);
-
-            MessageBoxResult answer;
-            if (replaceable.Count == 0)
-            {
-                // 置き換えるものが無い。残りを展開するかだけを尋ねる
-                answer = MessageBox.Show(
-                    this, Strings.ConfirmExtractWithBlocked(blockedText!), AppName,
-                    MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.Yes);
-                if (answer != MessageBoxResult.Yes)
-                {
-                    return;
-                }
-            }
-            else
-            {
-                // 読み取り専用・隠し・システムのファイルは、「ほか N 個」に紛れないよう、先に名前を属性付きで出す (#372)。
-                // 多すぎるとダイアログが画面に収まらないので名前は 20 個までにし、残りは種類を添えて数を出す
-                var protectedOnes = replaceable.Where(static c => c.IsProtected).ToList();
-                var plainOnes = replaceable.Where(static c => !c.IsProtected).ToList();
-                var shown = protectedOnes.Take(20).Concat(plainOnes.Take(5)).ToList();
-                var preview = string.Join(Environment.NewLine,
-                    shown.Select(c => "  " + Relative(c) + Strings.AttributeTags(c.Attributes)));
-                var more = (protectedOnes.Count > 20 ? Strings.MoreProtected(protectedOnes.Count - 20) : string.Empty)
-                           + (plainOnes.Count > 5 ? Strings.More(plainOnes.Count - 5) : string.Empty);
-                var question = Strings.ConfirmOverwrite(replaceable.Count, preview, more);
-
-                // 初めに選ばれているのは「いいえ」。見ないで Enter キーを押しても置き換えない (#358、自己解凍書庫と揃える)
-                answer = MessageBox.Show(
-                    this,
-                    blockedText is null ? question : Strings.ConfirmOverwriteAndBlocked(question, blockedText),
-                    AppName,
-                    MessageBoxButton.YesNoCancel,
-                    MessageBoxImage.Question,
-                    MessageBoxResult.No);
-
-                if (answer == MessageBoxResult.Cancel)
-                {
-                    return;
-                }
-
-                if (answer == MessageBoxResult.Yes)
-                {
-                    overwrite = ExtractOverwrite.Only(replaceable.Select(static c => c.Target));
-                }
-                else
-                {
-                    declined = replaceable.Select(static c => c.Name).ToHashSet(StringComparer.Ordinal);
-                }
-            }
+            return;
         }
 
         await RunExtractionAsync(
-            Contents.FilePath, Contents.Format, Contents.Names, selection, destination, overwrite, declined, basePath);
+            Contents.FilePath, Contents.Format, Contents.Names, selection, plan.Destination, plan.Overwrite, plan.Declined,
+            basePath);
     }
+
+    /// <summary>展開の流れ。展開先を尋ね、何を置き換えるかを決め、結果の知らせを作る。尋ねること、知らせること、待つことは、この画面が受け持つ。</summary>
+    private ExtractFlow ExtractFlow => _extractFlow ??= new ExtractFlow(_passwords, this);
+
+    private ExtractFlow? _extractFlow;
+
+    /// <summary>文を出して、ボタンを選んでもらう。</summary>
+    PromptAnswer IUserPrompts.Ask(string message, PromptButtons buttons, PromptIcon icon, PromptAnswer defaultAnswer)
+        => MessageBox.Show(this, message, AppName, ToButton(buttons), ToImage(icon), ToResult(defaultAnswer)) switch
+        {
+            MessageBoxResult.OK => PromptAnswer.Ok,
+            MessageBoxResult.Yes => PromptAnswer.Yes,
+            MessageBoxResult.No => PromptAnswer.No,
+            MessageBoxResult.Cancel => PromptAnswer.Cancel,
+            _ => PromptAnswer.None,
+        };
+
+    /// <summary>フォルダーを選んでもらう。</summary>
+    string? IUserPrompts.ChooseFolder(string title)
+    {
+        var picker = new OpenFolderDialog { Title = title };
+        return picker.ShowDialog(this) == true ? picker.FolderName : null;
+    }
+
+    private static MessageBoxButton ToButton(PromptButtons buttons) => buttons switch
+    {
+        PromptButtons.YesNo => MessageBoxButton.YesNo,
+        PromptButtons.YesNoCancel => MessageBoxButton.YesNoCancel,
+        _ => MessageBoxButton.OK,
+    };
+
+    private static MessageBoxImage ToImage(PromptIcon icon) => icon switch
+    {
+        PromptIcon.Question => MessageBoxImage.Question,
+        PromptIcon.Warning => MessageBoxImage.Warning,
+        _ => MessageBoxImage.Information,
+    };
+
+    private static MessageBoxResult ToResult(PromptAnswer answer) => answer switch
+    {
+        PromptAnswer.Ok => MessageBoxResult.OK,
+        PromptAnswer.Yes => MessageBoxResult.Yes,
+        PromptAnswer.No => MessageBoxResult.No,
+        PromptAnswer.Cancel => MessageBoxResult.Cancel,
+        _ => MessageBoxResult.None,
+    };
 
     private async Task RunExtractionAsync(
         string archivePath, ArchiveFormat format, NameReading reading, EntrySelection? selection, string destination,
@@ -7734,10 +7616,10 @@ public partial class MainWindow : Window, IPasswordPrompts
                 archivePath, format, reading, selection, destination, overwrite, progress, cancellation.Token,
                 zone, basePath, password));
 
-            // パスワードが違う項目があれば、次の操作で尋ね直す (#438)
-            _passwords.ForgetIf(result.PasswordMismatch, archivePath);
-
-            ShowExtractResult(result, destination, declined);
+            // パスワードが違う項目があれば忘れ、結果を知らせる
+            var summary = ExtractFlow.Complete(archivePath, result, destination, declined);
+            StatusMessage.Text = summary.Status;
+            MessageBox.Show(this, summary.Message, AppName, MessageBoxButton.OK, ToImage(summary.Icon));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
         {
@@ -8350,107 +8232,6 @@ public partial class MainWindow : Window, IPasswordPrompts
         _temp?.Dispose();
         _temp = null;
         Environment.Exit(0);
-    }
-
-    /// <param name="declined">上書きの確認で「いいえ」と答えた項目。飛ばしても知らせない。</param>
-    private void ShowExtractResult(ExtractResult result, string destination, IReadOnlySet<string> declined)
-    {
-        // ファイルが 0 個で中身の無いフォルダーだけを作ったときは、作ったフォルダーの数を出す。「0 個のファイルを展開しました」で何もしなかったように見せない (#397)
-        var onlyFolders = result.Extracted == 0 && result.CreatedFolders > 0;
-        StatusMessage.Text = result.Cancelled
-            ? Strings.ExtractCancelledStatus(result.Extracted)
-            : onlyFolders
-                ? Strings.ExtractFoldersDone(result.CreatedFolders)
-                : Strings.ExtractDone(result.Extracted);
-
-        var message = new System.Text.StringBuilder();
-
-        if (result.Cancelled)
-        {
-            // 中断は失敗ではないので、警告ではなく事実だけを伝える
-            message.AppendLine(Strings.ExtractCancelledLine1);
-            message.AppendLine(Strings.ExtractCancelledLine2);
-            message.AppendLine(Strings.ExtractCancelledLine3);
-            message.AppendLine();
-        }
-
-        message.AppendLine(Strings.ExtractDestinationLine(destination));
-        message.AppendLine();
-        message.AppendLine(onlyFolders
-            ? Strings.CreatedFoldersLine(result.CreatedFolders)
-            : Strings.ExtractedFilesLine(result.Extracted));
-
-        // 確認に挙げなかった既にあるファイルは置き換えずに残した (#353)。短い名前で指す項目など、
-        // 本人の知らないうちに別のファイルを置き換えかけたものなので、名前を挙げて知らせる
-        var unconfirmed = result.SkippedNames.Where(n => !declined.Contains(n)).ToList();
-        if (result.Skipped - unconfirmed.Count > 0)
-        {
-            message.AppendLine(Strings.SkippedFilesLine(result.Skipped - unconfirmed.Count));
-        }
-
-        var icon = MessageBoxImage.Information;
-
-        if (unconfirmed.Count > 0)
-        {
-            icon = MessageBoxImage.Warning;
-            message.AppendLine();
-            message.AppendLine(Strings.UnconfirmedSkippedLine(unconfirmed.Count));
-            message.AppendLine(Strings.UnconfirmedSkippedDetail);
-            foreach (var name in unconfirmed.Take(5))
-            {
-                message.AppendLine($"  {name}");
-            }
-
-            if (unconfirmed.Count > 5)
-            {
-                message.AppendLine("  " + Strings.More(unconfirmed.Count - 5).Trim());
-            }
-        }
-
-        // 取り出しは止めない。ファイルごとには出さず、ここで 1 回だけ知らせる (#321)
-        if (result.MarkLost)
-        {
-            icon = MessageBoxImage.Warning;
-            message.AppendLine();
-            message.AppendLine(Strings.MarkNotSaved);
-        }
-
-        if (result.Rejected.Count > 0)
-        {
-            // 展開先の外へ書き出そうとする項目や、リンクの下にある項目。書庫が細工されている可能性がある (#402)
-            icon = MessageBoxImage.Warning;
-            AppendRejected(message, result, blankLineBefore: true);
-        }
-
-        // 同じ名前のフォルダーがある、アクセス権で書き込みが禁じられている、使用中など (#372)
-        if (result.NotReplaced.Count > 0)
-        {
-            icon = MessageBoxImage.Warning;
-            message.AppendLine();
-            message.AppendLine(Strings.NotReplacedFilesLine(result.NotReplaced.Count));
-            foreach (var (name, reason) in result.NotReplaced.Take(5))
-            {
-                message.AppendLine(Strings.FailureLine(name, reason));
-            }
-
-            if (result.NotReplaced.Count > 5)
-            {
-                message.AppendLine("  " + Strings.More(result.NotReplaced.Count - 5).Trim());
-            }
-        }
-
-        if (result.Failed.Count > 0)
-        {
-            icon = MessageBoxImage.Warning;
-            message.AppendLine();
-            message.AppendLine(Strings.NotWrittenFilesLine(result.Failed.Count));
-            foreach (var (name, reason) in result.Failed.Take(5))
-            {
-                message.AppendLine(Strings.FailureLine(name, reason));
-            }
-        }
-
-        MessageBox.Show(this, message.ToString().TrimEnd(), AppName, MessageBoxButton.OK, icon);
     }
 
     /// <summary>
