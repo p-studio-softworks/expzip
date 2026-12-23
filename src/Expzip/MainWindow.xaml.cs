@@ -20,6 +20,7 @@ using System.Windows.Threading;
 using Expzip.Ai;
 using Expzip.Archives;
 using Expzip.Configuration;
+using Expzip.Flows;
 using Expzip.Inspection;
 using Expzip.Localization;
 using Expzip.Splitting;
@@ -32,7 +33,7 @@ namespace Expzip;
 /// メインウィンドウ。
 /// エクスプローラーライクな2ペイン構成 (docs/SPEC.md 4.1節)。
 /// </summary>
-public partial class MainWindow : Window
+public partial class MainWindow : Window, IPasswordPrompts
 {
     private const string AppName = "Expzip";
 
@@ -501,54 +502,20 @@ public partial class MainWindow : Window
 
         try
         {
-            // 名前まで暗号化した書庫は、パスワードが無いと一覧を作れない。読む処理が形式を添えて知らせてきたときだけ尋ねる。
-            // 覚えているパスワード (外で書き換えられたときの読み直しなど) があれば、先にそれで読む
-            var usingKnown = false;
-            var retry = false;
-            var maybeDamaged = false;
-            var passwordFormat = ArchiveFormat.Zip;
-            while (true)
+            // 名前まで暗号化した書庫は、パスワードが無いと一覧を作れない。読む処理が形式を添えて知らせてきたときだけ尋ねる
+            var opened = await PasswordFlow.OpenAsync(
+                path,
+                attempt => Task.Run(
+                    () => ArchiveReader.Open(path, reading, progress, cancellation.Token, attempt), cancellation.Token));
+            if (opened.Value is not { } read)
             {
-                try
-                {
-                    var attempt = password;
-                    contents = await Task.Run(
-                        () => ArchiveReader.Open(path, reading, progress, cancellation.Token, attempt), cancellation.Token);
-                    break;
-                }
-                catch (EncryptedHeaderException ex) when (ex.PasswordFormat is not null && password is null)
-                {
-                    passwordFormat = ex.PasswordFormat.Value;
-                    if (_passwords.TryGetValue(path, out var known))
-                    {
-                        password = known;
-                        usingKnown = true;
-                        continue;
-                    }
-                }
-                catch (Exception ex) when (password is not null && ex is WrongPasswordException or WrongPasswordOrDamagedException)
-                {
-                    if (usingKnown)
-                    {
-                        // 覚えていたものが合わない。打ったのは今ではないので、「違います」とは言わずに尋ねる
-                        _passwords.Remove(path);
-                        usingKnown = false;
-                    }
-                    else
-                    {
-                        retry = true;
-                        maybeDamaged = ex is WrongPasswordOrDamagedException;
-                    }
-                }
-
-                password = AskOpenPassword(path, passwordFormat, retry, maybeDamaged);
-                if (password is null)
-                {
-                    // 取り消したら開かない。頼まれた操作を取りやめただけなので、知らせない
-                    ShowIdleStatus();
-                    return false;
-                }
+                // 取り消したら開かない。頼まれた操作を取りやめただけなので、知らせない
+                ShowIdleStatus();
+                return false;
             }
+
+            contents = read;
+            password = opened.Password;
         }
         catch (OperationCanceledException)
         {
@@ -604,7 +571,7 @@ public partial class MainWindow : Window
         // 展開、中身を読む操作、ハッシュ値、検査で尋ね直さない
         if (password is not null)
         {
-            _passwords[path] = password;
+            _passwords.Remember(path, password);
         }
 
         if (expanded is not null)
@@ -1398,7 +1365,7 @@ public partial class MainWindow : Window
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException
                                    or NotSupportedException or NotImplementedException)
         {
-            ForgetPasswordAfterRewrite(ex, archivePath);
+            _passwords.ForgetAfterRewrite(ex, archivePath);
             ShowIdleStatus();
             MessageBox.Show(
                 this,
@@ -1548,7 +1515,7 @@ public partial class MainWindow : Window
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException
                                    or InvalidDataException or NotSupportedException or NotImplementedException)
         {
-            ForgetPasswordAfterRewrite(ex, archivePath);
+            _passwords.ForgetAfterRewrite(ex, archivePath);
             ShowIdleStatus();
             MessageBox.Show(
                 this,
@@ -1679,25 +1646,12 @@ public partial class MainWindow : Window
         if (contents.FileCount == 0)
         {
             _undoHistory.Clear(contents.FilePath);
-            RememberPassword(contents.FilePath, next);
+            _passwords.Replace(contents.FilePath, next);
             StatusMessage.Text = next is null ? Strings.PasswordRemoved : Strings.PasswordSet;
             return;
         }
 
         await RunPasswordChangeAsync(contents.FilePath, current, next);
-    }
-
-    /// <summary>覚えている合言葉を差し替える。</summary>
-    private void RememberPassword(string archivePath, string? password)
-    {
-        if (password is null)
-        {
-            _passwords.Remove(archivePath);
-        }
-        else
-        {
-            _passwords[archivePath] = password;
-        }
     }
 
     /// <summary>書庫を作り直してパスワードを付け替える。</summary>
@@ -1728,7 +1682,7 @@ public partial class MainWindow : Window
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException
                                    or NotSupportedException or NotImplementedException)
         {
-            ForgetPasswordAfterRewrite(ex, archivePath);
+            _passwords.ForgetAfterRewrite(ex, archivePath);
             ShowIdleStatus();
             MessageBox.Show(
                 this,
@@ -1753,7 +1707,7 @@ public partial class MainWindow : Window
             return;
         }
 
-        RememberPassword(archivePath, next);
+        _passwords.Replace(archivePath, next);
         await OpenArchiveAsync(archivePath, restore);
 
         // 読み直しで出た件数の代わりに、いま何をしたかを出す
@@ -2678,7 +2632,7 @@ public partial class MainWindow : Window
         // 覚えていた合言葉を捨てる (#20)。閉じたあとも覚えていると、
         // 席を外している間に開き直されたときに素通しになる。
         // 同じ書庫は1つのタブでしか開けないので、他のタブの分を巻き込まない
-        _passwords.Remove(tab.FilePath);
+        _passwords.Forget(tab.FilePath);
 
         // 閉じた書庫を親にしていたタブは、以降は上書き保存できない (#30)。
         // 知らせは画面を作り直したあとに出す。先に出すと件数で上書きされる
@@ -2804,16 +2758,13 @@ public partial class MainWindow : Window
         return contents.IsSelfExtracting ? Strings.LimitSelfExtracting(format) : format;
     }
 
-    /// <summary>
-    /// 開いている間だけ覚えておく、書庫ごとのパスワード (#20)。最後に合ったもの。
-    /// </summary>
-    /// <remarks>
-    /// 設定ファイルには書かない。持ち出されると書庫を守る意味が無くなるため。
-    /// タブを閉じた時点でその書庫の分を捨てる。開き直せば改めて尋ねる。
-    /// 使うたびに、その操作で読む項目の範囲で確かめ直す。項目ごとに別のパスワードが付いた書庫では、
-    /// 覚えたものが選んだ項目に合うとは限らないため (#438)。パスワードが違う項目があったと分かったら忘れる。
-    /// </remarks>
-    private readonly Dictionary<string, string> _passwords = new(StringComparer.OrdinalIgnoreCase);
+    /// <summary>開いている間だけ覚えておく、書庫ごとのパスワード (#20)。決まりは <see cref="PasswordMemory"/> にある。</summary>
+    private readonly PasswordMemory _passwords = new();
+
+    /// <summary>パスワードの流れ。何を尋ね、いつ覚え、いつ忘れ、いつ断るかを決める。尋ねることと知らせることは、この画面が受け持つ。</summary>
+    private PasswordFlow PasswordFlow => _passwordFlow ??= new PasswordFlow(_passwords, this);
+
+    private PasswordFlow? _passwordFlow;
 
     /// <summary>
     /// 書庫のほかの項目と別のパスワードで取り出した一時ファイル (#438)。編集を見張らない。
@@ -2829,87 +2780,27 @@ public partial class MainWindow : Window
     /// <param name="scope">この操作で読む項目。書庫全体と書き換えでは <see langword="null"/>。</param>
     /// <returns>使うパスワード。取り消された場合と、書庫を読めずに確かめられなかった場合は <see langword="null"/>。</returns>
     private string? EnsurePassword(string archivePath, EntrySelection? scope = null)
-    {
-        var reading = ReadingOf(archivePath);
-        var format = FormatOf(archivePath);
+        => PasswordFlow.Ensure(archivePath, FormatOf(archivePath), ReadingOf(archivePath), scope);
 
-        if (_passwords.TryGetValue(archivePath, out var known))
-        {
-            var again = ArchivePasswords.Check(archivePath, format, known, reading, scope);
-            switch (again.Outcome)
-            {
-                case PasswordCheck.Correct or PasswordCheck.Unverified:
-                    return known;
-                case PasswordCheck.Unreadable:
-                    ShowPasswordUnreadable(again.Reason);
-                    return null;
-                default:
-                    // 選んだ項目には合わない。尋ねる。打ったのは今ではないので、「違います」とは言わずに尋ねる
-                    _passwords.Remove(archivePath);
-                    break;
-            }
-        }
-
-        // 尋ねても読めない書庫 (鍵を作る繰り返しが多すぎる 7z と RAR) は、尋ねずに理由を出す (#365)
-        if (ArchivePasswords.RefusalBeforeAsking(archivePath, format) is { } refusal)
-        {
-            ShowIdleStatus();
-            MessageBox.Show(
-                this, Strings.PasswordRefused(refusal), AppName, MessageBoxButton.OK, MessageBoxImage.Warning);
-            return null;
-        }
-
-        var name = Path.GetFileName(archivePath);
-
-        // 前の確かめで、パスワードの間違いと書庫の壊れを見分けられなかったか (7z と、確かめの値の無い RAR、#365)
-        var maybeDamaged = false;
-
-        // 前の確かめが、RAR4 を SharpCompress が正しく扱えないパスワードで確かめて合わなかったか (#365、#547)
-        var rar4Unsupported = false;
-
-        for (var retry = false; ; retry = true)
-        {
-            var dialog = PasswordDialog.Ask(
-                this, name, retry, maybeDamaged, ArchivePasswords.MaxLengthFor(format), rar4Unsupported);
-            if (dialog.ShowDialog() != true || dialog.Password is not { } password)
-            {
-                return null;
-            }
-
-            // 合っていないパスワードで展開を始めると、中身が壊れたファイルが
-            // 書き出される。始める前に確かめる
-            var check = ArchivePasswords.Check(archivePath, format, password, reading, scope);
-            maybeDamaged = check.MaybeDamaged;
-            rar4Unsupported = check.Rar4UnsupportedPassword;
-            switch (check.Outcome)
-            {
-                case PasswordCheck.Correct:
-                    _passwords[archivePath] = password;
-                    return password;
-                case PasswordCheck.Unverified:
-                    // 確かめられないものは使うが、覚えない。次の操作でまた尋ねる
-                    return password;
-                case PasswordCheck.Unreadable:
-                    ShowPasswordUnreadable(check.Reason);
-                    return null;
-            }
-        }
-    }
-
-    /// <summary>
-    /// 名前まで暗号化した書庫を開くときに、パスワードを尋ねる (#539)。確かめは、開く処理の中で見出しを解いて行う。
-    /// </summary>
-    /// <param name="archivePath">書庫。</param>
-    /// <param name="format">見出しの確かめで分かった形式。</param>
-    /// <param name="retry">前に打ったパスワードが違ったか。</param>
-    /// <param name="maybeDamaged">前の確かめで、パスワードの間違いと書庫の壊れを見分けられなかったか。</param>
-    /// <returns>打ったパスワード。取り消されたら <see langword="null"/>。</returns>
-    private string? AskOpenPassword(string archivePath, ArchiveFormat format, bool retry, bool maybeDamaged)
+    /// <summary>パスワードを尋ねる。名前まで暗号化した書庫を開くとき (#539) も、同じダイアログで尋ねる。</summary>
+    string? IPasswordPrompts.AskPassword(PasswordQuestion question)
     {
         var dialog = PasswordDialog.Ask(
-            this, Path.GetFileName(archivePath), retry, maybeDamaged, ArchivePasswords.MaxLengthFor(format));
+            this, Path.GetFileName(question.ArchivePath), question.Retry, question.MaybeDamaged, question.MaxLength,
+            question.Rar4Unsupported);
         return dialog.ShowDialog() == true ? dialog.Password : null;
     }
+
+    /// <summary>尋ねても読めない書庫なので、尋ねずに理由を出す (#365)。</summary>
+    void IPasswordPrompts.ShowRefused(string refusal)
+    {
+        ShowIdleStatus();
+        MessageBox.Show(
+            this, Strings.PasswordRefused(refusal), AppName, MessageBoxButton.OK, MessageBoxImage.Warning);
+    }
+
+    /// <summary>書庫を読めずにパスワードを確かめられなかったことを知らせる (#438)。</summary>
+    void IPasswordPrompts.ShowUnreadable(string? reason) => ShowPasswordUnreadable(reason);
 
     /// <summary>書庫の形式 (#365)。パスワードの確かめ方を選ぶ。開いていなければ ZIP として扱う (今までと同じ)。</summary>
     private ArchiveFormat FormatOf(string archivePath)
@@ -2933,26 +2824,6 @@ public partial class MainWindow : Window
             AppName, MessageBoxButton.OK, MessageBoxImage.Warning);
     }
 
-    /// <summary>
-    /// パスワードが違う項目があったと分かったら、覚えたパスワードを忘れる (#438)。次の操作で尋ね直す。
-    /// 打ち間違えたパスワードが確かめを偶然通ったときも、これで入力し直せる。
-    /// </summary>
-    private void ForgetPasswordIf(bool mismatch, string archivePath)
-    {
-        if (mismatch)
-        {
-            _passwords.Remove(archivePath);
-        }
-    }
-
-    /// <summary>
-    /// 書き換えで、残す暗号化された項目を読めずに止まったら、覚えたパスワードを忘れる (#442)。
-    /// AES の項目を開けたあとに読めず、データが壊れていると知らせるときも忘れる (#452)。
-    /// 打ち間違えたパスワードが確かめを偶然通ったときも、次の操作で入力し直せる。対応していない方式の項目では忘れない。
-    /// </summary>
-    private void ForgetPasswordAfterRewrite(Exception ex, string archivePath)
-        => ForgetPasswordIf(ex is RewriteReadException { ForgetsPassword: true }, archivePath);
-
     /// <summary>取り出しに使うパスワード。要らない書庫では null。</summary>
     /// <param name="scope">この操作で読む項目 (#438)。書庫全体と書き換えでは <see langword="null"/>。</param>
     /// <returns>書庫を開いていない場合や、取り消された場合は false。</returns>
@@ -2975,31 +2846,14 @@ public partial class MainWindow : Window
     /// </remarks>
     private bool TryGetPassword(string archivePath, out string? password, EntrySelection? scope = null)
     {
-        password = null;
-
         var open = _tabs.FirstOrDefault(
             t => string.Equals(t.FilePath, archivePath, StringComparison.OrdinalIgnoreCase));
 
-        if (open is null)
-        {
-            return false;
-        }
-
-        // 「新規作成」で決めたもの。まだ暗号化された項目が無い書庫では、確かめるものが無い
-        if (_passwords.TryGetValue(archivePath, out var known) && !open.Contents.RequiresPassword)
-        {
-            password = known;
-            return true;
-        }
-
-        // パスワードを扱えるのは ZIP、7z、RAR (#365)。ほかの形式は尋ねず、展開で「対応していません」と知らせる
-        if (!open.Contents.RequiresPassword || !ArchivePasswords.Supports(open.Contents.Format))
-        {
-            return true;
-        }
-
-        password = EnsurePassword(archivePath, scope);
-        return password is not null;
+        return PasswordFlow.TryGet(
+            archivePath,
+            open is null ? null : new PasswordTarget(open.Contents.Format, open.Contents.Names, open.Contents.RequiresPassword),
+            scope,
+            out password);
     }
 
     /// <summary>
@@ -3147,7 +3001,7 @@ public partial class MainWindow : Window
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException
                                    or NotSupportedException or NotImplementedException)
         {
-            ForgetPasswordAfterRewrite(ex, archivePath);
+            _passwords.ForgetAfterRewrite(ex, archivePath);
             MessageBox.Show(
                 this,
                 Strings.DeleteFailed(Strings.Reason(ex)),
@@ -3728,7 +3582,7 @@ public partial class MainWindow : Window
             }
         }).ShowDialog();
 
-        ForgetPasswordIf(mismatch, archivePath);
+        _passwords.ForgetIf(mismatch, archivePath);
 
         // 読み終えたときに大きさと CRC を照らし合わせる。壊れた書庫や違うパスワードで途中までのハッシュ値が出ないようにする (#363、#438)
         Stream Open(ContentItem item, CancellationToken token)
@@ -4103,7 +3957,7 @@ public partial class MainWindow : Window
                 links: new LinkOptions { Roots = roots, Collect = true }));
 
             // パスワードが違う項目があれば、次の操作で尋ね直す (#438)
-            ForgetPasswordIf(result.PasswordMismatch, archivePath);
+            _passwords.ForgetIf(result.PasswordMismatch, archivePath);
 
             if (result.Cancelled)
             {
@@ -4457,7 +4311,7 @@ public partial class MainWindow : Window
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException
                                    or NotSupportedException or NotImplementedException)
         {
-            ForgetPasswordAfterRewrite(ex, archivePath);
+            _passwords.ForgetAfterRewrite(ex, archivePath);
             MessageBox.Show(
                 this,
                 Strings.AddFailed(Strings.Reason(ex)),
@@ -5179,7 +5033,7 @@ public partial class MainWindow : Window
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException
                                    or NotSupportedException or NotImplementedException)
         {
-            ForgetPasswordAfterRewrite(ex, session.ArchivePath);
+            _passwords.ForgetAfterRewrite(ex, session.ArchivePath);
 
             // 書庫に読めない項目 (パスワードが合わない、壊れている、方式に対応していない) があると、
             // 何度反映しても同じところで止まる。編集した内容を別に残すよう案内する (#442)
@@ -6236,7 +6090,7 @@ public partial class MainWindow : Window
         var byteLimit = DragOutByteLimit;
         var fileCount = CountFiles(rowsCopy);
         var archiveLabel = Path.GetFileNameWithoutExtension(contents.FilePath);
-        _passwords.TryGetValue(contents.FilePath, out var knownPassword);
+        var knownPassword = _passwords.Get(contents.FilePath);
 
         var plannedDir = workspace.ReserveScratchDirectory(archiveLabel);
         var plannedPaths = rowsCopy
@@ -6425,7 +6279,7 @@ public partial class MainWindow : Window
                         default:
                             RunOnUiAsync(() =>
                             {
-                                _passwords.Remove(contents.FilePath);
+                                _passwords.Forget(contents.FilePath);
                                 if (!_closeWhenIdle && ReferenceEquals(Contents, contents) && !IsBusy)
                                 {
                                     StatusMessage.Text = TryGetPassword(out _, names)
@@ -6645,7 +6499,7 @@ public partial class MainWindow : Window
             // パスワードが違う項目があれば、中止された場合も含めて次の操作で尋ね直す (#438、#445)
             if (extracted is { PasswordMismatch: true })
             {
-                RunOnUiAsync(() => ForgetPasswordIf(true, contents.FilePath));
+                RunOnUiAsync(() => _passwords.ForgetIf(true, contents.FilePath));
             }
 
             if (extracted is null || extracted.Cancelled)
@@ -7055,7 +6909,7 @@ public partial class MainWindow : Window
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException
                                        or NotSupportedException or NotImplementedException)
             {
-                ForgetPasswordAfterRewrite(ex, archivePath);
+                _passwords.ForgetAfterRewrite(ex, archivePath);
                 ShowIdleStatus();
                 MessageBox.Show(
                     this,
@@ -7149,7 +7003,7 @@ public partial class MainWindow : Window
         }
 
         // 指す先を読めなかったのは、パスワードが違うためかもしれない。次に開くときに尋ね直す (#438)
-        ForgetPasswordIf(password is not null && link.IsEncrypted && resolution?.Reason == Strings.LinkOpenUnreadable, contents.FilePath);
+        _passwords.ForgetIf(password is not null && link.IsEncrypted && resolution?.Reason == Strings.LinkOpenUnreadable, contents.FilePath);
 
         // たどっている間に別のタブへ移っていたら開かない
         if (!ReferenceEquals(Contents, contents))
@@ -7500,7 +7354,7 @@ public partial class MainWindow : Window
             });
 
             // パスワードが違えば、次に開くときに尋ね直す (#438)
-            ForgetPasswordIf(result.PasswordMismatch, archivePath);
+            _passwords.ForgetIf(result.PasswordMismatch, archivePath);
 
             if (result.Cancelled)
             {
@@ -7868,7 +7722,7 @@ public partial class MainWindow : Window
                 zone, basePath, password));
 
             // パスワードが違う項目があれば、次の操作で尋ね直す (#438)
-            ForgetPasswordIf(result.PasswordMismatch, archivePath);
+            _passwords.ForgetIf(result.PasswordMismatch, archivePath);
 
             ShowExtractResult(result, destination, declined);
         }
@@ -7923,7 +7777,7 @@ public partial class MainWindow : Window
         // 名前や索引で分かることは合言葉なしでも調べられるため (#56)
         var password = contents.RequiresPassword && ArchivePasswords.Supports(contents.Format)
             ? EnsurePassword(contents.FilePath)
-            : _passwords.GetValueOrDefault(contents.FilePath);
+            : _passwords.Get(contents.FilePath);
 
         // 名前まで暗号化した書庫は、パスワードが無いと名前も索引も読めない (#539)。取り消されたら、知らせずに止める
         if (contents.HeaderEncrypted && password is null)
@@ -7956,7 +7810,7 @@ public partial class MainWindow : Window
                 contents, password, progress, cancellation.Token));
 
             // パスワードが違う項目があれば、次の操作で尋ね直す (#438)
-            ForgetPasswordIf(report.PasswordMismatch, contents.FilePath);
+            _passwords.ForgetIf(report.PasswordMismatch, contents.FilePath);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException
                                    or InvalidDataException)

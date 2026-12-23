@@ -4,7 +4,7 @@
 /// パスワードを尋ねて読める形式と、形式ごとのパスワードの確かめ方 (#20、#365)。
 /// </summary>
 /// <remarks>
-/// 尋ね方と覚え方は形式によらず同じ (画面の <c>EnsurePassword</c>)。確かめる部分だけを形式ごとに分ける。
+/// 尋ね方と覚え方は形式によらず同じ (<see cref="Flows.PasswordFlow"/>)。確かめる部分だけを形式ごとに分ける。
 /// ZIP、7z、RAR を扱う。
 /// </remarks>
 internal static class ArchivePasswords
