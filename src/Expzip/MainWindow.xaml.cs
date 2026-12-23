@@ -502,20 +502,33 @@ public partial class MainWindow : Window, IPasswordPrompts
 
         try
         {
-            // 名前まで暗号化した書庫は、パスワードが無いと一覧を作れない。読む処理が形式を添えて知らせてきたときだけ尋ねる
-            var opened = await PasswordFlow.OpenAsync(
-                path,
-                attempt => Task.Run(
-                    () => ArchiveReader.Open(path, reading, progress, cancellation.Token, attempt), cancellation.Token));
-            if (opened.Value is not { } read)
+            // 名前まで暗号化した書庫は、パスワードが無いと一覧を作れない。読む処理が形式を添えて知らせてきたときだけ尋ねる。
+            // 何を尋ね、いつ読み直すかは流れが決める。読むのを待つのはここで行う
+            var opening = PasswordFlow.BeginOpen(path);
+            while (true)
             {
-                // 取り消したら開かない。頼まれた操作を取りやめただけなので、知らせない
-                ShowIdleStatus();
-                return false;
+                Exception failed;
+                try
+                {
+                    var attempt = opening.Password;
+                    contents = await Task.Run(
+                        () => ArchiveReader.Open(path, reading, progress, cancellation.Token, attempt), cancellation.Token);
+                    break;
+                }
+                catch (Exception ex) when (opening.Handles(ex))
+                {
+                    failed = ex;
+                }
+
+                if (!opening.Next(failed))
+                {
+                    // 取り消したら開かない。頼まれた操作を取りやめただけなので、知らせない
+                    ShowIdleStatus();
+                    return false;
+                }
             }
 
-            contents = read;
-            password = opened.Password;
+            password = opening.Password;
         }
         catch (OperationCanceledException)
         {

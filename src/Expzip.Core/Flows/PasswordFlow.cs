@@ -126,68 +126,86 @@ internal sealed class PasswordFlow(PasswordMemory memory, IPasswordPrompts promp
     }
 
     /// <summary>
-    /// 書庫を開く。名前まで暗号化した書庫 (#539) では、読む処理が形式を添えて知らせてきたときだけパスワードを尋ね、開き直す。
+    /// 書庫を開き始める。名前まで暗号化した書庫 (#539) で、パスワードを尋ねて開き直すかを決めるのに使う。
     /// </summary>
-    /// <remarks>
-    /// 名前まで暗号化した書庫は、パスワードが無いと一覧を作れない。確かめは、開く処理の中で見出しを解いて行う。
-    /// 覚えているパスワード (外で書き換えられたときの読み直しなど) があれば、先にそれで読む。
-    /// 覚えていたものが合わなければ忘れ、「違います」とは言わずに尋ねる。
-    /// 開けたパスワードは、ここでは覚えない。開いたものを画面に出すと決めたあとで、呼ぶ側が <see cref="PasswordMemory.Remember"/> で覚える。
-    /// パスワードの尋ね直しと取り消し以外の失敗 (読めない、中止など) は、例外のまま呼ぶ側に返す。
-    /// </remarks>
-    /// <typeparam name="T">開いた中身。</typeparam>
     /// <param name="archivePath">書庫。</param>
-    /// <param name="read">パスワード (無ければ <see langword="null"/>) を渡して書庫を読む。</param>
-    /// <returns>開いた中身と、読むのに使ったパスワード。取り消されたら <see cref="PasswordOpenResult{T}.Cancelled"/> が立つ。</returns>
-    public async Task<PasswordOpenResult<T>> OpenAsync<T>(string archivePath, Func<string?, Task<T>> read)
-        where T : class
-    {
-        string? password = null;
-        var usingKnown = false;
-        var retry = false;
-        var maybeDamaged = false;
-        var passwordFormat = ArchiveFormat.Zip;
-        while (true)
-        {
-            try
-            {
-                // 画面から呼ばれたら、読み終えたあとも画面の側で続ける。尋ねるのは画面なので、ConfigureAwait(false) にしない
-                var value = await read(password);
-                return new PasswordOpenResult<T>(value, password);
-            }
-            catch (EncryptedHeaderException ex) when (ex.PasswordFormat is not null && password is null)
-            {
-                passwordFormat = ex.PasswordFormat.Value;
-                if (Memory.TryGet(archivePath, out var known))
-                {
-                    password = known;
-                    usingKnown = true;
-                    continue;
-                }
-            }
-            catch (Exception ex) when (password is not null && ex is WrongPasswordException or WrongPasswordOrDamagedException)
-            {
-                if (usingKnown)
-                {
-                    // 覚えていたものが合わない。打ったのは今ではないので、「違います」とは言わずに尋ねる
-                    Memory.Forget(archivePath);
-                    usingKnown = false;
-                }
-                else
-                {
-                    retry = true;
-                    maybeDamaged = ex is WrongPasswordOrDamagedException;
-                }
-            }
+    public PasswordOpening BeginOpen(string archivePath) => new(Memory, prompts, archivePath);
+}
 
-            password = prompts.AskPassword(new PasswordQuestion(
-                archivePath, retry, maybeDamaged, ArchivePasswords.MaxLengthFor(passwordFormat)));
-            if (password is null)
+/// <summary>
+/// 書庫を開く間の、パスワードの尋ね方 (#539)。読む処理が形式を添えて知らせてきたときだけパスワードを尋ね、開き直す。
+/// </summary>
+/// <remarks>
+/// <para>
+/// 名前まで暗号化した書庫は、パスワードが無いと一覧を作れない。確かめは、開く処理の中で見出しを解いて行う。
+/// 覚えているパスワード (外で書き換えられたときの読み直しなど) があれば、先にそれで読む。
+/// 覚えていたものが合わなければ忘れ、「違います」とは言わずに尋ねる。
+/// 開けたパスワードは、ここでは覚えない。開いたものを画面に出すと決めたあとで、呼ぶ側が <see cref="PasswordMemory.Remember"/> で覚える。
+/// </para>
+/// <para>
+/// 読むのを待つ (await) のは呼ぶ側に任せる。呼ぶ側は <see cref="Password"/> で読み、失敗したら <see cref="Handles"/> で受けるかを決め、
+/// 受けたら <see cref="Next"/> で次を決める。ここで待つと、画面の側で続きが動くまでの順番が今までと変わるため。
+/// 受けない失敗 (読めない、中止など) は、例外のまま呼ぶ側で扱う。
+/// </para>
+/// </remarks>
+internal sealed class PasswordOpening
+{
+    private readonly PasswordMemory _memory;
+    private readonly IPasswordPrompts _prompts;
+    private readonly string _archivePath;
+    private bool _usingKnown;
+    private bool _retry;
+    private bool _maybeDamaged;
+    private ArchiveFormat _format = ArchiveFormat.Zip;
+
+    internal PasswordOpening(PasswordMemory memory, IPasswordPrompts prompts, string archivePath)
+    {
+        _memory = memory;
+        _prompts = prompts;
+        _archivePath = archivePath;
+    }
+
+    /// <summary>次に読むときに渡すパスワード。初めは <see langword="null"/>。取り消されたら <see langword="null"/>。</summary>
+    public string? Password { get; private set; }
+
+    /// <summary>読めなかったときに、パスワードを尋ねて読み直すことで受ける失敗か。</summary>
+    /// <param name="ex">読む処理が投げた例外。</param>
+    public bool Handles(Exception ex)
+        => (ex is EncryptedHeaderException { PasswordFormat: not null } && Password is null)
+           || (Password is not null && ex is WrongPasswordException or WrongPasswordOrDamagedException);
+
+    /// <summary>
+    /// <see cref="Handles"/> で受けた失敗のあとで、次に読むパスワードを決める。覚えているものがあればそれを使い、無ければ尋ねる。
+    /// </summary>
+    /// <param name="ex">受けた失敗。</param>
+    /// <returns>読み直すなら true。取り消されたら false で、開かない。</returns>
+    public bool Next(Exception ex)
+    {
+        if (ex is EncryptedHeaderException { PasswordFormat: { } format } && Password is null)
+        {
+            _format = format;
+            if (_memory.TryGet(_archivePath, out var known))
             {
-                // 取り消したら開かない。頼まれた操作を取りやめただけなので、知らせない
-                return new PasswordOpenResult<T>(null, null, Cancelled: true);
+                Password = known;
+                _usingKnown = true;
+                return true;
             }
         }
+        else if (_usingKnown)
+        {
+            // 覚えていたものが合わない。打ったのは今ではないので、「違います」とは言わずに尋ねる
+            _memory.Forget(_archivePath);
+            _usingKnown = false;
+        }
+        else
+        {
+            _retry = true;
+            _maybeDamaged = ex is WrongPasswordOrDamagedException;
+        }
+
+        Password = _prompts.AskPassword(new PasswordQuestion(
+            _archivePath, _retry, _maybeDamaged, ArchivePasswords.MaxLengthFor(_format)));
+        return Password is not null;
     }
 }
 
@@ -196,11 +214,3 @@ internal sealed class PasswordFlow(PasswordMemory memory, IPasswordPrompts promp
 /// <param name="Names">名前の読み方 (#335)。</param>
 /// <param name="RequiresPassword">暗号化された項目があるか。</param>
 internal readonly record struct PasswordTarget(ArchiveFormat Format, NameReading Names, bool RequiresPassword);
-
-/// <summary>パスワードを尋ねながら書庫を開いた結果 (#539)。</summary>
-/// <typeparam name="T">開いた中身。</typeparam>
-/// <param name="Value">開いた中身。取り消されたら <see langword="null"/>。</param>
-/// <param name="Password">読むのに使ったパスワード。要らなかったら <see langword="null"/>。</param>
-/// <param name="Cancelled">パスワードを尋ねて取り消されたか。</param>
-internal readonly record struct PasswordOpenResult<T>(T? Value, string? Password, bool Cancelled = false)
-    where T : class;

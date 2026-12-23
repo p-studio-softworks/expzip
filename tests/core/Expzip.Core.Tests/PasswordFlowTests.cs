@@ -276,7 +276,7 @@ public sealed class PasswordFlowTests
         Assert.Null(password);
     }
 
-    // ---- 名前まで暗号化した書庫を開く (OpenAsync、#539) ----
+    // ---- 名前まで暗号化した書庫を開く (BeginOpen、#539) ----
 
     [Fact]
     public async Task 名前を暗号化していない書庫は尋ねずに開く()
@@ -284,7 +284,7 @@ public sealed class PasswordFlowTests
         var (flow, prompts, _) = Make([Right]);
         var reader = new FakeReader(passwordFormat: null);
 
-        var opened = await flow.OpenAsync<string>(Archive, reader.Read);
+        var opened = await Open(flow, reader.Read);
 
         Assert.Equal("中身", opened.Value);
         Assert.Null(opened.Password);
@@ -299,7 +299,7 @@ public sealed class PasswordFlowTests
         var (flow, prompts, _) = Make([Right]);
         var reader = new FakeReader(ArchiveFormat.SevenZip);
 
-        var opened = await flow.OpenAsync<string>(Archive, reader.Read);
+        var opened = await Open(flow, reader.Read);
 
         Assert.Equal("中身", opened.Value);
         Assert.Equal(Right, opened.Password);
@@ -318,7 +318,7 @@ public sealed class PasswordFlowTests
         var (flow, prompts, _) = Make([Wrong, Right]);
         var reader = new FakeReader(ArchiveFormat.Rar);
 
-        var opened = await flow.OpenAsync<string>(Archive, reader.Read);
+        var opened = await Open(flow, reader.Read);
 
         Assert.Equal(Right, opened.Password);
         Assert.Equal(new string?[] { null, Wrong, Right }, reader.Attempts);
@@ -332,7 +332,7 @@ public sealed class PasswordFlowTests
         var (flow, prompts, _) = Make([Wrong, Right]);
         var reader = new FakeReader(ArchiveFormat.SevenZip) { WrongMaybeDamaged = true };
 
-        await flow.OpenAsync<string>(Archive, reader.Read);
+        await Open(flow, reader.Read);
 
         Assert.Equal(new[] { false, true }, prompts.Questions.Select(static q => q.MaybeDamaged));
     }
@@ -343,7 +343,7 @@ public sealed class PasswordFlowTests
         var (flow, _, _) = Make([Wrong, null]);
         var reader = new FakeReader(ArchiveFormat.SevenZip);
 
-        var opened = await flow.OpenAsync<string>(Archive, reader.Read);
+        var opened = await Open(flow, reader.Read);
 
         Assert.True(opened.Cancelled);
         Assert.Null(opened.Value);
@@ -359,7 +359,7 @@ public sealed class PasswordFlowTests
         flow.Memory.Remember(Archive, Right);
         var reader = new FakeReader(ArchiveFormat.SevenZip);
 
-        var opened = await flow.OpenAsync<string>(Archive, reader.Read);
+        var opened = await Open(flow, reader.Read);
 
         Assert.Equal(Right, opened.Password);
         Assert.Equal(new string?[] { null, Right }, reader.Attempts);
@@ -373,7 +373,7 @@ public sealed class PasswordFlowTests
         flow.Memory.Remember(Archive, Wrong);
         var reader = new FakeReader(ArchiveFormat.SevenZip);
 
-        var opened = await flow.OpenAsync<string>(Archive, reader.Read);
+        var opened = await Open(flow, reader.Read);
 
         Assert.Equal(Right, opened.Password);
         Assert.Equal(new string?[] { null, Wrong, Right }, reader.Attempts);
@@ -388,7 +388,7 @@ public sealed class PasswordFlowTests
         flow.Memory.Remember(Archive, Wrong);
         var reader = new FakeReader(ArchiveFormat.SevenZip);
 
-        await flow.OpenAsync<string>(Archive, reader.Read);
+        await Open(flow, reader.Read);
 
         Assert.Equal(new[] { false, true }, prompts.Questions.Select(static q => q.Retry));
     }
@@ -399,8 +399,8 @@ public sealed class PasswordFlowTests
         // RAR4 など、形式が添えられていないもの
         var (flow, prompts, _) = Make([Right]);
 
-        await Assert.ThrowsAsync<EncryptedHeaderException>(() => flow.OpenAsync<string>(
-            Archive, _ => throw new EncryptedHeaderException(new IOException("見出し"), passwordFormat: null, isRar4: true)));
+        await Assert.ThrowsAsync<EncryptedHeaderException>(() => Open(
+            flow, _ => throw new EncryptedHeaderException(new IOException("見出し"), passwordFormat: null, isRar4: true)));
 
         Assert.Empty(prompts.Questions);
     }
@@ -411,9 +411,34 @@ public sealed class PasswordFlowTests
         var (flow, prompts, _) = Make([Right]);
         var reader = new FakeReader(ArchiveFormat.SevenZip) { FailWith = new InvalidDataException("壊れている") };
 
-        await Assert.ThrowsAsync<InvalidDataException>(() => flow.OpenAsync<string>(Archive, reader.Read));
+        await Assert.ThrowsAsync<InvalidDataException>(() => Open(flow, reader.Read));
 
         Assert.Single(prompts.Questions);
+    }
+
+    [Fact]
+    public void パスワードを渡したあとの見出しの断りは受けない()
+    {
+        var (flow, _, _) = Make([Right]);
+        var opening = flow.BeginOpen(Archive);
+        var header = new EncryptedHeaderException(new IOException("見出し"), ArchiveFormat.SevenZip);
+
+        Assert.True(opening.Handles(header));
+        Assert.True(opening.Next(header));
+
+        Assert.Equal(Right, opening.Password);
+        Assert.False(opening.Handles(header));
+        Assert.True(opening.Handles(new WrongPasswordException(new IOException("違う"))));
+    }
+
+    [Fact]
+    public void パスワードを渡す前の違うという失敗は受けない()
+    {
+        var (flow, _, _) = Make([]);
+        var opening = flow.BeginOpen(Archive);
+
+        Assert.False(opening.Handles(new WrongPasswordException(new IOException("違う"))));
+        Assert.False(opening.Handles(new IOException("使用中")));
     }
 
     // ---- 覚える仕組み (PasswordMemory) ----
@@ -492,6 +517,32 @@ public sealed class PasswordFlowTests
     }
 
     // ---- 偽物 ----
+
+    /// <summary>画面と同じ形で開く。読むのを待ち、失敗したら流れに次を尋ねる。</summary>
+    private static async Task<Opened> Open(PasswordFlow flow, Func<string?, Task<string>> read)
+    {
+        var opening = flow.BeginOpen(Archive);
+        while (true)
+        {
+            Exception failed;
+            try
+            {
+                var value = await read(opening.Password);
+                return new Opened(value, opening.Password, Cancelled: false);
+            }
+            catch (Exception ex) when (opening.Handles(ex))
+            {
+                failed = ex;
+            }
+
+            if (!opening.Next(failed))
+            {
+                return new Opened(null, opening.Password, Cancelled: true);
+            }
+        }
+    }
+
+    private sealed record Opened(string? Value, string? Password, bool Cancelled);
 
     private static (PasswordFlow Flow, FakePrompts Prompts, FakeChecks Checks) Make(string?[] answers)
     {
