@@ -7651,6 +7651,11 @@ public partial class MainWindow : Window, IPasswordPrompts, IUserPrompts
     /// <summary>決まりに合っているかの結果を出しているウィンドウ (#27)。</summary>
     private RuleAuditWindow? _ruleAudit;
 
+    /// <summary>検査の流れ。パスワードを用意し、結果の知らせ方を決める。進み具合と結果のウィンドウは、この画面が受け持つ。</summary>
+    private InspectFlow InspectFlow => _inspectFlow ??= new InspectFlow(PasswordFlow);
+
+    private InspectFlow? _inspectFlow;
+
     private async void InspectButton_Click(object sender, RoutedEventArgs e)
         => await InspectArchiveAsync();
 
@@ -7668,17 +7673,15 @@ public partial class MainWindow : Window, IPasswordPrompts, IUserPrompts
             return;
         }
 
-        // パスワード付きの書庫では先に合言葉を用意する。断られても検査は続ける。
-        // 名前や索引で分かることは合言葉なしでも調べられるため (#56)
-        var password = contents.RequiresPassword && ArchivePasswords.Supports(contents.Format)
-            ? EnsurePassword(contents.FilePath)
-            : _passwords.Get(contents.FilePath);
-
-        // 名前まで暗号化した書庫は、パスワードが無いと名前も索引も読めない (#539)。取り消されたら、知らせずに止める
-        if (contents.HeaderEncrypted && password is null)
+        var start = InspectFlow.Begin(new InspectTarget(
+            contents.FilePath, contents.Format, contents.RequiresPassword, contents.HeaderEncrypted,
+            FormatOf(contents.FilePath), ReadingOf(contents.FilePath)));
+        if (!start.Proceed)
         {
             return;
         }
+
+        var password = start.Password;
 
         using var cancellation = new CancellationTokenSource();
         _cancellation = cancellation;
@@ -7704,8 +7707,7 @@ public partial class MainWindow : Window, IPasswordPrompts, IUserPrompts
             report = await Task.Run(() => ArchiveInspector.Inspect(
                 contents, password, progress, cancellation.Token));
 
-            // パスワードが違う項目があれば、次の操作で尋ね直す (#438)
-            _passwords.ForgetIf(report.PasswordMismatch, contents.FilePath);
+            InspectFlow.Inspected(contents.FilePath, report);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException
                                    or InvalidDataException)
@@ -7733,24 +7735,17 @@ public partial class MainWindow : Window, IPasswordPrompts, IUserPrompts
             return;
         }
 
-        // 中断したかったのだから、途中までの結果は出さない。中断したことだけを知らせる (#161)
-        if (report.Cancelled)
+        var nested = _tabs.FirstOrDefault(t => ReferenceEquals(t.Contents, contents))?.Nest is not null;
+        var outcome = InspectFlow.Conclude(report, contents.FilePath, nested);
+        StatusMessage.Text = outcome.Status;
+        if (outcome.CancelledMessage is { } cancelled)
         {
-            StatusMessage.Text = Strings.InspectCancelledStatus;
-            MessageBox.Show(
-                this, Strings.InspectCancelledMessage, AppName,
-                MessageBoxButton.OK, MessageBoxImage.Information);
+            MessageBox.Show(this, cancelled, AppName, MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
 
-        StatusMessage.Text = ReportSummary(report);
         ShowInspection(report);
-
-        // 一覧は読めたが途中で切れていると分かったら、書き直しを提案する (#217)。
-        // 開くときと同じく、先頭から ZIP として読めるものだけ
-        if (report.Findings.Any(static f => f.Issue == InspectionIssue.Truncated)
-            && _tabs.FirstOrDefault(t => ReferenceEquals(t.Contents, contents))?.Nest is null
-            && ZipSalvage.LooksTruncated(contents.FilePath))
+        if (outcome.OfferSalvage)
         {
             OfferSalvage(contents.FilePath, Strings.SalvageOfferAfterInspection);
         }
@@ -7869,13 +7864,6 @@ public partial class MainWindow : Window, IPasswordPrompts, IUserPrompts
         }
 
         return string.Join(Environment.NewLine + Environment.NewLine, paragraphs);
-    }
-
-    /// <summary>検査の結末をステータスバーの一言にする。</summary>
-    private static string ReportSummary(InspectionReport report)
-    {
-        var found = report.DangerCount + report.WarningCount;
-        return found == 0 ? Strings.InspectClean : Strings.InspectFound(found);
     }
 
     /// <summary>検査結果を出す。既に開いていれば、そのウィンドウの中身を差し替える (#57)。</summary>
