@@ -93,6 +93,52 @@ Check '書庫を開かない' (@(Get-Rows $app).Count -eq 0) ((Get-RowNames $app
 Check '書庫が開かれていないと出す' ((Get-Status $app) -match '書庫が開かれていません') (Get-Status $app)
 Stop-Expzip $app
 
+Section '7z: 最近開いた書庫から開くときも尋ねる'
+$app = Start-Expzip
+Push (ById $app.Window 'RecentButton') 900
+$recentMenu = Find-DropDown $app
+$recentItem = if ($recentMenu) {
+    ByType $recentMenu $script:ControlType::MenuItem | Where-Object { $_.Current.Name -match 'he\.7z' } | Select-Object -First 1
+}
+Check '最近開いた書庫に載っている' ($null -ne $recentItem)
+if ($recentItem) { Push $recentItem 300 }
+$prompt = Enter-Password $app $sevenZipSecret
+Check 'パスワードを尋ねる' ($prompt -match '^「he\.7z」はパスワードで保護されています。') $prompt
+Wait-Idle $app 60000
+Check 'エラーを出さない' ($null -eq (Find-MessageBox $app 2000))
+$names = @(Get-RowNames $app)
+Check '一覧に名前が出る' ($names -contains 'a.txt') ($names -join ', ')
+
+Section '7z: 外で書き換えられたら覚えたパスワードで読み直す'
+# 同じパスワードの別の書庫に置き換える。尋ねずに読み直す
+[System.IO.File]::WriteAllBytes($archive, [System.IO.File]::ReadAllBytes((Join-Path $samples 'SevenZip\he_emptyonly.7z')))
+$reloaded = Wait-Until -TimeoutMs 20000 { $n = @(Get-RowNames $app); ($n.Count -eq 1) -and ($n[0] -eq 'empty.txt') }
+Check '覚えたパスワードで読み直す' ($null -ne $reloaded) ((Get-RowNames $app) -join ', ')
+Check '読み直しで尋ねない' ($null -eq (Find-Window $app 'パスワード' 1000))
+Check '更新したと出す' ((Get-Status $app) -match 'ほかのプログラムで変更されたため、表示を更新しました') (Get-Status $app)
+
+# 別のパスワードの書庫に置き換える。覚えたものが合わないので、「違います」とは言わずに尋ねる。取り消したら今の中身を残す
+[System.IO.File]::WriteAllBytes($archive, [System.IO.File]::ReadAllBytes((Join-Path $samples 'SevenZip\he_japanese.7z')))
+$dialog = Find-Window $app 'パスワード' 20000
+Check '合わなければ尋ね直す' ($null -ne $dialog)
+if ($dialog) {
+    $prompt = ((ByType $dialog $script:ControlType::Text | ForEach-Object { $_.Current.Name }) -join "`n").Replace("`r`n", "`n")
+    Check '打ったのは今ではないので違うとは言わない' ($prompt -match '^「he\.7z」はパスワードで保護されています。') $prompt
+}
+Check 'パスワードの窓を取り消せる' (Cancel-Password $app)
+Wait-Idle $app 10000
+Check 'エラーを出さない' ($null -eq (Find-MessageBox $app 2000))
+$names = @(Get-RowNames $app)
+Check '取り消したら今の中身を残す' (($names.Count -eq 1) -and ($names[0] -eq 'empty.txt')) ($names -join ', ')
+
+# 元の書庫に戻す。覚えたものは捨てたので、もう一度尋ねる
+[System.IO.File]::WriteAllBytes($archive, [System.IO.File]::ReadAllBytes($sevenZip))
+$prompt = Enter-Password $app $sevenZipSecret 20000
+Check '捨てたあとはもう一度尋ねる' ($prompt -match '^「he\.7z」はパスワードで保護されています。') $prompt
+$reloaded = Wait-Until -TimeoutMs 20000 { @(Get-RowNames $app) -contains 'a.txt' }
+Check '入力したパスワードで読み直す' ($null -ne $reloaded) ((Get-RowNames $app) -join ', ')
+Stop-Expzip $app
+
 # ------------------------------------------------------------------ RAR5 (ドラッグで開く)
 
 Section 'RAR5: ドラッグで開くときにパスワードを尋ねる'

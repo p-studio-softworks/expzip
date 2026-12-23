@@ -319,6 +319,59 @@ public sealed class SevenZipHeaderEncryptionTests : IDisposable
         Assert.Throws<DamagedDataException>(() => SharpArchiveAccess.VerifySevenZip(entries, plain));
     }
 
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    [InlineData(true, false)] // 塊の CRC が無ければ見つけられない (見つけたのが CRC によることの確かめ)
+    public void CRCをフォルダー側にだけ持つ書庫も見出しの暗号化によらず照合する(bool encryptHeader, bool folderCrc)
+    {
+        // 塊ごとに 1 個のファイルで、CRC は塊の側にだけ書く (#321)。中身は格納して AES で暗号化するので、
+        // 暗号文を書き換えても復号と伸長は失敗せず、合わないことは CRC でしか分からない。
+        // パスワードはいちばん小さい塊 (a.txt) で確かめるので、書き換えた b.bin があっても合っているとする
+        var archive = Build(
+            new SevenZipBuilder
+            {
+                Password = Password,
+                EncryptHeaderPower = encryptHeader ? FastPower : null,
+                Crc = false,
+                FolderCrc = folderCrc,
+                Tamper = static data =>
+                {
+                    var copy = (byte[])data.Clone();
+                    copy[100] ^= 0x5A;
+                    return copy;
+                },
+            }
+            .Folder($"aes:{FastPower}", [Files[0]])
+            .Folder($"aes:{FastPower}", [Files[1]]),
+            addFiles: false);
+
+        var contents = Open(archive, Password);
+        Assert.Equal(encryptHeader, contents.HeaderEncrypted);
+
+        if (!folderCrc)
+        {
+            // CRC が無いので、確かめずに使い、書き換えた中身のまま書き出される
+            Assert.Equal(PasswordCheck.Unverified, Check(archive, Password).Outcome);
+            var written = Extract(archive, Password);
+            Assert.Equal(2, written.Extracted);
+            Assert.False(Files[1].Data.AsSpan().SequenceEqual(File.ReadAllBytes(Path.Combine(Output, "dir", "b.bin"))));
+            return;
+        }
+
+        Assert.Equal(PasswordCheck.Correct, Check(archive, Password).Outcome);
+
+        var result = Extract(archive, Password);
+        Assert.Equal(1, result.Extracted);
+        Assert.Contains(result.Failed, static f => f.Name.Contains("b.bin", StringComparison.Ordinal));
+        Assert.True(File.Exists(Path.Combine(Output, "a.txt")));
+        Assert.False(File.Exists(Path.Combine(Output, "dir", "b.bin")));
+
+        var report = ArchiveInspector.Inspect(contents, Password);
+        Assert.Contains(report.Findings, static f => f.Target.Contains("b.bin", StringComparison.Ordinal));
+        Assert.DoesNotContain(report.Findings, static f => f.Target.Contains("a.txt", StringComparison.Ordinal));
+    }
+
     [Fact]
     public void パスワードは例外の文にもファイルの記録にも入らない()
     {

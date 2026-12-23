@@ -421,6 +421,9 @@ internal sealed class SevenZipBuilder
     /// <summary>ファイルごとの CRC を書くか。</summary>
     public bool Crc { get; init; } = true;
 
+    /// <summary>塊の CRC を書くか (#321)。ファイルごとの CRC を書かない (<see cref="Crc"/> が false) ときに使う。</summary>
+    public bool FolderCrc { get; init; }
+
     /// <summary>最後の塊の、見出しに書く伸長後の大きさに足す値。</summary>
     public long UnpackSizeDelta { get; set; }
 
@@ -563,6 +566,19 @@ internal sealed class SevenZipBuilder
         foreach (var size in unpackSizes)
         {
             Number(h, (ulong)size);
+        }
+
+        if (FolderCrc)
+        {
+            // 塊の CRC (#321)。塊の伸長後の中身全体の CRC
+            h.WriteByte(0x0A);
+            h.WriteByte(0x01);
+            foreach (var folder in folders)
+            {
+                var crc = new Crc32();
+                crc.Update(folder.Files.SelectMany(f => f.Data).ToArray());
+                h.Write(BitConverter.GetBytes((uint)crc.Value));
+            }
         }
 
         h.WriteByte(0x00);
