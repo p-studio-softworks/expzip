@@ -124,6 +124,24 @@ public sealed class SevenZipHeaderEncryptionTests : IDisposable
         Assert.DoesNotContain(report.Findings, f => f.Issue is InspectionIssue.Unreadable or InspectionIssue.CrcMismatch);
     }
 
+    [Fact]
+    public void 自己解凍の7zでも同じようにパスワードを求めて開ける()
+    {
+        var exe = Path.Combine(_log.Root, $"sfx-{Guid.NewGuid():N}.exe");
+        File.WriteAllBytes(exe, [.. "MZ"u8, .. new byte[1000], .. File.ReadAllBytes(Sample("he_lzma2.7z"))]);
+
+        Assert.Equal(ArchiveFormat.SevenZip, ArchiveFormats.Detect(exe));
+        Assert.Equal(ArchiveFormat.SevenZip, Assert.Throws<EncryptedHeaderException>(() => Open(exe)).PasswordFormat);
+        Assert.Throws<WrongPasswordOrDamagedException>(() => Open(exe, "wrong"));
+
+        var contents = Open(exe, SamplePassword);
+        Assert.True(contents.IsSelfExtracting);
+        Assert.True(contents.HeaderEncrypted);
+        Assert.Equal(PasswordCheck.Correct, Check(exe, SamplePassword).Outcome);
+        AssertOk(Extract(exe, SamplePassword));
+        Assert.Equal(5000, new FileInfo(Path.Combine(Output, "rand.bin")).Length);
+    }
+
     // ---- 組み立てた書庫 ----
 
     [Fact]

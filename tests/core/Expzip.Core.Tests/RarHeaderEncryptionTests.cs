@@ -139,6 +139,25 @@ public sealed class RarHeaderEncryptionTests : IDisposable
     }
 
     [Fact]
+    public void 自己解凍のRAR5でも同じようにパスワードを求めて開ける()
+    {
+        var rar = File.ReadAllBytes(Build(new RarSampleHeaderCrypt(Password, FastPower), encryptFiles: true));
+        var exe = Path.Combine(_log.Root, $"sfx-{Guid.NewGuid():N}.exe");
+        File.WriteAllBytes(exe, [.. "MZ"u8, .. new byte[1000], .. rar]);
+
+        Assert.Equal(ArchiveFormat.Rar, ArchiveFormats.Detect(exe));
+        Assert.Equal(ArchiveFormat.Rar, Assert.Throws<EncryptedHeaderException>(() => Open(exe)).PasswordFormat);
+        Assert.Throws<WrongPasswordException>(() => Open(exe, WrongPassword));
+
+        var contents = Open(exe, Password);
+        Assert.True(contents.IsSelfExtracting);
+        Assert.True(contents.HeaderEncrypted);
+        Assert.Equal(PasswordCheck.Correct, Check(exe, Password).Outcome);
+        AssertOk(Extract(exe, Password));
+        AssertExtracted(Files);
+    }
+
+    [Fact]
     public void 確かめの値が違えばパスワードが違うと言う()
     {
         var archive = Build(new RarSampleHeaderCrypt(Password, FastPower));

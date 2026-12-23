@@ -496,10 +496,59 @@ public partial class MainWindow : Window
                 : Strings.ReadingShare(fileName, p.Percent);
         });
 
+        // 名前まで暗号化した 7z と RAR5 (#539) で、読むのに使ったパスワード。読めたら覚える
+        string? password = null;
+
         try
         {
-            contents = await Task.Run(
-                () => ArchiveReader.Open(path, reading, progress, cancellation.Token), cancellation.Token);
+            // 名前まで暗号化した書庫は、パスワードが無いと一覧を作れない。読む処理が形式を添えて知らせてきたときだけ尋ねる。
+            // 覚えているパスワード (外で書き換えられたときの読み直しなど) があれば、先にそれで読む
+            var usingKnown = false;
+            var retry = false;
+            var maybeDamaged = false;
+            var passwordFormat = ArchiveFormat.Zip;
+            while (true)
+            {
+                try
+                {
+                    var attempt = password;
+                    contents = await Task.Run(
+                        () => ArchiveReader.Open(path, reading, progress, cancellation.Token, attempt), cancellation.Token);
+                    break;
+                }
+                catch (EncryptedHeaderException ex) when (ex.PasswordFormat is not null && password is null)
+                {
+                    passwordFormat = ex.PasswordFormat.Value;
+                    if (_passwords.TryGetValue(path, out var known))
+                    {
+                        password = known;
+                        usingKnown = true;
+                        continue;
+                    }
+                }
+                catch (Exception ex) when (password is not null && ex is WrongPasswordException or WrongPasswordOrDamagedException)
+                {
+                    if (usingKnown)
+                    {
+                        // 覚えていたものが合わない。打ったのは今ではないので、「違います」とは言わずに尋ねる
+                        _passwords.Remove(path);
+                        usingKnown = false;
+                    }
+                    else
+                    {
+                        retry = true;
+                        maybeDamaged = ex is WrongPasswordOrDamagedException;
+                    }
+                }
+
+                password = AskOpenPassword(path, passwordFormat, retry, maybeDamaged);
+                if (password is null)
+                {
+                    // 取り消したら開かない。頼まれた操作を取りやめただけなので、知らせない
+                    ShowIdleStatus();
+                    return false;
+                }
+            }
         }
         catch (OperationCanceledException)
         {
@@ -549,6 +598,13 @@ public partial class MainWindow : Window
         if (_closeWhenIdle)
         {
             return false;
+        }
+
+        // 名前まで暗号化した書庫のパスワードは、ほかの書庫と同じく、タブを閉じるまで覚える (#539)。
+        // 展開、中身を読む操作、ハッシュ値、検査で尋ね直さない
+        if (password is not null)
+        {
+            _passwords[path] = password;
         }
 
         if (expanded is not null)
@@ -2838,6 +2894,21 @@ public partial class MainWindow : Window
                     return null;
             }
         }
+    }
+
+    /// <summary>
+    /// 名前まで暗号化した書庫を開くときに、パスワードを尋ねる (#539)。確かめは、開く処理の中で見出しを解いて行う。
+    /// </summary>
+    /// <param name="archivePath">書庫。</param>
+    /// <param name="format">見出しの確かめで分かった形式。</param>
+    /// <param name="retry">前に打ったパスワードが違ったか。</param>
+    /// <param name="maybeDamaged">前の確かめで、パスワードの間違いと書庫の壊れを見分けられなかったか。</param>
+    /// <returns>打ったパスワード。取り消されたら <see langword="null"/>。</returns>
+    private string? AskOpenPassword(string archivePath, ArchiveFormat format, bool retry, bool maybeDamaged)
+    {
+        var dialog = PasswordDialog.Ask(
+            this, Path.GetFileName(archivePath), retry, maybeDamaged, ArchivePasswords.MaxLengthFor(format));
+        return dialog.ShowDialog() == true ? dialog.Password : null;
     }
 
     /// <summary>書庫の形式 (#365)。パスワードの確かめ方を選ぶ。開いていなければ ZIP として扱う (今までと同じ)。</summary>
@@ -7853,6 +7924,12 @@ public partial class MainWindow : Window
         var password = contents.RequiresPassword && ArchivePasswords.Supports(contents.Format)
             ? EnsurePassword(contents.FilePath)
             : _passwords.GetValueOrDefault(contents.FilePath);
+
+        // 名前まで暗号化した書庫は、パスワードが無いと名前も索引も読めない (#539)。取り消されたら、知らせずに止める
+        if (contents.HeaderEncrypted && password is null)
+        {
+            return;
+        }
 
         using var cancellation = new CancellationTokenSource();
         _cancellation = cancellation;
