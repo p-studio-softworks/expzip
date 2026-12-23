@@ -11,21 +11,25 @@ internal static class SharpArchiveReader
     /// <param name="names">名前の読み方 (#335)。tar だけが使う。7z は名前を Unicode で持つ。</param>
     /// <param name="progress">進捗の通知先。</param>
     /// <param name="cancellationToken">中断用。</param>
+    /// <param name="password">名前まで暗号化した 7z を開くときのパスワード (#539)。</param>
     /// <exception cref="InvalidDataException">書庫として解釈できない場合。</exception>
     /// <exception cref="IOException">ファイルを読めない場合。</exception>
     /// <exception cref="DamagedDataException">書庫のデータが壊れている場合。</exception>
+    /// <exception cref="EncryptedHeaderException">名前まで暗号化した 7z で、パスワードを渡されていない場合 (#539)。</exception>
+    /// <exception cref="WrongPasswordOrDamagedException">名前まで暗号化した 7z を、渡されたパスワードで読めない場合 (#539)。</exception>
     /// <exception cref="OperationCanceledException">中断された場合。</exception>
     public static ArchiveContents Open(
         string path,
         ArchiveFormat format,
         NameReading names,
         IProgress<OpenProgress>? progress = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        string? password = null)
     {
         try
         {
             return format == ArchiveFormat.SevenZip
-                ? OpenSevenZip(path, progress, cancellationToken)
+                ? OpenSevenZip(path, progress, cancellationToken, password)
                 : OpenTar(path, names, progress, cancellationToken);
         }
         catch (EndOfStreamException ex)
@@ -53,13 +57,21 @@ internal static class SharpArchiveReader
     }
 
     private static ArchiveContents OpenSevenZip(
-        string path, IProgress<OpenProgress>? progress, CancellationToken cancellationToken)
+        string path, IProgress<OpenProgress>? progress, CancellationToken cancellationToken, string? password)
     {
-        var builder = new ArchiveTreeBuilder(path, CheckSevenZipHeader(path, cancellationToken));
+        var builder = new ArchiveTreeBuilder(path, CheckSevenZipHeader(path, cancellationToken, password, out var decrypted));
 
-        using var archive = SharpArchiveAccess.OpenSevenZip(path);
+        // 名前まで暗号化した書庫は、Expzip が見出しを確かめたあとで、パスワードを渡して SharpCompress に読ませる (#539)。
+        // 見出しが暗号化されていなければ、今までどおりパスワードを渡さない
+        using var archive = SharpArchiveAccess.OpenSevenZip(path, decrypted is null ? null : password);
 
         var entries = ReadSevenZipEntries(archive);
+
+        // 読んだ項目が、Expzip が確かめた見出しと同じかを確かめる (#539)
+        if (decrypted is not null)
+        {
+            SharpArchiveAccess.VerifySevenZip(entries, decrypted);
+        }
         var reportStep = Math.Max(1, entries.Count / 100);
         var done = 0;
         var encrypted = false;
@@ -121,10 +133,12 @@ internal static class SharpArchiveReader
         progress?.Report(new OpenProgress(entries.Count, entries.Count));
 
         // エントリごとの内訳が無いので、書庫そのものの大きさを圧縮後の合計として出す。
-        // 中身だけを暗号化した書庫は、ZIP と同じく操作のときにパスワードを尋ねて読む (#365)
+        // 中身だけを暗号化した書庫は、ZIP と同じく操作のときにパスワードを尋ねて読む (#365)。
+        // 名前まで暗号化した書庫は、中身の無いファイルだけでも、読み直すたびに見出しの復号にパスワードが要る (#539)
         var contents = builder.Build(
-            path, ArchiveFormat.SevenZip, FileLength(path), encrypted, requiresPassword: encrypted,
+            path, ArchiveFormat.SevenZip, FileLength(path), encrypted, requiresPassword: encrypted || decrypted is not null,
             isSelfExtracting: SharpArchiveAccess.SevenZipOffset(path) > 0);
+        contents.HeaderEncrypted = decrypted is not null;
         contents.Links = linkTable;
         contents.Sequence = sequence.Build();
         return contents;
@@ -134,12 +148,17 @@ internal static class SharpArchiveReader
     /// 見出しに書かれた数が多すぎる 7z を、読み始める前に断る (#294)。
     /// SharpCompress は数のぶんの部品を先に作り、その間は中断もできない。
     /// </summary>
+    /// <param name="path">書庫。</param>
+    /// <param name="cancellationToken">中断用。</param>
+    /// <param name="password">見出しが暗号化されているときに使うパスワード (#539)。</param>
+    /// <param name="decrypted">見出しを復号して読んだときの、ファイルとフォルダーのこと (#539)。</param>
     /// <returns>見出しの部品に使うメモリの見積もり。</returns>
-    private static long CheckSevenZipHeader(string path, CancellationToken cancellationToken)
+    private static long CheckSevenZipHeader(
+        string path, CancellationToken cancellationToken, string? password, out SevenZipContent? decrypted)
     {
         using var stream = SharpArchiveAccess.OpenSevenZipStream(path);
 
-        return SevenZipHeader.Check(stream, ArchiveLimits.MemoryBudget, cancellationToken);
+        return SevenZipHeader.Check(stream, ArchiveLimits.MemoryBudget, cancellationToken, password, out decrypted);
     }
 
     /// <summary>

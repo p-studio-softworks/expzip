@@ -13,16 +13,25 @@ internal static class ArchiveReader
     /// </param>
     /// <param name="progress">進捗の通知先。</param>
     /// <param name="cancellationToken">中断用。</param>
+    /// <param name="password">
+    /// 名前まで暗号化した書庫 (7z、RAR5) を開くときのパスワード (#539)。ほかの書庫と、名前を暗号化していない 7z と RAR には使わない。
+    /// </param>
     /// <exception cref="InvalidDataException">書庫として解釈できない場合。</exception>
     /// <exception cref="IOException">ファイルを読めない場合。</exception>
     /// <exception cref="FormatUnavailableException">この環境では使えない形式の場合 (#221)。</exception>
     /// <exception cref="ArchiveTooLargeException">書庫が大きすぎて開けない場合 (#294)。</exception>
+    /// <exception cref="EncryptedHeaderException">
+    /// 名前まで暗号化した書庫の場合。パスワードを渡せば開けるなら <see cref="EncryptedHeaderException.PasswordFormat"/> に形式が入る (#539)。
+    /// </exception>
+    /// <exception cref="WrongPasswordOrDamagedException">渡されたパスワードで見出しを読めず、間違いと壊れを見分けられない場合 (#539)。</exception>
+    /// <exception cref="WrongPasswordException">渡されたパスワードが違うと言い切れる場合 (RAR5 の確かめの値、#539)。</exception>
     /// <exception cref="OperationCanceledException">中断された場合。</exception>
     public static ArchiveContents Open(
         string path,
         NameReading names,
         IProgress<OpenProgress>? progress = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        string? password = null)
     {
         try
         {
@@ -43,8 +52,9 @@ internal static class ArchiveReader
                 ArchiveFormat.Burn => BurnReader.Open(path, progress, cancellationToken),
                 ArchiveFormat.MsiExe => MsiExeReader.Open(path, progress, cancellationToken),
                 ArchiveFormat.CabExe => CabReader.Open(path, progress, cancellationToken, format),
-                ArchiveFormat.SevenZip => SharpArchiveReader.Open(path, format, NameReading.Default, progress, cancellationToken),
-            ArchiveFormat.Rar => RarReader.Open(path, names, progress, cancellationToken),
+                ArchiveFormat.SevenZip => SharpArchiveReader.Open(
+                    path, format, NameReading.Default, progress, cancellationToken, password),
+                ArchiveFormat.Rar => RarReader.Open(path, names, progress, cancellationToken),
                 ArchiveFormat.Tar => SharpArchiveReader.Open(path, format, names, progress, cancellationToken),
                 ArchiveFormat.GZip or ArchiveFormat.BZip2 or ArchiveFormat.Xz or ArchiveFormat.Zstandard
                     => CompressedFile.Open(path, format, progress, cancellationToken),

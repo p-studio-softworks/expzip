@@ -198,15 +198,82 @@ internal static class SharpArchiveAccess
     /// <param name="path">書庫。</param>
     /// <param name="cancellationToken">中断用。</param>
     /// <param name="decrypting">パスワードを渡して読むか (#365)。渡すときは、鍵を作る繰り返しの回数も確かめる。</param>
+    /// <param name="password">見出しが暗号化されているときに、見出しの復号に使うパスワード (#539)。</param>
     /// <exception cref="DamagedDataException">データが切れている場合。</exception>
     /// <exception cref="ArchiveTooLargeException">書庫が大きすぎる場合と、鍵を作る繰り返しが多すぎる場合。</exception>
-    /// <returns>ファイルとフォルダーのこと。読めなければ <see langword="null"/>。</returns>
+    /// <exception cref="EncryptedHeaderException">見出しが暗号化されていて、パスワードを渡されていない場合 (#539)。</exception>
+    /// <exception cref="WrongPasswordOrDamagedException">暗号化された見出しを、渡されたパスワードで読めない場合 (#539)。</exception>
+    /// <returns>ファイルとフォルダーのこと。7z でなければ <see langword="null"/>。</returns>
     public static SevenZipContent? CheckSevenZipContent(
-        string path, CancellationToken cancellationToken, bool decrypting = false)
+        string path, CancellationToken cancellationToken, bool decrypting = false, string? password = null)
     {
         using var stream = OpenSevenZipStream(path);
 
-        return SevenZipHeader.CheckContent(stream, ArchiveLimits.MemoryBudget, cancellationToken, decrypting);
+        return SevenZipHeader.CheckContent(stream, ArchiveLimits.MemoryBudget, cancellationToken, decrypting, password);
+    }
+
+    /// <summary>
+    /// 7z 書庫を開き、見出しを暗号化した書庫なら、SharpCompress の項目を Expzip が読んだ見出しと突き合わせる (#539)。
+    /// </summary>
+    /// <param name="path">書庫。</param>
+    /// <param name="password">パスワード。</param>
+    /// <param name="content">Expzip が読んだ見出し。見出しが暗号化されていなければ突き合わせない (今までと同じ)。</param>
+    /// <exception cref="DamagedDataException">項目が食い違う場合。</exception>
+    public static IArchive OpenSevenZip(string path, string? password, SevenZipContent? content)
+    {
+        var archive = OpenSevenZip(path, password);
+        if (content is not { Names: { } })
+        {
+            return archive;
+        }
+
+        try
+        {
+            VerifySevenZip(archive.Entries.ToList(), content);
+            return archive;
+        }
+        catch
+        {
+            archive.Dispose();
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// SharpCompress が読んだ項目が、Expzip が復号して確かめた見出しと同じかを確かめる (#539)。数、名前、暗号化されているか。
+    /// </summary>
+    /// <remarks>
+    /// RAR の突き合わせ (<see cref="RarAccess"/>) と同じ考え。食い違えば、どちらかが読み違えていて、確かめたものと違うものを
+    /// 読んでいるおそれがあるので、壊れているとして止める。
+    /// </remarks>
+    /// <exception cref="DamagedDataException">食い違う場合。</exception>
+    internal static void VerifySevenZip(IReadOnlyList<IEntry> entries, SevenZipContent content)
+    {
+        if (content.Names is not { } names)
+        {
+            return;
+        }
+
+        if (entries.Count != names.Length || entries.Count != content.FileFolders.Length)
+        {
+            throw new DamagedDataException(new InvalidDataException("7z entry count differs."));
+        }
+
+        for (var i = 0; i < entries.Count; i++)
+        {
+            var entry = entries[i];
+
+            if (!string.Equals(
+                    ArchivePath.Normalize(names[i]), ArchivePath.Normalize(entry.Key ?? string.Empty), StringComparison.Ordinal))
+            {
+                throw new DamagedDataException(new InvalidDataException("7z entry name differs."));
+            }
+
+            if (content.IsFileEncrypted(i) != entry.IsEncrypted)
+            {
+                throw new DamagedDataException(new InvalidDataException("7z encryption differs."));
+            }
+        }
     }
 
     /// <summary>

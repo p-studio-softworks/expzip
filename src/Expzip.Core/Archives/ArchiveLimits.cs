@@ -95,7 +95,23 @@ internal static class ArchiveLimits
 /// <summary>
 /// ファイル名まで暗号化された書庫 (7z、RAR) で、一覧を読めない (#294、#336)。壊れているのではないので、壊れているとは言わない。
 /// </summary>
-internal sealed class EncryptedHeaderException(Exception inner) : IOException(inner.Message, inner);
+/// <remarks>
+/// 7z と RAR5 は、パスワードを渡せば開ける (#539)。そのときは <see cref="PasswordFormat"/> に形式が入り、画面がパスワードを尋ねて開き直す。
+/// 形式は、見出しの確かめで分かったもの。尋ねても開けないもの (RAR4、暗号の版を知らない RAR5、CRC の無い 7z の見出し) では
+/// <see langword="null"/> で、今までどおり開かない。
+/// </remarks>
+/// <param name="inner">元の例外。</param>
+/// <param name="passwordFormat">パスワードを渡せば開ける書庫の形式 (#539)。開けなければ <see langword="null"/>。</param>
+/// <param name="isRar4">RAR4 の書庫か (#539)。理由の文を変える。</param>
+internal sealed class EncryptedHeaderException(Exception inner, ArchiveFormat? passwordFormat = null, bool isRar4 = false)
+    : IOException(inner.Message, inner)
+{
+    /// <summary>パスワードを渡せば開ける書庫の形式 (#539)。開けなければ <see langword="null"/>。</summary>
+    public ArchiveFormat? PasswordFormat { get; } = passwordFormat;
+
+    /// <summary>RAR4 の書庫か (#539)。</summary>
+    public bool IsRar4 { get; } = isRar4;
+}
 
 /// <summary>どの上限で断ったか (#294)。</summary>
 internal enum ArchiveLimit

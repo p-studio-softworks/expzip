@@ -223,8 +223,9 @@ internal static class ArchiveLinkResolver
         try
         {
             // 中身を読む前に、辞書の大きさと圧縮データの切れを確かめる。展開と同じ (#514)
-            SharpArchiveAccess.CheckSevenZipContent(contents.FilePath, cancellationToken, decrypting: password is not null);
-            using var archive = SharpArchiveAccess.OpenSevenZip(contents.FilePath, password);
+            var content = SharpArchiveAccess.CheckSevenZipContent(
+                contents.FilePath, cancellationToken, decrypting: password is not null, password);
+            using var archive = SharpArchiveAccess.OpenSevenZip(contents.FilePath, password, content);
             using var reader = archive.ExtractAllEntries();
             while (reader.MoveToNextEntry())
             {
@@ -255,8 +256,8 @@ internal static class ArchiveLinkResolver
     /// <param name="password">パスワード付きの 7z のパスワード (#365)。要らなければ <see langword="null"/>。</param>
     private static string? ReadSevenZip(string path, string sourceName, string? password, CancellationToken cancellationToken)
     {
-        SharpArchiveAccess.CheckSevenZipContent(path, cancellationToken, decrypting: password is not null);
-        using var archive = SharpArchiveAccess.OpenSevenZip(path, password);
+        var content = SharpArchiveAccess.CheckSevenZipContent(path, cancellationToken, decrypting: password is not null, password);
+        using var archive = SharpArchiveAccess.OpenSevenZip(path, password, content);
         var entry = archive.Entries.LastOrDefault(e => e.Key == sourceName);
         return entry is null || ArchiveLinks.SevenZipKind(entry) != SevenZipLink.Symbolic
             ? null

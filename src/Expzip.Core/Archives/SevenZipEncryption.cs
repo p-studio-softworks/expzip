@@ -5,7 +5,7 @@ using ICSharpCode.SharpZipLib.Checksum;
 namespace Expzip.Archives;
 
 /// <summary>
-/// パスワード付きの 7z (中身だけを暗号化したもの) を読む (#365)。名前まで暗号化した書庫は、今までどおり開かない。
+/// パスワード付きの 7z を読む (#365)。名前まで暗号化した書庫は、見出しも同じパスワードで復号して読む (#539)。
 /// </summary>
 /// <remarks>
 /// <para>
@@ -32,6 +32,7 @@ internal static class SevenZipEncryption
     {
         try
         {
+            // 名前まで暗号化した書庫は、見出しの鍵の回数までを確かめる。本体の回数は、尋ねたあとの確かめで見る (#539)
             SharpArchiveAccess.CheckSevenZipContent(path, CancellationToken.None, decrypting: true);
             return null;
         }
@@ -66,23 +67,28 @@ internal static class SevenZipEncryption
         SevenZipContent? content;
         try
         {
-            content = SharpArchiveAccess.CheckSevenZipContent(path, CancellationToken.None, decrypting: true);
+            // 名前まで暗号化した書庫は、見出しをこのパスワードで復号する (#539)
+            content = SharpArchiveAccess.CheckSevenZipContent(path, CancellationToken.None, decrypting: true, password);
+        }
+        catch (WrongPasswordOrDamagedException)
+        {
+            // 暗号化された見出しを読めない。中身と同じく、パスワードの間違いと書庫の壊れを見分けられない (#539)
+            return new PasswordCheckResult(PasswordCheck.Wrong, MaybeDamaged: true);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             return new PasswordCheckResult(PasswordCheck.Unreadable, Strings.Reason(ex));
         }
 
-        // 名前まで暗号化した書庫は、一覧を読む時点で断っている。ここへ来るのは、開いたあとで差し替えられたとき
+        // 7z ではない。開いたあとで差し替えられたとき
         if (content is null)
         {
-            return new PasswordCheckResult(
-                PasswordCheck.Unreadable, Strings.Reason(new EncryptedHeaderException(new InvalidDataException())));
+            return new PasswordCheckResult(PasswordCheck.Unreadable, Strings.Reason(new InvalidDataException()));
         }
 
         try
         {
-            using var archive = SharpArchiveAccess.OpenSevenZip(path, password);
+            using var archive = SharpArchiveAccess.OpenSevenZip(path, password, content);
             var entries = archive.Entries.ToList();
             if (entries.Count != content.FileCrcs.Length)
             {

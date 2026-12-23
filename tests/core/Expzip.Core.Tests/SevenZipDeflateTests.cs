@@ -441,6 +441,27 @@ internal sealed class SevenZipBuilder
     /// <summary>見出しを AES で暗号化する (名前まで暗号化した書庫)。値は鍵を作る繰り返しの n (#365)。</summary>
     public int? EncryptHeaderPower { get; init; }
 
+    /// <summary>
+    /// 暗号化した見出しの部品の並び (#539)。"aes" (AES だけ)、"lzma-aes"、"lzma2-aes"、"copy-aes"、"bcj-lzma-aes"、"aes-aes"。
+    /// "aes" 以外は、AES の出力をそのまま (伸長せずに) 見出しとして書くので、伸長する前に断られる確かめにだけ使う。
+    /// </summary>
+    public string HeaderChain { get; init; } = "aes";
+
+    /// <summary>暗号化した見出しの CRC を書くか (#539)。</summary>
+    public bool HeaderCrc { get; init; } = true;
+
+    /// <summary>暗号化した見出しの CRC に排他的論理和でかける値 (#539)。0 以外で、合わない CRC を書く。</summary>
+    public uint HeaderCrcXor { get; init; }
+
+    /// <summary>暗号化した見出しの、書く伸長後の大きさ (#539)。省くと本当の大きさ。</summary>
+    public ulong? HeaderUnpackSize { get; init; }
+
+    /// <summary>暗号化する前の見出しを書き換える (#539)。CRC は書き換えたあとのもので書く。</summary>
+    public Func<byte[], byte[]>? HeaderTamper { get; init; }
+
+    /// <summary>暗号化した見出しで鍵を作らず、0 を暗号文として書く (#539)。回数などで、復号する前に断られる確かめに使う。</summary>
+    public bool HeaderSkipKey { get; init; }
+
     public SevenZipBuilder Folder(string method, (string Name, byte[] Data)[] files)
     {
         _parts.Add(new FolderPart(method, files));
@@ -643,7 +664,11 @@ internal sealed class SevenZipBuilder
         if (EncryptHeaderPower is { } headerPower)
         {
             // 見出しを暗号化して本体の後ろに置き、それを指す見出し (EncodedHeader) を書く
-            var encrypted = Encrypt(header, headerPower, Password);
+            var plain = HeaderTamper?.Invoke(header) ?? header;
+            var encrypted = HeaderSkipKey
+                ? new byte[(plain.Length + 15) / 16 * 16]
+                : Encrypt(plain, headerPower, Password);
+            var declared = HeaderUnpackSize ?? (ulong)plain.Length;
             var e = new MemoryStream();
             e.WriteByte(0x17);
             e.WriteByte(0x06);
@@ -656,10 +681,67 @@ internal sealed class SevenZipBuilder
             e.WriteByte(0x0B);
             Number(e, 1);
             e.WriteByte(0x00);
-            Number(e, 1);
-            AesCoder(e, headerPower);
+
+            // 部品は 7-Zip と同じく、圧縮データを読む AES を先に書き、後ろの部品の入力を前の部品の出力に結ぶ
+            ulong[] sizes;
+            switch (HeaderChain)
+            {
+                case "aes":
+                    Number(e, 1);
+                    AesCoder(e, headerPower);
+                    sizes = [declared];
+                    break;
+
+                case "aes-aes":
+                    Number(e, 2);
+                    AesCoder(e, headerPower);
+                    AesCoder(e, headerPower);
+                    Number(e, 1);
+                    Number(e, 0);
+                    sizes = [(ulong)plain.Length, declared];
+                    break;
+
+                case "bcj-lzma-aes":
+                    Number(e, 3);
+                    AesCoder(e, headerPower);
+                    e.Write([0x23, 0x03, 0x01, 0x01, 0x05, 0x5D, 0x00, 0x00, 0x10, 0x00]);
+                    e.Write([0x04, 0x03, 0x03, 0x01, 0x03]);
+                    Number(e, 1);
+                    Number(e, 0);
+                    Number(e, 2);
+                    Number(e, 1);
+                    sizes = [(ulong)plain.Length, declared, declared];
+                    break;
+
+                default:
+                    Number(e, 2);
+                    AesCoder(e, headerPower);
+                    e.Write(HeaderChain switch
+                    {
+                        "lzma-aes" => [0x23, 0x03, 0x01, 0x01, 0x05, 0x5D, 0x00, 0x00, 0x10, 0x00],
+                        "lzma2-aes" => [0x21, 0x21, 0x01, 0x10],
+                        "copy-aes" => [0x01, 0x00],
+                        _ => throw new ArgumentException(HeaderChain),
+                    });
+                    Number(e, 1);
+                    Number(e, 0);
+                    sizes = [(ulong)plain.Length, declared];
+                    break;
+            }
+
             e.WriteByte(0x0C);
-            Number(e, (ulong)header.Length);
+            foreach (var size in sizes)
+            {
+                Number(e, size);
+            }
+
+            if (HeaderCrc)
+            {
+                e.WriteByte(0x0A);
+                e.WriteByte(0x01);
+                e.Write(BitConverter.GetBytes(Crc32Of(plain) ^ HeaderCrcXor));
+            }
+
             e.WriteByte(0x00);
             e.WriteByte(0x00);
 

@@ -413,16 +413,18 @@ public sealed class SevenZipPasswordTests : IDisposable
     // ---- 名前まで暗号化した書庫 ----
 
     [Fact]
-    public void 名前まで暗号化した書庫は今までどおり開かない()
+    public void 名前まで暗号化した書庫はパスワードを求め同じパスワードで確かめられる()
     {
+        // 詳しい確かめは SevenZipHeaderEncryptionTests (#539)
         var archive = Build(b => b.Folder($"aes:{FastPower}", Files), headerPower: FastPower);
 
-        Assert.Throws<EncryptedHeaderException>(() => Open(archive));
-        Assert.Null(SharpArchiveAccess.CheckSevenZipContent(archive, CancellationToken.None, decrypting: true));
+        var error = Assert.Throws<EncryptedHeaderException>(() => Open(archive));
+        Assert.Equal(ArchiveFormat.SevenZip, error.PasswordFormat);
+        Assert.Throws<EncryptedHeaderException>(
+            () => SharpArchiveAccess.CheckSevenZipContent(archive, CancellationToken.None, decrypting: true));
 
-        var check = Check(archive, Password);
-        Assert.Equal(PasswordCheck.Unreadable, check.Outcome);
-        Assert.Equal(Strings.Reason(new EncryptedHeaderException(new InvalidDataException())), check.Reason);
+        Assert.Equal(PasswordCheck.Correct, Check(archive, Password).Outcome);
+        Assert.Equal(PasswordCheck.Wrong, Check(archive, WrongPassword).Outcome);
     }
 
     // ---- パスワードが残らないこと ----

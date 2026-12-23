@@ -386,9 +386,10 @@ internal static class ArchiveContentReader
                 if (format == ArchiveFormat.SevenZip)
                 {
                     // パスワードを渡すときは、鍵を作る繰り返しの回数も伸長の前に確かめる (#365)
-                    var content = SharpArchiveAccess.CheckSevenZipContent(archivePath, cancellationToken, decrypting);
+                    // 名前まで暗号化した書庫は、見出しの復号にもパスワードを使い、読んだ項目を見出しと突き合わせる (#539)
+                    var content = SharpArchiveAccess.CheckSevenZipContent(archivePath, cancellationToken, decrypting, password);
                     anyEncrypted = content?.Folders.Any(static f => f.Encrypted) == true;
-                    archive = SharpArchiveAccess.OpenSevenZip(archivePath, password);
+                    archive = SharpArchiveAccess.OpenSevenZip(archivePath, password, content);
                     folderCrcs = SharpArchiveAccess.FolderCrcsByName(archive, content);
                     numbers = new Dictionary<IEntry, int>(ReferenceEqualityComparer.Instance);
                     foreach (var listed in archive.Entries)

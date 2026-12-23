@@ -116,6 +116,12 @@ internal sealed class ArchiveContents
     public NameReading Names { get; set; } = NameReading.Default;
 
     /// <summary>
+    /// 名前まで暗号化した書庫 (7z、RAR5) を、パスワードを入力して開いたか (#539)。読むたびに見出しの復号にパスワードが要るので、
+    /// <see cref="RequiresPassword"/> も立つ。
+    /// </summary>
+    public bool HeaderEncrypted { get; set; }
+
+    /// <summary>
     /// 読み方で読みが変わる名前のバイト列 (#335)。ZIP の UTF-8 の印の無い名前と、tar の名前。
     /// 名前の読み方を選び直すときの候補を作るのに使う。読むついでに、決まった量まで覚えたもの。
     /// </summary>
