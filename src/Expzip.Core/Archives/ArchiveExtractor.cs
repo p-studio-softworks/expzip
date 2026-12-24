@@ -992,6 +992,7 @@ internal static class ArchiveExtractor
     /// 指す先は、まずリンクそのものから読む。ネットワーク (<c>\\サーバー\共有</c>) を指すものは、開かずに外とする。
     /// 開くと接続し、Windows の認証の情報を送ることがあるため (<see cref="DiskLinks"/> と同じ)。
     /// ほかは開いて実際の場所を取り、リンクの先のリンクもたどる。開けなければ、リンクから読んだ指す先で比べる。
+    /// Windows でないときは、シンボリックリンクを 1 個ずつ読んで実際の場所を求める (<see cref="DiskLinks.RealPathOf"/>、#555)。
     /// </para>
     /// <para>
     /// 展開先そのものがリンクでも挙げない。展開先として選んだ場所だから。比べるときは、展開先の実際の場所を使う。
@@ -1006,12 +1007,12 @@ internal static class ArchiveExtractor
     {
         var found = new List<LeavingLink>();
         var root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(destinationDirectory));
-        if (!OperatingSystem.IsWindows() || !Directory.Exists(root))
+        if (!Directory.Exists(root))
         {
             return found;
         }
 
-        var realRoot = DiskLinks.FinalPathOf(root) ?? root;
+        var realRoot = DiskLinks.RealPathOf(root) ?? root;
 
         // 調べたフォルダーと、その下へ進むか (無い、ファイル、外へつながるリンクなら進まない)
         var walked = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
@@ -1064,7 +1065,7 @@ internal static class ArchiveExtractor
         if (DiskLinks.ReadTarget(item) is not { } read)
         {
             // 指す先を読めないリンク。開いて実際の場所を取る
-            place = DiskLinks.FinalPathOf(folder);
+            place = DiskLinks.RealPathOf(folder);
         }
         else
         {
@@ -1076,7 +1077,7 @@ internal static class ArchiveExtractor
 
             place = readable.StartsWith(@"\\", StringComparison.Ordinal)
                 ? readable
-                : DiskLinks.FinalPathOf(folder) ?? readable;
+                : DiskLinks.RealPathOf(folder) ?? readable;
         }
 
         if (place is not null && DiskLinks.IsSameOrInside(place, realRoot))

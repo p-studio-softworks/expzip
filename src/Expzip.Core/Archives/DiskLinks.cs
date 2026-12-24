@@ -332,6 +332,98 @@ internal static class DiskLinks
         return handle.IsInvalid ? null : FinalPath(handle, byGuid);
     }
 
+    /// <summary>リンクの先がどこかを比べるための、パスの実際の場所。リンクはたどる。求められなければ <see langword="null"/>。</summary>
+    /// <remarks>
+    /// Windows では <see cref="FinalPathOf"/> と同じ。Windows でないときは、途中のシンボリックリンクを 1 個ずつ読んでたどる
+    /// (#555)。<see cref="FinalPathOf"/> は Windows でないときに <see langword="null"/> のままにする。
+    /// 読むときの場所の確かめ (<see cref="ReadScope"/>) のふるまいを変えないため。
+    /// </remarks>
+    public static string? RealPathOf(string path)
+        => OperatingSystem.IsWindows() ? FinalPathOf(path) : PortableRealPath(path);
+
+    /// <summary>リンクを続けてたどる回数の上限。超えたら、回り続けるリンクとして求めるのをやめる。</summary>
+    private const int MaximumLinkHops = 40;
+
+    /// <summary>
+    /// Windows でないときの実際の場所。根から 1 段ずつ進み、シンボリックリンクなら指す先に置き換える。
+    /// 無いものがあれば <see langword="null"/>。
+    /// </summary>
+    /// <remarks>
+    /// <c>..</c> は、それまでにたどった実際の場所の親へ戻る。リンクの先の <c>..</c> を文字の上だけで外すと、違う場所になる。
+    /// </remarks>
+    internal static string? PortableRealPath(string path)
+    {
+        var full = Path.GetFullPath(path);
+        var root = Path.GetPathRoot(full)!;
+        var pending = new Stack<string>();
+        Push(pending, full[root.Length..]);
+
+        var current = root;
+        var hops = 0;
+        while (pending.Count > 0)
+        {
+            var part = pending.Pop();
+            if (part == ".")
+            {
+                continue;
+            }
+
+            if (part == "..")
+            {
+                current = Path.GetDirectoryName(current) ?? current;
+                continue;
+            }
+
+            var next = Path.Join(current, part);
+            string? target;
+            try
+            {
+                // リンクそのものを読む。リンクでなければ null
+                target = new FileInfo(next).LinkTarget;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                return null;
+            }
+
+            if (target is null)
+            {
+                if (!Directory.Exists(next) && !File.Exists(next))
+                {
+                    return null;
+                }
+
+                current = next;
+                continue;
+            }
+
+            if (++hops > MaximumLinkHops || target.Length == 0)
+            {
+                return null;
+            }
+
+            if (Path.IsPathRooted(target))
+            {
+                current = Path.GetPathRoot(target)!;
+                target = target[current.Length..];
+            }
+
+            Push(pending, target);
+        }
+
+        return current;
+
+        static void Push(Stack<string> stack, string relative)
+        {
+            var parts = relative.Split(
+                [Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar], StringSplitOptions.RemoveEmptyEntries);
+            for (var i = parts.Length - 1; i >= 0; i--)
+            {
+                stack.Push(parts[i]);
+            }
+        }
+    }
+
     /// <summary><paramref name="path"/> が <paramref name="folder"/> と同じか、その中か。大文字と小文字は区別しない。</summary>
     public static bool IsSameOrInside(string path, string folder)
     {

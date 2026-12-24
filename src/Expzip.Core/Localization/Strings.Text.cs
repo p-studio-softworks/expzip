@@ -2516,14 +2516,19 @@ internal static partial class Strings
 
     /// <summary>
     /// 展開先の中に前からあるリンクが、展開先の外のフォルダーへつながっているとき (#529)。上書きの確認より前に尋ねる。
-    /// 初めに選ばれているのは「いいえ」。
+    /// 初めに選ばれているのは「いいえ」。ジャンクションは Windows にしか無いので、ほかでは名前を挙げない (#555)。
     /// </summary>
     public static string ConfirmLinksLeaving(int count, string preview, string more) => Pick(
-        $"展開先の中にある次の {count:N0} 個のリンク (ジャンクションまたはシンボリックリンク) は、展開先の外のフォルダーにつながっています。"
+        $"展開先の中にある次の {count:N0} 個の"
+        + (OperatingSystem.IsWindows() ? "リンク (ジャンクションまたはシンボリックリンク) " : "シンボリックリンク")
+        + "は、展開先の外のフォルダーにつながっています。"
         + "書庫の中のファイルのうち、このリンクの中に入るものは、リンクの先に書き込まれます。"
         + $"{Environment.NewLine}{preview}{more}{Environment.NewLine}{Environment.NewLine}続行しますか?",
-        $"The following {count:N0} {Plural(count, "link (a junction or a symbolic link)", "links (junctions or symbolic links)")} "
-        + $"in the destination {Plural(count, "leads to a folder", "lead to folders")} outside it. "
+        $"The following {count:N0} "
+        + (OperatingSystem.IsWindows()
+            ? Plural(count, "link (a junction or a symbolic link)", "links (junctions or symbolic links)")
+            : Plural(count, "symbolic link", "symbolic links"))
+        + $" in the destination {Plural(count, "leads to a folder", "lead to folders")} outside it. "
         + $"Files from the archive that go inside {Plural(count, "this link", "these links")} "
         + $"will be written where {Plural(count, "it leads", "they lead")}."
         + $"{Environment.NewLine}{preview}{more}{Environment.NewLine}{Environment.NewLine}Continue?");
