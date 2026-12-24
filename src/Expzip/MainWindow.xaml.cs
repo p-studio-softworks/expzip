@@ -2593,32 +2593,17 @@ public partial class MainWindow : Window, IPasswordPrompts, IUserPrompts
             return false;
         }
 
-        // 親のタブが閉じられている場合は尋ねない。戻す先が無いのに尋ねても
-        // 応えられない (仕様書 4.3節)
-        if (tab.Nest is { Orphaned: false } nest)
+        // 親のタブが閉じられている場合は尋ねない (仕様書 4.3節)
+        var next = NestFlow.AskOnClose(tab.Nest);
+        if (next == NestCloseNext.Cancel)
         {
-            nest.DetectChange();
+            return false;
+        }
 
-            if (nest.HasPendingChanges)
-            {
-                var answer = MessageBox.Show(
-                    this,
-                    Strings.ConfirmApplyNest(
-                        nest.EntryPath, Path.GetFileName(nest.ArchivePath)),
-                    AppName, MessageBoxButton.YesNoCancel, MessageBoxImage.Question,
-                    MessageBoxResult.Yes);
-
-                if (answer == MessageBoxResult.Cancel)
-                {
-                    return false;
-                }
-
-                // 反映できなかったときは閉じない。理由が見えないまま変更が消える
-                if (answer == MessageBoxResult.Yes && !await ApplyNestAsync(nest))
-                {
-                    return false;
-                }
-            }
+        // 反映できなかったときは閉じない。理由が見えないまま変更が消える
+        if (next == NestCloseNext.Apply && !await ApplyNestAsync(tab.Nest!))
+        {
+            return false;
         }
 
         CloseTab(tab);
@@ -2649,7 +2634,7 @@ public partial class MainWindow : Window, IPasswordPrompts, IUserPrompts
 
         // 閉じた書庫を親にしていたタブは、以降は上書き保存できない (#30)。
         // 知らせは画面を作り直したあとに出す。先に出すと件数で上書きされる
-        var orphaned = MarkOrphans(tab.FilePath);
+        var orphaned = NestFlow.MarkOrphans(_tabs.Select(static t => new OpenTab(t.FilePath, t.Nest)), tab.FilePath);
 
         _switchingTab = true;
         try
@@ -4312,33 +4297,27 @@ public partial class MainWindow : Window, IPasswordPrompts, IUserPrompts
     /// </remarks>
     private async Task OpenNestedAsync(ArchiveEntry entry, string target, string parentPath)
     {
-        var nest = new NestSession(parentPath, entry, target, ParentFolderOf(entry.FullPath))
+        // 初めから「名前を付けて保存」だけにするか (#438、#525) は、流れが決める
+        var opening = NestFlow.Open(
+            parentPath, entry, target, ParentFolderOf(entry.FullPath),
+            Contents is { } parent ? WriteTarget.From(parent) : null,
+            _otherPasswordTemps.Contains(target));
+
+        if (await OpenArchiveAsync(target, inNewTab: true, nest: opening.Session) && opening.Session.Orphaned)
         {
-            FromChosenNames = Contents is { Names.IsDefault: false },
-        };
-
-        // 親の書庫のほかの項目と別のパスワードで取り出した書庫は、親へ上書きで保存させない (#438)。
-        // 書き戻しは親の書庫全体を 1 つのパスワードで作り直すので、この項目のパスワードが黙って変わるため。
-        // 親のタブを閉じたときと同じく、「名前を付けて保存」だけにする
-        var otherPassword = _otherPasswordTemps.Contains(target);
-
-        // 親が書き換えられない書庫 (7z などの形式、自己解凍、分割、名前の読み方を選び直したもの) なら、
-        // 上書きの保存は必ず失敗する (#525)。先に「保存」を出して、押したあとやタブを閉じるときに断らないよう、
-        // 開いた時点で「名前を付けて保存」だけにする
-        var parentReadOnly = Contents is not { IsEditable: true };
-
-        if (otherPassword || parentReadOnly)
-        {
-            nest.Orphan();
-        }
-
-        if (await OpenArchiveAsync(target, inNewTab: true, nest: nest) && nest.Orphaned)
-        {
-            StatusMessage.Text = parentReadOnly
-                ? Strings.NestParentReadOnly(entry.Name, Path.GetFileName(parentPath))
-                : Strings.NestOtherPassword(entry.Name, Path.GetFileName(parentPath));
+            StatusMessage.Text = opening.Notice;
         }
     }
+
+    /// <summary>中の書庫の流れ。初めから「名前を付けて保存」だけにするか、保存の行き先、閉じるときに尋ねるかを決める。尋ねること、知らせること、待つことは、この画面が受け持つ。</summary>
+    private NestFlow NestFlow => _nestFlow ??= new NestFlow(this);
+
+    private NestFlow? _nestFlow;
+
+    /// <summary>書き戻しの流れ。書き戻してよいか、書き方、失敗したときの文、終わるときに尋ねることを決める。尋ねること、知らせること、待つことは、この画面が受け持つ。</summary>
+    private WriteBackFlow WriteBackFlow => _writeBackFlow ??= new WriteBackFlow(_passwords, this);
+
+    private WriteBackFlow? _writeBackFlow;
 
     private void SaveButton_Click(object sender, RoutedEventArgs e) => _ = SaveNestAsync();
 
@@ -4354,25 +4333,20 @@ public partial class MainWindow : Window, IPasswordPrompts, IUserPrompts
             return;
         }
 
-        // 親のタブが閉じられていると上書き保存はできない。別のファイルとして残す
-        if (nest.Orphaned)
+        var decision = NestFlow.Save(nest);
+        switch (decision.Next)
         {
-            SaveNestAs(nest);
-            return;
-        }
-
-        nest.DetectChange();
-
-        if (!nest.HasPendingChanges)
-        {
-            StatusMessage.Text = Strings.NestNoChanges;
-            return;
+            case NestSaveNext.SaveAs:
+                SaveNestAs(nest);
+                return;
+            case NestSaveNext.NoChanges:
+                StatusMessage.Text = decision.Status;
+                return;
         }
 
         if (await ApplyNestAsync(nest))
         {
-            StatusMessage.Text = Strings.NestApplied(
-                nest.EntryPath, Path.GetFileName(nest.ArchivePath));
+            StatusMessage.Text = NestFlow.AppliedStatus(nest);
         }
     }
 
@@ -4398,27 +4372,6 @@ public partial class MainWindow : Window, IPasswordPrompts, IUserPrompts
             orphaned ? Strings.SaveAsTooltip : Strings.SaveTooltip);
     }
 
-    /// <summary>閉じた書庫を親にしているタブに、上書き保存できなくなったことを伝える (#30)。</summary>
-    /// <returns>伝えるべき知らせ。対象が無ければ <see langword="null"/>。</returns>
-    private string? MarkOrphans(string closedPath)
-    {
-        string? notice = null;
-
-        foreach (var other in _tabs)
-        {
-            if (other.Nest is not { Orphaned: false } nest
-                || !string.Equals(nest.ArchivePath, closedPath, StringComparison.OrdinalIgnoreCase))
-            {
-                continue;
-            }
-
-            nest.Orphan();
-            notice = Strings.NestOrphaned(other.Title, Path.GetFileName(closedPath));
-        }
-
-        return notice;
-    }
-
     /// <summary>中の書庫を、別のファイルとして保存する (#30)。</summary>
     /// <remarks>
     /// 親のタブが閉じられていると上書き保存はできない。取り出した一時ファイルは
@@ -4435,9 +4388,7 @@ public partial class MainWindow : Window, IPasswordPrompts, IUserPrompts
             OverwritePrompt = true,
         };
 
-        var directory = Path.GetDirectoryName(nest.ArchivePath);
-
-        if (!string.IsNullOrEmpty(directory))
+        if (NestFlow.SaveAsFolder(nest) is { } directory)
         {
             dialog.InitialDirectory = directory;
         }
@@ -4447,24 +4398,14 @@ public partial class MainWindow : Window, IPasswordPrompts, IUserPrompts
             return;
         }
 
-        try
+        var saved = NestFlow.SaveAs(nest, dialog.FileName);
+        if (saved.Failure is { } failure)
         {
-            // 失敗しても、上書きを選んだ元のファイルは残る (#320)
-            AtomicFile.Copy(nest.TempPath, dialog.FileName);
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException
-                                   or ArgumentException or NotSupportedException)
-        {
-            MessageBox.Show(
-                this,
-                Strings.NestSaveAsFailed(dialog.FileName, Strings.Reason(ex)),
-                AppName, MessageBoxButton.OK, MessageBoxImage.Warning);
+            MessageBox.Show(this, failure, AppName, MessageBoxButton.OK, MessageBoxImage.Warning);
             return;
         }
 
-        // 書き出した先は親書庫ではないため、未反映のままにしておく理由が無い
-        nest.MarkApplied();
-        StatusMessage.Text = Strings.NestSavedAs(dialog.FileName);
+        StatusMessage.Text = saved.Status;
     }
 
     /// <summary>中の書庫を親書庫へ書き戻し、親のタブを読み直させる (#30)。</summary>
@@ -4474,23 +4415,9 @@ public partial class MainWindow : Window, IPasswordPrompts, IUserPrompts
         var parent = _tabs.FirstOrDefault(
             t => string.Equals(t.FilePath, nest.ArchivePath, StringComparison.OrdinalIgnoreCase));
 
-        // 親のタブが閉じられていると、パスワードが要るかどうかも分からないまま
-        // 書き込むことになる。仕様書 4.3節 でも、親を先に閉じた場合は上書き保存を
-        // しないと決めてある
-        if (parent is null)
+        // 親のタブが閉じられているとき、名前の読み方を選び直した親のとき (#335) は書き戻さない
+        if (!NestFlow.CanApply(nest, parent is null ? null : WriteTarget.From(parent.Contents)))
         {
-            MessageBox.Show(
-                this,
-                Strings.NestParentClosed(Path.GetFileName(nest.ArchivePath)),
-                AppName, MessageBoxButton.OK, MessageBoxImage.Warning);
-            return false;
-        }
-
-        // 名前の読み方を選び直した親へは書き戻さない (#335)。親の書き換えになり、
-        // 読み方が違うと、中の書庫を名前で引き当てられずに別の項目を足してしまう
-        if (nest.FromChosenNames || !parent.Contents.Names.IsDefault)
-        {
-            MessageBox.Show(this, Strings.NamesChosenReadOnly, AppName, MessageBoxButton.OK, MessageBoxImage.Information);
             return false;
         }
 
@@ -4502,7 +4429,7 @@ public partial class MainWindow : Window, IPasswordPrompts, IUserPrompts
         // 親の中身は変わっている。次にそのタブを見るときに読み直す。
         // 親自身が中の書庫なら、その一時ファイルが変わったことになり、
         // さらに上へ戻す必要があることも同じ仕掛けで拾える
-        parent.NeedsReload = true;
+        parent!.NeedsReload = true;
         parent.ReloadFromNest = true;
         return true;
     }
@@ -4598,31 +4525,7 @@ public partial class MainWindow : Window, IPasswordPrompts, IUserPrompts
         open = _tabs.FirstOrDefault(
             t => string.Equals(t.FilePath, session.ArchivePath, StringComparison.OrdinalIgnoreCase));
 
-        if (open is null)
-        {
-            MessageBox.Show(
-                this,
-                Strings.ApplyEditArchiveClosed(session.EntryPath, Path.GetFileName(session.ArchivePath)),
-                AppName, MessageBoxButton.OK, MessageBoxImage.Warning);
-            return false;
-        }
-
-        if (!open.Contents.Names.IsDefault)
-        {
-            MessageBox.Show(this, Strings.NamesChosenReadOnly, AppName, MessageBoxButton.OK, MessageBoxImage.Information);
-            return false;
-        }
-
-        if (!open.Contents.IsEditable)
-        {
-            MessageBox.Show(
-                this,
-                Strings.ApplyEditReadOnly(session.EntryPath, Path.GetFileName(session.ArchivePath)),
-                AppName, MessageBoxButton.OK, MessageBoxImage.Warning);
-            return false;
-        }
-
-        return true;
+        return WriteBackFlow.CanWriteBack(session, open is null ? null : WriteTarget.From(open.Contents));
     }
 
     /// <summary>
@@ -4756,35 +4659,14 @@ public partial class MainWindow : Window, IPasswordPrompts, IUserPrompts
         AddResult? result = null;
         try
         {
-            // 追加と同じ経路を通す。取り出したときのパスをそのまま使っているので、
-            // 追加先フォルダを指定すれば元のエントリを置き換える形になる。
-            result = await Task.Run(() => password is null
-                ? ZipArchiveWriter.Add(
-                    session.ArchivePath, [session.TempPath], session.DestinationFolder,
-                    replaceExisting: true, progress, cancellationToken)
-                : ZipEncryptedWriter.Add(
-                    session.ArchivePath, [session.TempPath], session.DestinationFolder,
-                    replaceExisting: true, password, progress, cancellationToken));
+            result = await Task.Run(() => WriteBackFlow.Write(session, password, progress, cancellationToken));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException
                                    or NotSupportedException or NotImplementedException)
         {
-            _passwords.ForgetAfterRewrite(ex, session.ArchivePath);
-
-            // 書庫に読めない項目 (パスワードが合わない、壊れている、方式に対応していない) があると、
-            // 何度反映しても同じところで止まる。編集した内容を別に残すよう案内する (#442)
-            var reason = Strings.Reason(ex);
-            if (ex is RewriteReadException)
-            {
-                reason += Environment.NewLine + Environment.NewLine
-                    + (session is NestSession ? Strings.NestSaveAsInstead : Strings.ApplyEditKeepElsewhere);
-            }
-
+            var failure = WriteBackFlow.Failed(session, ex);
             ShowIdleStatus();
-            MessageBox.Show(
-                this,
-                Strings.ApplyEditFailed(session.EntryPath, reason),
-                AppName, MessageBoxButton.OK, MessageBoxImage.Warning);
+            MessageBox.Show(this, failure, AppName, MessageBoxButton.OK, MessageBoxImage.Warning);
         }
 
         // 失敗は上で知らせてある。「中断しました」で上書きしない
@@ -4793,48 +4675,24 @@ public partial class MainWindow : Window, IPasswordPrompts, IUserPrompts
             return false;
         }
 
-        if (result.Cancelled)
+        var outcome = WriteBackFlow.Judge(session, result);
+        if (outcome.CancelledStatus is { } cancelled)
         {
-            StatusMessage.Text = Strings.ApplyEditCancelled;
+            StatusMessage.Text = cancelled;
             return false;
         }
 
-        if (result.Failed.Count > 0)
+        if (outcome.Failure is { } failed)
         {
             ShowIdleStatus();
-            MessageBox.Show(
-                this,
-                Strings.ApplyEditFailed(session.EntryPath, result.Failed[0].Reason),
-                AppName, MessageBoxButton.OK, MessageBoxImage.Warning);
+            MessageBox.Show(this, failed, AppName, MessageBoxButton.OK, MessageBoxImage.Warning);
             return false;
         }
 
-        // 書き戻したエントリ名は区切りを `/` に正規化した形になる。DOS時代の
-        // ツールが書いた `\` 区切りの書庫では元のエントリが別物として残るため、
-        // その場合だけ消しておく。放っておくと同じファイルが二重に見える。
-        var written = session.DestinationFolder.Length == 0
-            ? session.Name
-            : session.DestinationFolder + "/" + session.Name;
-
-        if (!string.Equals(written, session.SourceName, StringComparison.Ordinal))
+        // `\` 区切りの書庫では、古い名前の項目が別物として残るので消す
+        if (WriteBackFlow.StaleName(session) is { } stale)
         {
-            try
-            {
-                var stale = session.SourceName;
-                await Task.Run(() => password is null
-                    ? ZipArchiveWriter.Delete(
-                        session.ArchivePath, new HashSet<string>(StringComparer.Ordinal) { stale },
-                        [], CancellationToken.None)
-                    : ZipEncryptedWriter.Delete(
-                        session.ArchivePath, new HashSet<string>(StringComparer.Ordinal) { stale },
-                        [], password, CancellationToken.None));
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException
-                                       or InvalidDataException or ArgumentException
-                                       or NotSupportedException or NotImplementedException)
-            {
-                // 消せなくても書き戻し自体は済んでいる。二重に見えるだけで中身は無事
-            }
+            await Task.Run(() => WriteBackFlow.DeleteStale(session.ArchivePath, stale, password));
         }
 
         return true;
@@ -4846,58 +4704,16 @@ public partial class MainWindow : Window, IPasswordPrompts, IUserPrompts
     /// <returns>そのまま閉じてよい場合は true。</returns>
     private bool ConfirmPendingEdits()
     {
-        // 中の書庫が書き換わったかどうかは、その場で見れば分かる。書き換えたのは
-        // Expzip 自身なので、外のアプリのように見張り続ける必要がない (#30)
-        var nests = new List<NestSession>();
+        var decision = WriteBackFlow.ConfirmPending(_tabs.Select(static t => t.Nest), _edits);
 
-        foreach (var tab in _tabs)
+        if (decision.Next != PendingNext.Apply)
         {
-            if (tab.Nest is { Orphaned: false } nest)
-            {
-                nest.DetectChange();
-
-                if (nest.HasPendingChanges)
-                {
-                    nests.Add(nest);
-                }
-            }
-        }
-
-        var pending = _edits.Where(static s => s.HasPendingChanges).ToList();
-
-        if (pending.Count == 0 && nests.Count == 0)
-        {
-            return true;
-        }
-
-        var names = string.Join(
-            Environment.NewLine,
-            pending.Select(static s => Strings.Bullet + s.EntryPath)
-                .Concat(nests.Select(static n => Strings.Bullet + n.EntryPath)));
-        var answer = MessageBox.Show(
-            this,
-            Strings.ConfirmPendingEdits(names),
-            AppName, MessageBoxButton.YesNoCancel, MessageBoxImage.Warning, MessageBoxResult.Yes);
-
-        if (answer == MessageBoxResult.Cancel)
-        {
-            return false;
-        }
-
-        if (answer == MessageBoxResult.No)
-        {
-            // 破棄して閉じる。以降は聞き直さない
-            foreach (var session in pending.Concat<EditSession>(nests))
-            {
-                session.MarkApplied();
-            }
-
-            return true;
+            return decision.Next == PendingNext.Close;
         }
 
         // 反映してから閉じる。書き戻しは非同期なので、いったん閉じるのを止める
         _closingAfterSave = true;
-        _ = ApplyPendingThenCloseAsync(pending);
+        _ = ApplyPendingThenCloseAsync(decision.Pending);
         return false;
     }
 
@@ -4915,7 +4731,7 @@ public partial class MainWindow : Window, IPasswordPrompts, IUserPrompts
 
         // 中の書庫を親へ戻すと、その親の一時ファイルも変わる。何段でも上まで
         // 順に戻す必要があるため、一覧を作り置きせず、そのつど探し直す (#30)
-        while (InnermostPendingNest() is { } nest)
+        while (NestFlow.InnermostPending(_tabs.Select(static t => t.Nest).ToList()) is { } nest)
         {
             if (!await ApplyNestAsync(nest))
             {
@@ -4926,31 +4742,6 @@ public partial class MainWindow : Window, IPasswordPrompts, IUserPrompts
 
         _closingAfterSave = false;
         Close();
-    }
-
-    /// <summary>まだ親へ戻していない中の書庫のうち、いちばん内側のもの (#30)。</summary>
-    /// <remarks>
-    /// 中の書庫のタブは必ず親のタブより後に開かれるため、後ろから探せば
-    /// 内側から順に見つかる。内側から戻さないと、外側へ戻す中身が古くなる。
-    /// </remarks>
-    private NestSession? InnermostPendingNest()
-    {
-        for (var i = _tabs.Count - 1; i >= 0; i--)
-        {
-            if (_tabs[i].Nest is not { Orphaned: false } nest)
-            {
-                continue;
-            }
-
-            nest.DetectChange();
-
-            if (nest.HasPendingChanges)
-            {
-                return nest;
-            }
-        }
-
-        return null;
     }
 
     // ------------------------------------------------------------------ 自己解凍書庫の作成 (#29)
