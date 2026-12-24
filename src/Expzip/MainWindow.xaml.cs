@@ -3306,7 +3306,7 @@ public partial class MainWindow : Window, IPasswordPrompts, IUserPrompts
         var initialDirectory = Path.GetDirectoryName(paths[0])
             ?? (Contents is null ? null : Path.GetDirectoryName(Contents.FilePath));
 
-        var path = AskNewArchivePath(SuggestArchiveName(paths) ?? Strings.NewArchiveFileName, initialDirectory);
+        var path = AskNewArchivePath(CreateFlow.SuggestName(paths) ?? Strings.NewArchiveFileName, initialDirectory);
 
         if (path is not null && await BuildArchiveAsync(path, paths, zone: null))
         {
@@ -3328,12 +3328,7 @@ public partial class MainWindow : Window, IPasswordPrompts, IUserPrompts
         string path, IReadOnlyList<string> sources, string? zone, IReadOnlyList<CarriedLink>? links = null)
     {
         var temporary = AtomicFile.TemporaryPathFor(path);
-
-        // 保存先が追加するフォルダーの中でも、作っている書庫は入れない。
-        // 落としたファイルそのものを保存先に選んだときは、それを入れる
-        string[] exclude = sources.Contains(path, StringComparer.OrdinalIgnoreCase)
-            ? [temporary]
-            : [temporary, path];
+        var exclude = CreateFlow.Exclusions(path, temporary, sources);
 
         using var cancellation = new CancellationTokenSource();
         _cancellation = cancellation;
@@ -3353,41 +3348,21 @@ public partial class MainWindow : Window, IPasswordPrompts, IUserPrompts
                     temporary, sources, string.Empty, replaceExisting: true, progress, cancellation.Token, exclude, links);
             });
 
-            if (result.Cancelled || (result.Added == 0 && result.Failed.Count > 0))
+            var decision = CreateFlow.Decide(result, path, _tabs.Select(static t => t.FilePath));
+            if (decision.Next == BuildNext.ShowResult)
             {
                 ShowAddResult(result);
                 return false;
             }
 
-            var asked = false;
-            if (result.Failed.Count > 0 && File.Exists(path))
+            if (decision.Next != BuildNext.Replace)
             {
-                asked = true;
-                var preview = string.Join(Environment.NewLine, result.Failed.Take(5).Select(static f => "  " + f.Name));
-                var more = result.Failed.Count > 5 ? Strings.More(result.Failed.Count - 5) : string.Empty;
-
-                if (MessageBox.Show(
-                        this,
-                        Strings.ConfirmReplaceWithFailures(Path.GetFileName(path), result.Failed.Count, preview, more),
-                        AppName, MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes)
-                {
-                    return false;
-                }
-            }
-
-            // 作っている間に、同じ書庫を開いたかもしれない (#207)
-            if (_tabs.Any(t => string.Equals(t.FilePath, path, StringComparison.OrdinalIgnoreCase)))
-            {
-                MessageBox.Show(
-                    this,
-                    Strings.CannotReplaceOpenArchive(Path.GetFileName(path)),
-                    AppName, MessageBoxButton.OK, MessageBoxImage.Warning);
                 return false;
             }
 
             await Task.Run(() => AtomicFile.Replace(temporary, path, overwrite: true, zone));
 
-            if (!asked)
+            if (!decision.Asked)
             {
                 ShowAddResult(result);
             }
@@ -3420,24 +3395,10 @@ public partial class MainWindow : Window, IPasswordPrompts, IUserPrompts
         }
     }
 
-    /// <summary>
-    /// 落とされたものから作る書庫の名前 (#156)。1 個ならその名前、
-    /// 複数ならそれらが入っていたフォルダーの名前にする。
-    /// </summary>
-    private static string? SuggestArchiveName(IReadOnlyList<string> paths)
-    {
-        var first = paths[0];
+    /// <summary>新しい書庫を作る流れ。名前と保存先の案を出し、作るか止めるか、置き換えるかを決める。尋ねること、知らせること、待つことは、この画面が受け持つ。</summary>
+    private CreateFlow CreateFlow => _createFlow ??= new CreateFlow(_passwords, this);
 
-        var name = paths.Count > 1
-            ? Path.GetFileName(Path.GetDirectoryName(first))
-            : Directory.Exists(first)
-                // フォルダーの名前の「.」は拡張子ではないので、そのまま使う
-                ? Path.GetFileName(first)
-                : Path.GetFileNameWithoutExtension(first);
-
-        // ドライブをそのまま落とした場合など、名前が無ければ既定の名前にする
-        return string.IsNullOrEmpty(name) ? null : name + ".zip";
-    }
+    private CreateFlow? _createFlow;
 
     private async void NewArchiveFromSelectionMenuItem_Click(object sender, RoutedEventArgs e)
         => await CreateArchiveFromSelectionAsync(SelectedRowsForEdit());
@@ -3463,11 +3424,13 @@ public partial class MainWindow : Window, IPasswordPrompts, IUserPrompts
         }
 
         // 取り出す前に尋ねる。取り出してから取りやめると、待たせた分が無駄になる
-        var initialDirectory = OutermostArchiveDirectory(source);
-        var fileName = SuggestArchiveName(rows) ?? Strings.NewArchiveFileName;
+        var initialDirectory = CreateFlow.OutermostArchiveDirectory(
+            source.FilePath, source.Nest, _tabs.Select(static t => new OpenTab(t.FilePath, t.Nest)).ToList());
+        var items = rows.Select(static r => new NewArchiveItem(r.Name, r.Folder?.FullPath ?? r.Entry!.FullPath, r.Folder)).ToList();
+        var fileName = CreateFlow.SuggestName(items, CurrentFolder, Contents.FilePath) ?? Strings.NewArchiveFileName;
         if (initialDirectory is not null)
         {
-            fileName = AvoidExistingName(initialDirectory, fileName);
+            fileName = CreateFlow.AvoidExistingName(initialDirectory, fileName);
         }
 
         var path = AskNewArchivePath(fileName, initialDirectory);
@@ -3863,39 +3826,6 @@ public partial class MainWindow : Window, IPasswordPrompts, IUserPrompts
     }
 
     /// <summary>
-    /// 受け取ったリンクに、新しい書庫の中の名前を付ける (#367)。選んだ項目はそれぞれ新しい書庫のいちばん上に来るので、
-    /// その項目の名前から下をそのまま使う。指す先は同じ項目の中にあるので、相対パスは変わらない。
-    /// </summary>
-    private static List<CarriedLink> CarryLinks(IReadOnlyList<CollectedLink> links, IReadOnlyList<string> roots, string directory)
-    {
-        var carried = new List<CarriedLink>();
-        foreach (var link in links)
-        {
-            foreach (var root in roots)
-            {
-                if (ArchiveLinks.Canonical(root) is not { } top)
-                {
-                    continue;
-                }
-
-                if (!link.Name.Equals(top, StringComparison.OrdinalIgnoreCase)
-                    && !link.Name.StartsWith(top + "/", StringComparison.OrdinalIgnoreCase))
-                {
-                    continue;
-                }
-
-                var slash = top.LastIndexOf('/');
-                var name = slash < 0 ? link.Name : link.Name[(slash + 1)..];
-                carried.Add(new CarriedLink(
-                    name, link.Target, link.ToFolder, Path.Combine(directory, name.Replace('/', Path.DirectorySeparatorChar))));
-                break;
-            }
-        }
-
-        return carried;
-    }
-
-    /// <summary>
     /// 書庫の MotW を、画面とは別に読む (#390)。分割ファイルや隣のファイルが多いと時間がかかるため。
     /// </summary>
     /// <remarks>
@@ -3919,19 +3849,13 @@ public partial class MainWindow : Window, IPasswordPrompts, IUserPrompts
     /// 取りやめた場合や、取り出せないものがあった場合は <see langword="null"/>。
     /// </summary>
     /// <remarks>
-    /// 取り出せないものが 1 個でもあれば、書庫は作らない。欠けた書庫が黙ってできるより、
-    /// 何が取り出せなかったかを伝えて止めるほうがよい。
+    /// 作るか止めるか、止めるときの文は <see cref="Flows.CreateFlow.Taken"/> で決める。
     /// </remarks>
-    /// <param name="newArchivePath">
-    /// 作ろうとしている新しい書庫のパス。取り出せなかったときの知らせの見出しに、このファイル名を出す。
-    /// 取り出し元の書庫の名前を出すと、その書庫が作れなかった (壊れた) ように読めるため (#437)
-    /// </param>
+    /// <param name="newArchivePath">作ろうとしている新しい書庫のパス。取り出せなかったときの知らせの見出しに、このファイル名を出す (#437)。</param>
     /// <returns>取り出したもののパス、新しい書庫へそのまま入れるリンク、引き継ぐ MotW。</returns>
     private async Task<(string[] Paths, IReadOnlyList<CarriedLink> Links, string? Zone)?> ExtractSelectionAsync(
         List<EntryRow> rows, string directory, string newArchivePath)
     {
-        // 同じ操作のほかの知らせ (置き換えの確認など) と同じく、パスでなくファイル名を出す
-        var newArchiveName = Path.GetFileName(newArchivePath);
         var archivePath = Contents!.FilePath;
 
         // 名前は一覧と同じ読み方で読む (#335)
@@ -3969,40 +3893,17 @@ public partial class MainWindow : Window, IPasswordPrompts, IUserPrompts
                 cancellationToken: cancellation.Token, zoneIdentifier: zone, password: password,
                 links: new LinkOptions { Roots = roots, Collect = true }));
 
-            // パスワードが違う項目があれば、次の操作で尋ね直す (#438)
-            _passwords.ForgetIf(result.PasswordMismatch, archivePath);
-
-            if (result.Cancelled)
+            var check = CreateFlow.Taken(archivePath, result, newArchivePath);
+            if (check.CancelledStatus is { } cancelled)
             {
-                StatusMessage.Text = Strings.ExtractOneCancelled;
+                StatusMessage.Text = cancelled;
                 return null;
             }
 
-            if (result.Rejected.Count > 0 || result.Failed.Count > 0)
+            if (check.Failure is { } failure)
             {
                 ShowIdleStatus();
-                MessageBox.Show(
-                    this,
-                    Strings.CreateArchiveFailed(newArchiveName, DescribeNotExtracted(result)),
-                    AppName, MessageBoxButton.OK, MessageBoxImage.Warning);
-                return null;
-            }
-
-            // 欠けた書庫を黙って作らない。新しい書庫を写しだと思って元を消すと、入らなかった項目が失われる。
-            // 取り出し先は新しい空のフォルダーなので、飛ばした項目も上書きできなかった項目も、書庫の中のほかの項目と同じ場所になったもの
-            // (同じ名前のファイルどうし、同じ名前のファイルとフォルダー、#427)。理由は一時ファイルの置き場のことになるので出さない
-            var collided = CollidedItems(result, withSkipped: true);
-            if (collided.Count > 0)
-            {
-                ShowIdleStatus();
-                var preview = string.Join(Environment.NewLine, collided.Take(5).Select(static n => "  " + n));
-                var more = collided.Count > 5 ? Strings.More(collided.Count - 5) : string.Empty;
-                MessageBox.Show(
-                    this,
-                    // 数は入らない項目の数。一覧は同じ名前と種類の行をまとめるので、数とは合わないことがある (同じ名前のファイルが 3 個なら、入らないのは 2 個で 1 行)
-                    Strings.CreateArchiveFailed(newArchiveName, Strings.SameTargetNotCopied(
-                        result.SkippedNames.Count + result.NotReplaced.Count, preview, more)),
-                    AppName, MessageBoxButton.OK, MessageBoxImage.Warning);
+                MessageBox.Show(this, failure, AppName, MessageBoxButton.OK, MessageBoxImage.Warning);
                 return null;
             }
 
@@ -4011,19 +3912,11 @@ public partial class MainWindow : Window, IPasswordPrompts, IUserPrompts
             {
                 if (row.Folder is not null)
                 {
-                    CreateFolderTree(row.Folder, directory);
+                    CreateFlow.CreateFolderTree(row.Folder, directory);
                 }
             }
 
-            // 書庫に入れるのは選んだ項目そのもの。フォルダーは中身ごと入る
-            var paths = rows
-                .Select(r => r.Folder is not null ? r.Folder.FullPath : r.Entry!.FullPath)
-                .Select(ArchivePath.ToSafeRelativePath)
-                .Where(static relative => relative is not null)
-                .Select(relative => Path.Combine(directory, relative!))
-                .Where(static path => File.Exists(path) || Directory.Exists(path))
-                .ToArray();
-            return (paths, CarryLinks(result.Links, roots, directory), zone);
+            return (CreateFlow.TakenPaths(roots, directory), CreateFlow.CarryLinks(result.Links, roots, directory), zone);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException
                                    or InvalidDataException or NotSupportedException
@@ -4032,7 +3925,7 @@ public partial class MainWindow : Window, IPasswordPrompts, IUserPrompts
             ShowIdleStatus();
             MessageBox.Show(
                 this,
-                Strings.CreateArchiveFailed(newArchiveName, Strings.Reason(ex)),
+                CreateFlow.TakeFailed(newArchivePath, ex),
                 AppName, MessageBoxButton.OK, MessageBoxImage.Warning);
             return null;
         }
@@ -4046,123 +3939,6 @@ public partial class MainWindow : Window, IPasswordPrompts, IUserPrompts
                 Close();
             }
         }
-    }
-
-    /// <summary>書庫の中のフォルダーと、その下のフォルダーを、すべてディスクに作る (#207)。</summary>
-    private static void CreateFolderTree(ArchiveFolder folder, string directory)
-    {
-        // 置き場の外を指すものは作らない (Zip Slip 対策)。取り出しと同じ判定を使う
-        if (ArchivePath.ToSafeRelativePath(folder.FullPath) is { } relative)
-        {
-            Directory.CreateDirectory(Path.Combine(directory, relative));
-        }
-
-        foreach (var child in folder.Folders)
-        {
-            CreateFolderTree(child, directory);
-        }
-    }
-
-    /// <summary>取り出せなかったものの一覧。書き方は展開の結果 (<see cref="ExtractFlow.Summarize"/>) と揃える。</summary>
-    /// <param name="result">取り出しの結果。</param>
-    /// <param name="failures">並べる失敗した項目。省くと <see cref="ExtractResult.Failed"/> のすべて。ドラッグでは取り出さなかったリンクを除く (#427)。</param>
-    private static string DescribeNotExtracted(ExtractResult result, IReadOnlyList<(string Name, string Reason)>? failures = null)
-    {
-        failures ??= result.Failed;
-        var message = new System.Text.StringBuilder();
-
-        ExtractMessages.AppendRejected(message, result, blankLineBefore: false);
-
-        if (failures.Count > 0)
-        {
-            message.AppendLine(Strings.NotWrittenFilesLine(failures.Count));
-            foreach (var (name, reason) in failures.Take(5))
-            {
-                message.AppendLine(Strings.FailureLine(name, reason));
-            }
-        }
-
-        return message.ToString().TrimEnd();
-    }
-
-    /// <summary>
-    /// 同じ名前になって入らない項目の一覧 (#427、#435)。種類を添え、名前と種類の組で重なりを除く。
-    /// </summary>
-    private static List<string> CollidedItems(ExtractResult result, bool withSkipped)
-        => (withSkipped ? result.SkippedItems() : [])
-            .Concat(result.NotReplacedItems())
-            .Select(static n => (Name: ArchiveTreeBuilder.Trim(n.Name), n.Kind))
-            .Distinct()
-            .Select(static n => Strings.ItemWithKind(n.Name, n.Kind))
-            .ToList();
-
-    /// <summary>
-    /// 選んだものから作る書庫の名前 (#207)。決め方は落としたとき (#156) と同じで、
-    /// 1 個ならその名前、複数ならいまのフォルダーの名前、いちばん上なら書庫の名前にする。
-    /// </summary>
-    private string? SuggestArchiveName(IReadOnlyList<EntryRow> rows)
-    {
-        var name = rows.Count > 1
-            ? CurrentFolder is { Parent: not null } folder
-                ? folder.Name
-                : Path.GetFileNameWithoutExtension(Contents!.FilePath)
-            : rows[0].Folder is not null
-                // フォルダーの名前の「.」は拡張子ではないので、そのまま使う
-                ? rows[0].Name
-                : Path.GetFileNameWithoutExtension(rows[0].Name);
-
-        return string.IsNullOrEmpty(name) ? null : name + ".zip";
-    }
-
-    /// <summary>
-    /// 保存先に同じ名前があれば、エクスプローラーと同じく「 (2)」を付けた名前にする (#207)。
-    /// </summary>
-    /// <remarks>
-    /// 元の書庫の隣に作るので、名前の案が元の書庫そのものと重なることがある
-    /// (いちばん上で複数選んだとき)。そのまま出すと、うっかり置き換えを選ばせることになる。
-    /// </remarks>
-    private static string AvoidExistingName(string directory, string fileName)
-    {
-        var stem = Path.GetFileNameWithoutExtension(fileName);
-        var extension = Path.GetExtension(fileName);
-        var candidate = fileName;
-
-        for (var number = 2; number < 1000 && File.Exists(Path.Combine(directory, candidate)); number++)
-        {
-            candidate = $"{stem} ({number}){extension}";
-        }
-
-        return candidate;
-    }
-
-    /// <summary>
-    /// 新しい書庫の保存先の初めの案 (#207)。元の書庫の隣にする。
-    /// </summary>
-    /// <remarks>
-    /// 中の書庫のタブでは、親をたどっていちばん外の書庫の隣にする。中の書庫そのものは
-    /// 一時ファイルの置き場にあり、そこへ作ると終了時に消えるため。親のタブが先に閉じられて
-    /// たどりきれないときは、ダイアログに任せる。
-    /// </remarks>
-    private string? OutermostArchiveDirectory(ArchiveTab tab)
-    {
-        var path = tab.FilePath;
-        var nest = tab.Nest;
-
-        // 親は必ずタブの中にあるので、タブの数より深くはならない。数えておくのは、
-        // 思わぬ繋がりで輪になったときに抜けられるようにするため
-        for (var depth = 0; nest is not null && depth < _tabs.Count; depth++)
-        {
-            path = nest.ArchivePath;
-            nest = _tabs.FirstOrDefault(
-                t => string.Equals(t.FilePath, path, StringComparison.OrdinalIgnoreCase))?.Nest;
-        }
-
-        var directory = Path.GetDirectoryName(path);
-        var temp = Path.TrimEndingDirectorySeparator(TempWorkspace.Root) + Path.DirectorySeparatorChar;
-        return directory is null || (directory + Path.DirectorySeparatorChar).StartsWith(
-            temp, StringComparison.OrdinalIgnoreCase)
-            ? null
-            : directory;
     }
 
     /// <summary>ディスク上のファイルやフォルダを、いま表示しているフォルダに追加する。</summary>
@@ -6476,7 +6252,7 @@ public partial class MainWindow : Window, IPasswordPrompts, IUserPrompts
             }
 
             // 毎回新しい空の一時フォルダーなので、SkippedItems / NotReplaced は書庫内の同名衝突 (#427、#435)
-            var collided = CollidedItems(extracted, withSkipped: true);
+            var collided = ExtractMessages.CollidedItems(extracted, withSkipped: true);
             if (collided.Count > 0)
             {
                 CleanupActualDirectory();
@@ -6505,7 +6281,7 @@ public partial class MainWindow : Window, IPasswordPrompts, IUserPrompts
             if (extracted.Rejected.Count > 0 || extracted.FailedExceptLinks().Count > 0)
             {
                 CleanupActualDirectory();
-                var notExtracted = DescribeNotExtracted(extracted, extracted.FailedExceptLinks());
+                var notExtracted = ExtractMessages.DescribeNotExtracted(extracted, extracted.FailedExceptLinks());
                 RunOnUiAsync(() =>
                 {
                     if (_closeWhenIdle)

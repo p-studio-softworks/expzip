@@ -61,4 +61,39 @@ internal static class ExtractMessages
             }
         }
     }
+
+    /// <summary>取り出せなかったものの一覧。書き方は展開の結果 (<see cref="ExtractFlow.Summarize"/>) と揃える。</summary>
+    /// <param name="result">取り出しの結果。</param>
+    /// <param name="failures">並べる失敗した項目。省くと <see cref="ExtractResult.Failed"/> のすべて。ドラッグでは取り出さなかったリンクを除く (#427)。</param>
+    public static string DescribeNotExtracted(ExtractResult result, IReadOnlyList<(string Name, string Reason)>? failures = null)
+    {
+        failures ??= result.Failed;
+        var message = new System.Text.StringBuilder();
+
+        AppendRejected(message, result, blankLineBefore: false);
+
+        if (failures.Count > 0)
+        {
+            message.AppendLine(Strings.NotWrittenFilesLine(failures.Count));
+            foreach (var (name, reason) in failures.Take(5))
+            {
+                message.AppendLine(Strings.FailureLine(name, reason));
+            }
+        }
+
+        return message.ToString().TrimEnd();
+    }
+
+    /// <summary>
+    /// 同じ名前になって入らない項目の一覧 (#427、#435)。種類を添え、名前と種類の組で重なりを除く。
+    /// </summary>
+    /// <param name="result">取り出しの結果。</param>
+    /// <param name="withSkipped">飛ばした項目も挙げるか。</param>
+    public static List<string> CollidedItems(ExtractResult result, bool withSkipped)
+        => (withSkipped ? result.SkippedItems() : [])
+            .Concat(result.NotReplacedItems())
+            .Select(static n => (Name: ArchiveTreeBuilder.Trim(n.Name), n.Kind))
+            .Distinct()
+            .Select(static n => Strings.ItemWithKind(n.Name, n.Kind))
+            .ToList();
 }
