@@ -1,10 +1,10 @@
 ﻿using System.Collections.ObjectModel;
-using System.IO;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Input;
 using Expzip.Archives;
+using Expzip.Flows;
 using Expzip.Localization;
 
 namespace Expzip.Ui;
@@ -32,10 +32,7 @@ namespace Expzip.Ui;
 public partial class HashWindow : Window
 {
     private readonly string _title;
-    private readonly string _archivePath;
-    private readonly HashTarget _archive;
-    private readonly IReadOnlyList<HashTarget> _targets;
-    private readonly HashSource? _source;
+    private readonly HashComputation _computation;
     private readonly ObservableCollection<HashRow> _rows = [];
     private readonly ObservableCollection<HashRow> _archiveRows = [];
     private readonly List<(HashTarget Target, FileHashes Hashes)> _done = [];
@@ -54,11 +51,8 @@ public partial class HashWindow : Window
         InitializeComponent();
 
         Owner = owner;
-        _title = Path.GetFileName(archivePath);
-        _archivePath = archivePath;
-        _archive = new HashTarget(Strings.HashArchiveFile(_title), FileStamp.Read(archivePath).Length);
-        _targets = targets;
-        _source = source;
+        _computation = new HashComputation(archivePath, targets, source);
+        _title = _computation.ArchiveName;
 
         HashList.ItemsSource = _rows;
         ArchiveList.ItemsSource = _archiveRows;
@@ -102,101 +96,56 @@ public partial class HashWindow : Window
 
     /// <summary>1 個ずつ読んで計算し、できたものから一覧に足す。</summary>
     /// <remarks>
-    /// 読むのは裏で、書庫の読み方に任せて順に進める (#265)。結果は 1 個ずつ画面へ渡す。
+    /// 読むのは裏で、書庫の読み方に任せて順に進める (#265)。計算の繰り返しは <see cref="HashComputation"/> が受け持ち、
+    /// 結果は 1 個ずつ画面へ渡す。
     /// </remarks>
     private async Task ComputeAsync()
     {
         _running = true;
 
-        var total = Math.Max(1, _targets.Append(_archive).Sum(static t => Math.Max(0, t.Length)));
         long read = 0;
         var token = _cancellation.Token;
 
         // 読んだ量は計算の側から届く。画面へは Progress で渡す
-        IProgress<long> progress = new Progress<long>(bytes =>
-        {
-            read += bytes;
-            ComputeProgress.Value = Math.Min(1, (double)read / total);
-        });
-
-        IProgress<int> started = new Progress<int>(
-            done => Headline.Text = Strings.HashComputing(done, _targets.Count));
-
-        IProgress<(HashTarget Target, FileHashes? Hashes, string? Failure)> finished =
-            new Progress<(HashTarget Target, FileHashes? Hashes, string? Failure)>(result =>
+        var reports = new HashReports(
+            new Progress<long>(bytes =>
+            {
+                read += bytes;
+                ComputeProgress.Value = _computation.Fraction(read);
+            }),
+            new Progress<int>(done => Headline.Text = _computation.Computing(done)),
+            new Progress<HashResult>(result =>
             {
                 // 書庫ファイルは選んだファイルと混ぜず、下の欄に出す (#283)
-                var rows = ReferenceEquals(result.Target, _archive) ? _archiveRows : _rows;
+                var rows = _computation.IsArchive(result.Target) ? _archiveRows : _rows;
 
                 if (result.Hashes is { } hashes)
                 {
                     _done.Add((result.Target, hashes));
-
-                    foreach (var kind in FileHashes.Kinds)
-                    {
-                        rows.Add(new HashRow(result.Target.Name, Strings.HashKindName(kind), hashes.Values[kind]));
-                    }
                 }
-                else
+
+                foreach (var row in HashFlow.Rows(result))
                 {
-                    rows.Add(new HashRow(result.Target.Name, "-", Strings.HashReadFailed(result.Failure!)));
+                    rows.Add(row);
                 }
 
                 UpdateMatch();
-            });
+            }));
 
         try
         {
-            started.Report(0);
-            var count = 0;
+            _computation.Start(reports);
 
-            void Visit(HashTarget target, Func<Stream> open)
+            if (_computation.HasContents)
             {
-                token.ThrowIfCancellationRequested();
-
-                try
-                {
-                    // Dispose 時に CRC と大きさの照合が走る流れ (#363、#438) があるため、閉じてから結果を出す
-                    FileHashes hashes;
-                    using (var stream = open())
-                    {
-                        hashes = FileHashes.Compute(stream, progress.Report, token);
-                    }
-
-                    finished.Report((target, hashes, null));
-                }
-                catch (Exception ex) when (IsReadFailure(ex))
-                {
-                    // 1 個読めなくても、ほかは計算する
-                    finished.Report((target, null, Explain(ex)));
-                }
-
-                if (!ReferenceEquals(target, _archive))
-                {
-                    started.Report(++count);
-                }
+                await Task.Run(() => _computation.ComputeContents(reports, token), token);
             }
 
-            if (_source is { } source)
-            {
-                try
-                {
-                    await Task.Run(() => source(Visit, token), token);
-                }
-                catch (Exception ex) when (IsReadFailure(ex))
-                {
-                    // 書庫そのものが途中から読めない (7z の塊の復号に失敗したなど)。どのファイルとは言えない
-                    finished.Report((new HashTarget(_title, 0), null, Explain(ex)));
-                }
-            }
-
-            // 書庫ファイルそのもの。ダウンロードした書庫を、配布元の値と照らし合わせる用途 (#283)
+            // 書庫ファイルそのもの (#283)
             Headline.Text = Strings.HashComputingArchive;
-            await Task.Run(() => Visit(_archive,
-                () => new FileStream(_archivePath, FileMode.Open, FileAccess.Read, FileShare.Read)), token);
+            await Task.Run(() => _computation.ComputeArchive(reports, token), token);
 
-            // 数えるのは選んだファイルだけ。書庫ファイルまで数えると、選んだより多く計算したように見える
-            Headline.Text = _targets.Count > 0 ? Strings.HashDone(_targets.Count) : Strings.HashArchiveDone;
+            Headline.Text = _computation.DoneHeadline();
         }
         catch (OperationCanceledException)
         {
@@ -219,74 +168,43 @@ public partial class HashWindow : Window
         }
     }
 
-    /// <summary>読めなかったことによる失敗か。読み方ごとに投げる例外が違う。</summary>
-    private static bool IsReadFailure(Exception ex)
-        => ArchiveContentReader.IsReadFailure(ex) || CancellableCopy.IsLibraryFailure(ex)
-            || ex is UnauthorizedAccessException
-                or ICSharpCode.SharpZipLib.SharpZipBaseException or SharpCompress.Common.SharpCompressException
-                or OutOfMemoryException;
-
-    /// <summary>読み取り失敗の理由を日本語の案内へ揃える (#363)。ライブラリの英語の文を画面へ出さない。</summary>
-    /// <remarks>
-    /// パスワードを渡した 7z と RAR の失敗は <see cref="WrongPasswordOrDamagedException"/> で来て、<see cref="Strings.Reason"/> が
-    /// 「パスワードが違うか、書庫が壊れています」と言う (#365)。RAR5 で確かめの値が合わないものは <see cref="WrongPasswordException"/> で来る。
-    /// 暗号の例外のまま来るのは、パスワードを渡さずに読んだときだけ。
-    /// </remarks>
-    private static string Explain(Exception ex) => ex switch
-    {
-        System.Security.Cryptography.CryptographicException or SharpCompress.Common.CryptographicException
-            => Strings.PasswordNotSupported,
-        ICSharpCode.SharpZipLib.SharpZipBaseException
-            => Strings.Reason(new DamagedDataException(ex)),
-        _ when CancellableCopy.IsLibraryFailure(ex)
-            => Strings.Reason(new DamagedDataException(ex)),
-        _ => Strings.Reason(ex),
-    };
-
     private void CompareBox_TextChanged(object sender, TextChangedEventArgs e) => UpdateMatch();
 
     /// <summary>照らし合わせる欄の値と一致するものを探し、あれば選ぶ。</summary>
+    /// <remarks>一致したかの判断と文は <see cref="HashFlow.Match"/> が決める。色と印、選ぶことは画面が受け持つ。</remarks>
     private void UpdateMatch()
     {
-        var text = CompareBox.Text;
+        var match = HashFlow.Match(CompareBox.Text, _done, _running);
 
-        if (string.IsNullOrWhiteSpace(text))
+        switch (match.State)
         {
-            ShowResult(string.Empty, string.Empty, null);
-            return;
-        }
+            case HashMatchState.Empty:
+                ShowResult(string.Empty, match.Message, null);
+                return;
 
-        if (FileHashes.Normalize(text) is not { } value)
-        {
-            ShowResult("", Strings.HashNotHex, "CautionBrush");
-            return;
-        }
+            case HashMatchState.NotHex:
+                ShowResult("", match.Message, "CautionBrush");
+                return;
 
-        foreach (var (target, hashes) in _done)
-        {
-            if (hashes.Match(value) is not { } kind)
-            {
-                continue;
-            }
+            case HashMatchState.Matched:
+                var target = match.Target!;
+                var (list, rows) = _computation.IsArchive(target) ? (ArchiveList, _archiveRows) : (HashList, _rows);
+                var row = rows.FirstOrDefault(r => r.Name == target.Name && r.Kind == match.KindName);
+                if (row is not null)
+                {
+                    list.SelectedItem = row;
+                    list.ScrollIntoView(row);
+                }
 
-            var name = Strings.HashKindName(kind);
-            var (list, rows) = ReferenceEquals(target, _archive) ? (ArchiveList, _archiveRows) : (HashList, _rows);
-            var row = rows.FirstOrDefault(r => r.Name == target.Name && r.Kind == name);
-            if (row is not null)
-            {
-                list.SelectedItem = row;
-                list.ScrollIntoView(row);
-            }
-
-            ShowResult("", Strings.HashMatched(target.Name, name), "EncryptedBrush");
-            return;
+                ShowResult("", match.Message, "EncryptedBrush");
+                return;
         }
 
         // 一致しないことは、色だけでなく印と言葉でも出す (#119)
         ShowResult(
             "",
-            _running ? Strings.HashNoMatchYet : Strings.HashNoMatch,
-            _running ? null : "WarningBrush");
+            match.Message,
+            match.State == HashMatchState.NoMatchYet ? null : "WarningBrush");
     }
 
     /// <summary>
@@ -326,10 +244,7 @@ public partial class HashWindow : Window
 
     private void CopyButton_Click(object sender, RoutedEventArgs e) => CopySelection();
 
-    /// <summary>
-    /// 選んだ行の値を写す。1 行なら値だけ、何行もなら「種類 値 名前」を 1 行ずつ。
-    /// </summary>
-    /// <remarks>1 行のときに値だけにするのは、そのまま検索欄や照らし合わせに貼れるようにするため。</remarks>
+    /// <summary>選んだ行の値を写す。写す文は <see cref="HashFlow.CopyText"/> が決める。</summary>
     private void CopySelection()
     {
         var (list, all) = ArchiveList.SelectedItems.Count > 0 ? (ArchiveList, _archiveRows) : (HashList, _rows);
@@ -339,9 +254,7 @@ public partial class HashWindow : Window
             return;
         }
 
-        var text = rows.Count == 1
-            ? rows[0].Value
-            : string.Join(Environment.NewLine, rows.Select(static r => $"{r.Kind}  {r.Value}  {r.Name}"));
+        var text = HashFlow.CopyText(rows);
 
         try
         {
@@ -354,32 +267,4 @@ public partial class HashWindow : Window
     }
 
     private void CloseButton_Click(object sender, RoutedEventArgs e) => Close();
-}
-
-/// <summary>ハッシュ値を計算するファイル (#259)。</summary>
-/// <param name="Name">一覧に出す名前。書庫の中のパス、または書庫の名前。</param>
-/// <param name="Length">大きさ。進み具合に使う。分からなければ 0。</param>
-internal sealed record HashTarget(string Name, long Length);
-
-/// <summary>
-/// 計算するファイルの中身を、1 個ずつ渡す (#265)。渡す順は読み方に任せる (7z は書庫の順にしか読めない)。
-/// </summary>
-/// <param name="visit">
-/// 1 個ごとに呼ぶ。2 番目は中身を読む流れを開く。流れは呼び出しの中で閉じる。
-/// 読めないものは、開くと例外を投げる流れで渡す。
-/// </param>
-/// <param name="cancellationToken">中断用。</param>
-internal delegate void HashSource(Action<HashTarget, Func<Stream>> visit, CancellationToken cancellationToken);
-
-/// <summary>ハッシュ値の一覧に出す 1 行 (#259)。</summary>
-internal sealed class HashRow(string name, string kind, string value)
-{
-    public string Name { get; } = name;
-
-    public string Kind { get; } = kind;
-
-    public string Value { get; } = value;
-
-    /// <summary>支援技術が読むこの行の名前 (#109)。</summary>
-    public string RowName => Strings.HashRowName(Name, Kind, Value);
 }

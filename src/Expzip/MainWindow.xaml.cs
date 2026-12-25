@@ -3483,21 +3483,8 @@ public partial class MainWindow : Window, IPasswordPrompts, IUserPrompts
             return;
         }
 
-        var entries = new List<ArchiveEntry>();
-        foreach (var row in rows)
-        {
-            if (row.Entry is not null)
-            {
-                entries.Add(row.Entry);
-            }
-            else if (row.Folder is not null)
-            {
-                AddEntriesRecursively(row.Folder, entries);
-            }
-        }
-
-        // 検索の結果 (#215) では、フォルダーとその中のファイルを一緒に選べる
-        entries = entries.Distinct().ToList();
+        // 検索の結果 (#215) では、フォルダーとその中のファイルを一緒に選べる。重なりは流れが除く
+        var entries = HashFlow.Collect(rows.Select(static row => (row.Entry, row.Folder)));
 
         var contents = Contents;
         var archivePath = contents.FilePath;
@@ -3513,120 +3500,13 @@ public partial class MainWindow : Window, IPasswordPrompts, IUserPrompts
             return;
         }
 
-        var targets = entries.Select(static entry => new HashTarget(entry.FullPath, entry.Length)).ToList();
-        var wanted = targets.Select(static t => t.Name).ToHashSet(StringComparer.Ordinal);
+        // 読みながら渡す所と、暗号化された項目を読めなかったことを覚える所は、流れが受け持つ (#438)
+        var reading = new HashReading(archivePath, contents, password, entries);
 
-        // 暗号化された項目を読めなかったか (#438)。ウィンドウを閉じたあとで、覚えたパスワードを忘れる
-        var mismatch = false;
+        new HashWindow(this, archivePath, reading.Targets, reading.Visit).ShowDialog();
 
-        new HashWindow(this, archivePath, targets, (visit, token) =>
-        {
-            try
-            {
-                ArchiveContentReader.Visit(archivePath, contents, password, item =>
-                {
-                    if (!wanted.Contains(item.Name))
-                    {
-                        return;
-                    }
-
-                    visit(new HashTarget(item.Name, item.Size), item.Locked
-                        ? static () => throw new IOException(Strings.MarkEncrypted)
-                        : () => new MismatchWatch(Open(item, token), item.Encrypted, () => mismatch = true));
-                }, token);
-            }
-            catch (WrongPasswordOrDamagedException)
-            {
-                // パスワードを渡した 7z と RAR の塊を読み進められない (#365)。理由はハッシュ値のウィンドウが出す
-                mismatch = true;
-                throw;
-            }
-        }).ShowDialog();
-
-        _passwords.ForgetIf(mismatch, archivePath);
-
-        // 読み終えたときに大きさと CRC を照らし合わせる。壊れた書庫や違うパスワードで途中までのハッシュ値が出ないようにする (#363、#438)
-        Stream Open(ContentItem item, CancellationToken token)
-        {
-            try
-            {
-                return ArchiveContentReader.OpenChecked(item, token);
-            }
-            catch (Exception ex) when (item.Encrypted && ex is not OperationCanceledException)
-            {
-                mismatch = true;
-                throw;
-            }
-        }
-    }
-
-    /// <summary>暗号化された項目の読み取りの失敗を見張る流れ (#438)。失敗したら知らせて、そのまま投げ直す。</summary>
-    private sealed class MismatchWatch(Stream inner, bool watch, Action failed) : Stream
-    {
-        public override bool CanRead => true;
-
-        public override bool CanSeek => false;
-
-        public override bool CanWrite => false;
-
-        public override long Length => inner.Length;
-
-        public override long Position
-        {
-            get => inner.Position;
-            set => throw new NotSupportedException();
-        }
-
-        public override int Read(byte[] buffer, int offset, int count)
-        {
-            try
-            {
-                return inner.Read(buffer, offset, count);
-            }
-            catch (Exception ex) when (watch && ex is not OperationCanceledException)
-            {
-                failed();
-                throw;
-            }
-        }
-
-        public override void Flush()
-        {
-        }
-
-        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
-
-        public override void SetLength(long value) => throw new NotSupportedException();
-
-        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
-
-        protected override void Dispose(bool disposing)
-        {
-            if (disposing)
-            {
-                try
-                {
-                    inner.Dispose();
-                }
-                catch (Exception ex) when (watch && ex is not OperationCanceledException)
-                {
-                    failed();
-                    throw;
-                }
-            }
-
-            base.Dispose(disposing);
-        }
-    }
-
-    private static void AddEntriesRecursively(ArchiveFolder folder, List<ArchiveEntry> entries)
-    {
-        entries.AddRange(folder.Files);
-
-        foreach (var child in folder.Folders)
-        {
-            AddEntriesRecursively(child, entries);
-        }
+        // ウィンドウを閉じたあとで、読めなかったときは覚えたパスワードを忘れる
+        reading.Finish(_passwords);
     }
 
     // ------------------------------------------------------------------ 元に戻す (#260)
