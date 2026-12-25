@@ -1,8 +1,8 @@
 ﻿using System.IO;
-using System.Text;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
+using Expzip.Flows;
 using Expzip.Localization;
 using Expzip.Speed;
 using Microsoft.Win32;
@@ -27,12 +27,6 @@ namespace Expzip.Ui;
 // それらを受け渡す所だけ internal にする
 public partial class SpeedWindow : Window
 {
-    /// <summary>見積もりを出す中身の大きさ。100 MB から 1 TB まで。</summary>
-    private static readonly long[] Sizes =
-        [100L << 20, 1L << 30, 10L << 30, 100L << 30, 1L << 40];
-
-    private static readonly SpeedKind[] Kinds = [SpeedKind.Documents, SpeedKind.Media, SpeedKind.SmallFiles];
-
     private readonly string _tempFolder;
     private readonly Action<SpeedResult> _save;
 
@@ -231,7 +225,7 @@ public partial class SpeedWindow : Window
         UpdateButtons();
     }
 
-    /// <summary>結果の表と、測った条件を出す。</summary>
+    /// <summary>結果の表と、測った条件を出す。表の行と条件の文は <see cref="SpeedReport"/> が決める。</summary>
     private void ShowResult()
     {
         if (_result is not { } result)
@@ -241,30 +235,13 @@ public partial class SpeedWindow : Window
         }
 
         ResultPanel.Visibility = Visibility.Visible;
-        EstimateList.ItemsSource = Sizes.Select(size => EstimateRow.Of(result, size)).ToList();
+        EstimateList.ItemsSource = SpeedReport.Rows(result);
 
         var score = result.Score();
         ScorePanel.Visibility = score is null ? Visibility.Collapsed : Visibility.Visible;
         ScoreValue.Text = score is { } value ? $"{value:N0}" : string.Empty;
 
-        Conditions.Text = string.Join(Environment.NewLine, ConditionLines(result));
-    }
-
-    /// <summary>測った条件。分からないものは出さない。</summary>
-    private static IEnumerable<string> ConditionLines(SpeedResult result)
-    {
-        yield return Strings.SpeedMeasuredAt(result.MeasuredAt);
-        yield return Strings.SpeedMachine(result.MachineName);
-        yield return Strings.SpeedCpu(result.Cpu, result.Cores);
-        yield return Strings.SpeedMemory(result.MemoryBytes);
-        yield return Strings.SpeedStorage(result.Storage, result.Location);
-
-        if (result.OnBattery is { } onBattery)
-        {
-            yield return Strings.SpeedPower(onBattery);
-        }
-
-        yield return Strings.SpeedDisk(result.DiskReadBytesPerSecond, result.DiskWriteBytesPerSecond);
+        Conditions.Text = string.Join(Environment.NewLine, SpeedReport.ConditionLines(result));
     }
 
     private void CopyButton_Click(object sender, RoutedEventArgs e)
@@ -274,39 +251,12 @@ public partial class SpeedWindow : Window
             return;
         }
 
-        // 表は列をタブで区切る。表計算ソフトに貼れば、そのまま列に分かれる
-        var text = new StringBuilder();
-        text.AppendLine(Strings.SpeedCopyHeading);
-        foreach (var line in ConditionLines(result))
-        {
-            text.AppendLine(line);
-        }
-
-        text.AppendLine();
-        text.AppendLine(string.Join('\t',
-            new[] { Strings.SpeedColumnSize }
-                .Concat(Kinds.Select(Strings.SpeedKindName))
-                .Append(Strings.SpeedColumnRating)));
-        foreach (var size in Sizes)
-        {
-            var row = EstimateRow.Of(result, size);
-            text.AppendLine(string.Join('\t',
-                row.Size, row.Documents.Plain, row.Media.Plain, row.SmallFiles.Plain, row.Rating.Text));
-        }
-
-        text.AppendLine();
-        text.AppendLine(Strings.SpeedNote);
-
-        if (result.Score() is { } score)
-        {
-            text.AppendLine();
-            text.AppendLine(Strings.SpeedScoreLine(score));
-            text.AppendLine(Strings.SpeedScoreNote);
-        }
+        // 写す文は流れが決める
+        var text = SpeedReport.CopyText(result);
 
         try
         {
-            Clipboard.SetText(text.ToString());
+            Clipboard.SetText(text);
         }
         catch (System.Runtime.InteropServices.ExternalException)
         {
@@ -315,69 +265,4 @@ public partial class SpeedWindow : Window
     }
 
     private void CloseButton_Click(object sender, RoutedEventArgs e) => Close();
-
-    /// <summary>
-    /// 見積もりの表の 1 行 (#269)。評価は、行の時間の平均で決める (#272)。
-    /// </summary>
-    /// <remarks>
-    /// いちばん遅い時間で決めていたときは、小さいファイル多数の展開 1 つだけで行が「遅い」になり、厳しすぎた。
-    /// 平均は、圧縮と展開を種類ごとに 1 回ずつ行ったときの、1 回あたりの待ち時間になる。
-    /// </remarks>
-    private sealed record EstimateRow(
-        string Size, TimeCell Documents, TimeCell Media, TimeCell SmallFiles, RatedText Rating, string RowName)
-    {
-        public static EstimateRow Of(SpeedResult result, long bytes)
-        {
-            var times = Kinds.Select(kind => result.Estimate(kind, bytes)).ToList();
-            var cells = times.Select(TimeCell.Of).ToList();
-            var size = Strings.SpeedSize(bytes);
-
-            var measured = times.OfType<(TimeSpan Compress, TimeSpan Extract)>().ToList();
-            var rating = new RatedText("-", null);
-            if (measured.Count > 0)
-            {
-                var average = SpeedRatings.Of(TimeSpan.FromSeconds(
-                    measured.Average(static t => (t.Compress.TotalSeconds + t.Extract.TotalSeconds) / 2)));
-                rating = RatedText.Of(Strings.SpeedRatingName(average), average);
-            }
-
-            return new EstimateRow(size, cells[0], cells[1], cells[2], rating,
-                Strings.SpeedRowName(size, cells[0].Plain, cells[1].Plain, cells[2].Plain, rating.Text));
-        }
-    }
-
-    /// <summary>表の 1 マス。圧縮と展開の時間に、それぞれの評価の色を付ける。</summary>
-    private sealed record TimeCell(string CompressLabel, RatedText Compress, string ExtractLabel, RatedText Extract)
-    {
-        /// <summary>色を付けない形。コピーと、支援技術が読む行の名前に使う。</summary>
-        public string Plain { get; init; } = "-";
-
-        public static TimeCell Of((TimeSpan Compress, TimeSpan Extract)? time)
-        {
-            if (time is not { } t)
-            {
-                return new TimeCell(string.Empty, new RatedText("-", null), string.Empty, new RatedText(string.Empty, null));
-            }
-
-            return new TimeCell(
-                Strings.SpeedCompressLabel,
-                RatedText.Of(Strings.SpeedDuration(t.Compress), SpeedRatings.Of(t.Compress)),
-                Strings.SpeedExtractLabel,
-                RatedText.Of(Strings.SpeedDuration(t.Extract), SpeedRatings.Of(t.Extract)))
-            {
-                Plain = Strings.SpeedCell(t.Compress, t.Extract),
-            };
-        }
-    }
-
-    /// <summary>評価の色を付ける字。色は名前で持つ (#122)。</summary>
-    private sealed record RatedText(string Text, string? AccentKey)
-    {
-        public static RatedText Of(string text, SpeedRating rating) => new(text, rating switch
-        {
-            SpeedRating.Comfortable => "EncryptedBrush",
-            SpeedRating.SomewhatSlow => "CautionBrush",
-            _ => "WarningBrush",
-        });
-    }
 }
