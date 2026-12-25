@@ -535,12 +535,12 @@ public partial class MainWindow : Window, IPasswordPrompts, IUserPrompts
             StatusMessage.Text = Strings.ReadCancelled;
             return false;
         }
-        catch (InvalidDataException) when (!quiet && nest is null && ZipSalvage.LooksTruncated(path))
+        catch (Exception ex) when (SalvageFlow.OfferOnOpen(ex, path, quiet, nest is not null))
         {
             // 末尾が欠けた ZIP は、断るときに書き直しを提案する (#217)。書き直しは
             // 読み込みの後始末 (finally) が済んでから始める
             ShowIdleStatus();
-            _ = Dispatcher.BeginInvoke(() => OfferSalvage(path, Strings.SalvageOfferOnOpen(path)));
+            _ = Dispatcher.BeginInvoke(() => OfferSalvage(path, SalvageFlow.QuestionOnOpen(path)));
             return false;
         }
         catch (Exception ex) when (ex is InvalidDataException or IOException or UnauthorizedAccessException)
@@ -7194,7 +7194,7 @@ public partial class MainWindow : Window, IPasswordPrompts, IUserPrompts
         ShowInspection(report);
         if (outcome.OfferSalvage)
         {
-            OfferSalvage(contents.FilePath, Strings.SalvageOfferAfterInspection);
+            OfferSalvage(contents.FilePath, SalvageFlow.QuestionAfterInspection);
         }
     }
 
@@ -7204,8 +7204,8 @@ public partial class MainWindow : Window, IPasswordPrompts, IUserPrompts
     /// 無事なファイルだけで新しい書庫にするかを尋ね、頼まれたら作って開く (#217)。
     /// </summary>
     /// <remarks>
-    /// 出番は多くないので、メニューには置かず、開けなかったときと検査で切れていると分かったときだけ尋ねる。
-    /// 元の書庫は上書きせず、隣に別の名前で作る。救えなかったときの手掛かりを残すため。
+    /// いつ、何と尋ねるか、書き直し先の名前、結果の知らせ方は <see cref="SalvageFlow"/> が決める。
+    /// 待つ所、作業中の扱い、進み具合と中断、ダイアログ、新しいタブで開くことはここで行う。
     /// </remarks>
     /// <param name="path">末尾の欠けた書庫。</param>
     /// <param name="question">尋ねる文。開けなかったときは断りも含む。</param>
@@ -7222,13 +7222,12 @@ public partial class MainWindow : Window, IPasswordPrompts, IUserPrompts
             return;
         }
 
-        var destination = ZipSalvage.SuggestPath(path, Strings.SalvageNameLabel);
-        var fileName = Path.GetFileName(destination);
+        var plan = SalvageFlow.Begin(path);
 
         using var cancellation = new CancellationTokenSource();
         _cancellation = cancellation;
         SetBusy(true);
-        StatusMessage.Text = Strings.Salvaging(Path.GetFileName(path));
+        StatusMessage.Text = plan.Status;
 
         var progress = new Progress<double>(p => ProgressIndicator.Value = p);
 
@@ -7236,18 +7235,18 @@ public partial class MainWindow : Window, IPasswordPrompts, IUserPrompts
         try
         {
             result = await Task.Run(
-                () => ZipSalvage.Salvage(path, destination, progress, cancellation.Token), cancellation.Token);
+                () => ZipSalvage.Salvage(path, plan.Destination, progress, cancellation.Token), cancellation.Token);
         }
         catch (OperationCanceledException)
         {
-            StatusMessage.Text = Strings.SalvageCancelled;
+            StatusMessage.Text = SalvageFlow.CancelledStatus;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             ShowIdleStatus();
             MessageBox.Show(
                 this,
-                Strings.CreateArchiveFailed(destination, Strings.Reason(ex)),
+                SalvageFlow.Failed(plan, ex),
                 AppName, MessageBoxButton.OK, MessageBoxImage.Warning);
         }
         finally
@@ -7266,51 +7265,22 @@ public partial class MainWindow : Window, IPasswordPrompts, IUserPrompts
             return;
         }
 
-        if (result.Recovered == 0)
+        var outcome = SalvageFlow.Conclude(plan, result);
+        if (!outcome.Open)
         {
             ShowIdleStatus();
-            MessageBox.Show(
-                this, DescribeSalvage(Strings.SalvageNothing, result),
-                AppName, MessageBoxButton.OK, MessageBoxImage.Warning);
+            MessageBox.Show(this, outcome.Message, AppName, MessageBoxButton.OK, MessageBoxImage.Warning);
             return;
         }
 
-        // 書き直した書庫は「正常に見えるが一部が欠けている」ものになる。失ったものはここで知らせる
-        var complete = result.Lost.Count == 0 && result.ReachedEnd;
         MessageBox.Show(
-            this, DescribeSalvage(Strings.SalvageDone(fileName, result.Recovered), result),
-            AppName, MessageBoxButton.OK, complete ? MessageBoxImage.Information : MessageBoxImage.Warning);
+            this, outcome.Message,
+            AppName, MessageBoxButton.OK, outcome.Warning ? MessageBoxImage.Warning : MessageBoxImage.Information);
 
-        if (await OpenArchiveAsync(destination, inNewTab: true))
+        if (await OpenArchiveAsync(plan.Destination, inNewTab: true))
         {
-            StatusMessage.Text = Strings.SalvageDoneStatus(fileName, result.Recovered);
+            StatusMessage.Text = outcome.OpenedStatus();
         }
-    }
-
-    /// <summary>書き直しの報告に、取り戻せなかったファイルと、切れた所より後ろが分からないことを添える。</summary>
-    private static string DescribeSalvage(string headline, SalvageResult result)
-    {
-        const int Shown = 10;
-
-        var paragraphs = new List<string> { headline };
-
-        if (result.Lost.Count > 0)
-        {
-            var lines = result.Lost.Take(Shown)
-                .Select(lost => Strings.FailureLine(
-                    ArchiveTreeBuilder.Trim(lost.Name), Strings.SalvageLossReason(lost.Reason)));
-            var more = result.Lost.Count > Shown ? Strings.More(result.Lost.Count - Shown) : string.Empty;
-
-            paragraphs.Add(Strings.SalvageLostHeader + Environment.NewLine
-                           + string.Join(Environment.NewLine, lines) + more);
-        }
-
-        if (!result.ReachedEnd)
-        {
-            paragraphs.Add(Strings.SalvageRestUnknown);
-        }
-
-        return string.Join(Environment.NewLine + Environment.NewLine, paragraphs);
     }
 
     /// <summary>検査結果を出す。既に開いていれば、そのウィンドウの中身を差し替える (#57)。</summary>
