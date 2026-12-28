@@ -290,9 +290,13 @@ internal sealed class RuleAuditFlow
     }
 
     /// <summary>その項目が、いまも合っていないままか。</summary>
+    /// <remarks>
+    /// **並べた行ではなく、当てた結果で確かめる。**行は <see cref="MaxRows"/> で切るので、
+    /// 行で確かめると、並べなかったものを直ったと数え、印も忘れてしまう。
+    /// </remarks>
     private bool Still(string target)
-        => Rows.Any(row => row.CanHandle && string.Equals(
-            row.Target, target, StringComparison.OrdinalIgnoreCase));
+        => _audit.Broken.ContainsKey(target)
+            || _audit.Unmet.Any(rule => string.Equals(rule.Value, target, StringComparison.OrdinalIgnoreCase));
 
     /// <summary>適用していない印があり、閉じる前に尋ねるか (#166)。</summary>
     public bool AsksBeforeClosing => !_handled.SetEquals(_applied);

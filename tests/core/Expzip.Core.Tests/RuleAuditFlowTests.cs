@@ -230,6 +230,63 @@ public sealed class RuleAuditFlowTests : IDisposable
         Assert.Equal(Strings.RuleAuditAppliedNone, flow.ConcludeRecheck());
     }
 
+    // ---- 並べきれないとき (500 件を超える違反) の適用のあと ----
+
+    private static string[] Many(int count) => [.. Enumerable.Range(0, count).Select(static i => $"{i:000}.tmp")];
+
+    /// <summary>適用して、当て直した結果を出す。本体の印は、適用したときのものになる。</summary>
+    private static string? Apply(RuleAuditFlow flow, RuleAudit after)
+    {
+        string[] marks = [.. flow.Handled];
+        flow.BeginRecheck();
+        flow.Show(after, "a.zip", marks, reopen: false);
+        flow.BuildRows();
+        return flow.ConcludeRecheck();
+    }
+
+    [Fact]
+    public void 並べきれなくても何も直さずに適用したら印が全部残る()
+    {
+        // 違反 503 件と、無いもの 1 件。4 件は並ばない
+        var audit = Audit(Many(503), NoTmp, NeedsNotice);
+        var flow = Show(audit);
+
+        // 2 回続けて適用しても、並べていないものの印が消えない
+        for (var i = 0; i < 2; i++)
+        {
+            Assert.Equal(Strings.RuleAuditAppliedMarks(504), Apply(flow, audit));
+            Assert.Equal(504, flow.Handled.Count);
+            Assert.Contains("502.tmp", flow.Handled);
+            Assert.Contains("NOTICE", flow.Handled);
+            Assert.False(flow.AsksBeforeClosing);
+        }
+    }
+
+    [Fact]
+    public void 並べていないものだけが直ったら残りの数を言う()
+    {
+        var flow = Show(Audit(Many(503), NoTmp));
+        Assert.DoesNotContain(flow.Rows, static r => r.Target == "502.tmp");
+
+        // 並べていなかった 501.tmp と 502.tmp が直った。500.tmp はまだ並ばないまま残っている
+        var told = Apply(flow, Audit(Many(501), NoTmp));
+
+        Assert.Equal(Strings.RuleDoneLeft(501), told);
+        Assert.Equal(501, flow.Handled.Count);
+        Assert.Contains("500.tmp", flow.Handled);
+        Assert.DoesNotContain("501.tmp", flow.Handled);
+        Assert.DoesNotContain("502.tmp", flow.Handled);
+    }
+
+    [Fact]
+    public void 直ったかは大文字と小文字を区別せずに確かめる()
+    {
+        var flow = Show(Audit(["a.tmp"], NoTmp, NeedsNotice), ["A.TMP", "notice"]);
+
+        Assert.Equal(Strings.RuleAuditAppliedMarks(2), Apply(flow, Audit(["a.tmp"], NoTmp, NeedsNotice)));
+        Assert.Equal(2, flow.Handled.Count);
+    }
+
     // ---- 差し替え ----
 
     [Fact]
