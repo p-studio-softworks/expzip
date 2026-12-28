@@ -28,12 +28,32 @@ internal static class DataProtection
     private static readonly byte[] Purpose =
         System.Text.Encoding.UTF8.GetBytes("Expzip.Ai.ApiKey");
 
+    /// <summary>
+    /// 秘密を守る処理。画面の側が差し替えられる。<see langword="null"/> なら DPAPI を使う。
+    /// </summary>
+    /// <remarks>
+    /// 空の秘密では呼ばない。守れなければ <see langword="null"/> を返す。例外は投げない。
+    /// <see cref="UnprotectOverride"/> と組で差し替える。
+    /// </remarks>
+    internal static Func<string, string?>? ProtectOverride { get; set; }
+
+    /// <summary>
+    /// 守った形から戻す処理。画面の側が差し替えられる。<see langword="null"/> なら DPAPI を使う。
+    /// </summary>
+    /// <remarks>保存された値が空のときは呼ばない。戻せなければ <see langword="null"/> を返す。例外は投げない。</remarks>
+    internal static Func<string, string?>? UnprotectOverride { get; set; }
+
     /// <summary>秘密を守った形にする。守れなければ <see langword="null"/>。</summary>
     public static string? Protect(string secret)
     {
         if (secret.Length == 0)
         {
             return null;
+        }
+
+        if (ProtectOverride is { } replaced)
+        {
+            return replaced(secret);
         }
 
         var bytes = System.Text.Encoding.UTF8.GetBytes(secret);
@@ -83,6 +103,11 @@ internal static class DataProtection
         if (string.IsNullOrEmpty(guarded))
         {
             return null;
+        }
+
+        if (UnprotectOverride is { } replaced)
+        {
+            return replaced(guarded);
         }
 
         try

@@ -42,7 +42,7 @@
   - .NET 8はLTSサポートが2026年11月に終了するため採用しない
 - **コードは 2 つの部品に分けてある**
   - `src/Expzip.Core`: 画面以外の部分(書庫の読み書き、検査、文言、AI のルール)。**画面の仕組み(WPF)を使わない**
-  - MotW の読み書き、設定の置き場所、開く前に確かめる種類は、画面の側から差し替えられる(#204)。ディスクが HDD かを尋ねる処理 (`SeekPenalty.Override`、#270)、ベンチマークで溜め置きを通さずに開く処理 (`SpeedTest.OpenUncachedOverride`)、CPU の名前と電源の状態 (`MachineInfo`)、作業用ファイルの場所 (`ZipArchiveWriter.WorkFilePathOverride`、#273)、一時ファイルの名前 (`AtomicFile.TemporaryPathOverride`)、上書きを断る属性の判定 (`AtomicFile.IsProtectedOverride`)、コマンドラインのパスの正規化 (`CommandRunner.NormalizePathOverride`) (#320) も同じ。差し替えなければ、この仕様書に書いた Windows のふるまいになる
+  - MotW の読み書き、設定の置き場所、開く前に確かめる種類は、画面の側から差し替えられる(#204)。ディスクが HDD かを尋ねる処理 (`SeekPenalty.Override`、#270)、ベンチマークで溜め置きを通さずに開く処理 (`SpeedTest.OpenUncachedOverride`)、CPU の名前と電源の状態 (`MachineInfo`)、作業用ファイルの場所 (`ZipArchiveWriter.WorkFilePathOverride`、#273)、一時ファイルの名前 (`AtomicFile.TemporaryPathOverride`)、上書きを断る属性の判定 (`AtomicFile.IsProtectedOverride`)、コマンドラインのパスの正規化 (`CommandRunner.NormalizePathOverride`) (#320)、APIキーを守る処理と戻す処理 (`DataProtection.ProtectOverride`、`DataProtection.UnprotectOverride`) も同じ。差し替えなければ、この仕様書に書いた Windows のふるまいになる
   - 使えない形式も、画面の側から理由を添えて決められる(#221)。その形式の書庫は、読む前に理由を出して止める。Windows 版は決めておらず、すべての形式を使える
   - `src/Expzip`: Windows の画面(WPF)。Core を使う。配るものは今までどおり単一の `Expzip.exe` で、Core はその中に入る
   - 中の型は公開していない(internal)。画面の側からだけ見えるようにしてある
