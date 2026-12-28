@@ -57,6 +57,10 @@ internal enum UndoOutcome
 /// Expzip を閉じるまで一時フォルダーの置き場に残る。パスワードの変更では書庫を取っておかず、
 /// 書き換わったらその書庫の履歴をすべて捨てる。それより前の書き換えで取っておいた書庫も平文のため。
 /// </para>
+/// <para>
+/// <b>書庫を取っておけないまま書き換えたときも、その書庫のそれより前の履歴を捨てる</b> (#565)。
+/// 前の状態へは戻せないため。残すと、Expzip の書き換えを「ほかのソフトで書き換えられた」と取り違える。
+/// </para>
 /// </remarks>
 internal sealed class UndoHistory
 {
@@ -74,7 +78,7 @@ internal sealed class UndoHistory
 
     /// <summary>
     /// 書き換える前に呼ぶ。いまの書庫を取っておく。取っておけなかったら <see langword="null"/>
-    /// (その書き換えは戻せない)。
+    /// (その書き換えは戻せない)。<see langword="null"/> でも <see cref="Complete"/> に渡す。
     /// </summary>
     /// <param name="archivePath">書き換える書庫。</param>
     /// <param name="kind">書き換えの種類。戻せない種類 (<see cref="IsIrreversible"/>) では書庫を取っておかない。</param>
@@ -111,10 +115,16 @@ internal sealed class UndoHistory
     /// <summary>
     /// 書き換えが済んだら呼ぶ。書庫が変わっていれば履歴に積む。変わっていなければ (取りやめや失敗) 捨てる。
     /// </summary>
-    public void Complete(Pending? pending)
+    /// <param name="archivePath">書き換えた書庫。<see cref="Begin"/> に渡したのと同じパス。</param>
+    /// <param name="pending">
+    /// <see cref="Begin"/> が返したもの。<see langword="null"/> (取っておけなかった) なら、
+    /// 書庫が変わっていたときに、その書庫のそれより前の履歴を捨てる (#565)。
+    /// </param>
+    public void Complete(string archivePath, Pending? pending)
     {
         if (pending is null)
         {
+            DiscardIfRewritten(archivePath);
             return;
         }
 
@@ -150,6 +160,25 @@ internal sealed class UndoHistory
         {
             steps[0].Snapshot.Discard();
             steps.RemoveAt(0);
+        }
+    }
+
+    /// <summary>
+    /// 書庫を取っておけないまま書き換えたあとに、その書庫の履歴を捨てる (#565)。
+    /// 捨てるのは、いまの書庫がいちばん新しい書き換えのあとの状態と違い、<see cref="Undo"/> が戻さない履歴だけ。
+    /// 書庫が変わっていないか、読めなければ残す。
+    /// </summary>
+    private void DiscardIfRewritten(string archivePath)
+    {
+        if (!_steps.TryGetValue(archivePath, out var steps) || steps.Count == 0)
+        {
+            return;
+        }
+
+        var current = FileStamp.Read(archivePath);
+        if (current != default && current != steps[^1].After)
+        {
+            Clear(archivePath);
         }
     }
 

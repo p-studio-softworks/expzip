@@ -232,7 +232,7 @@ public sealed class EditTests
         var pending = history.Begin(archive, UndoKind.Delete, store);
         Assert.NotNull(pending);
         ZipArchiveWriter.Delete(archive, new HashSet<string> { "b.txt" }, [], CancellationToken.None);
-        history.Complete(pending);
+        history.Complete(archive, pending);
         log.Clear();
 
         Assert.Equal(UndoOutcome.Restored, history.Undo(archive, out _));

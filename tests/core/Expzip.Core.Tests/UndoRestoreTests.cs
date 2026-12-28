@@ -126,7 +126,7 @@ public sealed class UndoRestoreTests
         Assert.NotNull(pending);
         Assert.ThrowsAny<Exception>(() =>
             ZipArchiveWriter.Delete(archive, new HashSet<string> { "b.txt" }, [], CancellationToken.None));
-        history.Complete(pending);
+        history.Complete(archive, pending);
 
         Assert.True(TempWorkspace.TryDeleteTree(workspace));
 
@@ -156,7 +156,7 @@ public sealed class UndoRestoreTests
 
         // 消したあとも、戻せるものは無い
         Assert.Equal(1, ZipArchiveWriter.Delete(archive, new HashSet<string> { "b.txt" }, [], CancellationToken.None).Deleted);
-        history.Complete(pending);
+        history.Complete(archive, pending);
         Assert.Null(history.Peek(archive));
         Assert.Equal(UndoOutcome.Nothing, history.Undo(archive, out _));
     }
@@ -277,7 +277,7 @@ public sealed class UndoRestoreTests
         var pending = history.Begin(archive, UndoKind.Delete, store);
         Assert.NotNull(pending);
         ZipArchiveWriter.Delete(archive, new HashSet<string> { "b.txt" }, [], CancellationToken.None);
-        history.Complete(pending);
+        history.Complete(archive, pending);
         Assert.DoesNotContain("b.txt", TestArchives.Names(archive));
         log.Clear();
         return (history, store);

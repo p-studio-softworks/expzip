@@ -182,7 +182,7 @@ public sealed class MarkKeptTests
         var pending = history.Begin(archive, UndoKind.Delete, store);
         Assert.NotNull(pending);
         ZipArchiveWriter.Delete(archive, new HashSet<string> { "b.txt" }, [], CancellationToken.None);
-        history.Complete(pending);
+        history.Complete(archive, pending);
         var edited = File.ReadAllBytes(archive);
 
         using (var marks = new FakeMarks())

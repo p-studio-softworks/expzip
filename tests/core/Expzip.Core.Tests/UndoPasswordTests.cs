@@ -25,7 +25,7 @@ public sealed class UndoPasswordTests
         Assert.False(Directory.Exists(store));
 
         Assert.True(ZipEncryptedWriter.ChangePassword(archive, null, Secret, null, CancellationToken.None));
-        history.Complete(pending);
+        history.Complete(archive, pending);
 
         Assert.Null(history.Peek(archive));
         Assert.Equal(UndoOutcome.Nothing, history.Undo(archive, out _));
@@ -43,13 +43,13 @@ public sealed class UndoPasswordTests
         var deleting = history.Begin(archive, UndoKind.Delete, store);
         Assert.NotNull(deleting);
         ZipArchiveWriter.Delete(archive, new HashSet<string> { "b.txt" }, [], CancellationToken.None);
-        history.Complete(deleting);
+        history.Complete(archive, deleting);
         Assert.Equal(UndoKind.Delete, history.Peek(archive));
         Assert.Single(Directory.EnumerateFiles(store));
 
         var setting = history.Begin(archive, UndoKind.Password, store);
         Assert.True(ZipEncryptedWriter.ChangePassword(archive, null, Secret, null, CancellationToken.None));
-        history.Complete(setting);
+        history.Complete(archive, setting);
 
         Assert.Null(history.Peek(archive));
         Assert.Empty(Directory.EnumerateFiles(store));
@@ -68,7 +68,7 @@ public sealed class UndoPasswordTests
 
         var deleting = history.Begin(archive, UndoKind.Delete, store);
         ZipArchiveWriter.Delete(archive, new HashSet<string> { "b.txt" }, [], CancellationToken.None);
-        history.Complete(deleting);
+        history.Complete(archive, deleting);
 
         var setting = history.Begin(archive, UndoKind.Password, store);
         using (var cancellation = new CancellationTokenSource())
@@ -77,7 +77,7 @@ public sealed class UndoPasswordTests
             Assert.False(ZipEncryptedWriter.ChangePassword(archive, null, Secret, null, cancellation.Token));
         }
 
-        history.Complete(setting);
+        history.Complete(archive, setting);
 
         Assert.Equal(UndoKind.Delete, history.Peek(archive));
         Assert.Equal(UndoOutcome.Restored, history.Undo(archive, out _));
@@ -95,7 +95,7 @@ public sealed class UndoPasswordTests
 
         var removing = history.Begin(archive, UndoKind.Password, store);
         Assert.True(ZipEncryptedWriter.ChangePassword(archive, Secret, null, null, CancellationToken.None));
-        history.Complete(removing);
+        history.Complete(archive, removing);
 
         Assert.Null(history.Peek(archive));
         Assert.Empty(Directory.EnumerateFiles(store));

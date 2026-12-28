@@ -1387,7 +1387,7 @@ public partial class MainWindow : Window, IPasswordPrompts, IUserPrompts
         }
         finally
         {
-            _undoHistory.Complete(undo);
+            _undoHistory.Complete(archivePath, undo);
             _cancellation = null;
             SetBusy(false);
 
@@ -1537,7 +1537,7 @@ public partial class MainWindow : Window, IPasswordPrompts, IUserPrompts
         }
         finally
         {
-            _undoHistory.Complete(undo);
+            _undoHistory.Complete(archivePath, undo);
             _cancellation = null;
             SetBusy(false);
 
@@ -1704,7 +1704,7 @@ public partial class MainWindow : Window, IPasswordPrompts, IUserPrompts
         }
         finally
         {
-            _undoHistory.Complete(undo);
+            _undoHistory.Complete(archivePath, undo);
             _cancellation = null;
             ProgressIndicator.IsIndeterminate = false;
             SetBusy(false);
@@ -3022,7 +3022,7 @@ public partial class MainWindow : Window, IPasswordPrompts, IUserPrompts
         }
         finally
         {
-            _undoHistory.Complete(undo);
+            _undoHistory.Complete(archivePath, undo);
             ProgressIndicator.IsIndeterminate = false;
             _cancellation = null;
             SetBusy(false);
@@ -3550,7 +3550,8 @@ public partial class MainWindow : Window, IPasswordPrompts, IUserPrompts
 
     /// <summary>
     /// 書き換える直前に呼ぶ。いまの書庫を取っておく。書き換えが済んだら、成否に関わらず
-    /// <see cref="UndoHistory.Complete"/> に渡す (書庫が変わっていなければ捨てられる)。
+    /// <see cref="UndoHistory.Complete"/> に、同じ書庫のパスと一緒に渡す (書庫が変わっていなければ捨てられる)。
+    /// 取っておけなかった (<see langword="null"/>) ときも渡す。書庫が変わっていれば、それより前の履歴が捨てられる (#565)。
     /// </summary>
     /// <remarks>
     /// ハードリンクなら一瞬だが、別のドライブの書庫ではコピーになるので、画面を止めないよう裏で行う。
@@ -3703,7 +3704,7 @@ public partial class MainWindow : Window, IPasswordPrompts, IUserPrompts
         }
         finally
         {
-            _undoHistory.Complete(undo);
+            _undoHistory.Complete(archivePath, undo);
             _cancellation = null;
             SetBusy(false);
 
@@ -3954,7 +3955,7 @@ public partial class MainWindow : Window, IPasswordPrompts, IUserPrompts
         }
         finally
         {
-            _undoHistory.Complete(undo);
+            _undoHistory.Complete(archivePath, undo);
             _cancellation = null;
             SetBusy(false);
 
@@ -4536,7 +4537,7 @@ public partial class MainWindow : Window, IPasswordPrompts, IUserPrompts
         }
         finally
         {
-            _undoHistory.Complete(undo);
+            _undoHistory.Complete(session.ArchivePath, undo);
             _cancellation = null;
             SetBusy(false);
         }
@@ -6359,7 +6360,7 @@ public partial class MainWindow : Window, IPasswordPrompts, IUserPrompts
             }
             finally
             {
-                _undoHistory.Complete(undo);
+                _undoHistory.Complete(archivePath, undo);
                 _cancellation = null;
                 SetBusy(false);
             }
