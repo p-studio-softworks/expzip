@@ -1605,6 +1605,11 @@ public partial class MainWindow : Window, IPasswordPrompts, IUserPrompts
         }
     }
 
+    /// <summary>パスワードを付け替える流れ。尋ねる文と、書庫を作り直すかを決める。尋ねることと、作り直しを待つことは、この画面が受け持つ。</summary>
+    private PasswordChangeFlow PasswordChangeFlow => _passwordChangeFlow ??= new PasswordChangeFlow(_passwords);
+
+    private PasswordChangeFlow? _passwordChangeFlow;
+
     private async void PasswordButton_Click(object sender, RoutedEventArgs e)
         => await ChangePasswordAsync();
 
@@ -1628,57 +1633,41 @@ public partial class MainWindow : Window, IPasswordPrompts, IUserPrompts
             return;
         }
 
-        var name = Path.GetFileName(contents.FilePath);
-        var message = current is null
-            ? Strings.SetPasswordPrompt(name)
-            : Strings.ChangePasswordPrompt(name);
-
-        var dialog = PasswordDialog.Change(this, message);
+        var dialog = PasswordDialog.Change(this, PasswordChangeFlow.Prompt(contents.FilePath, current));
         if (dialog.ShowDialog() != true || dialog.Password is not { } entered)
         {
             return;
         }
 
-        var next = entered.Length == 0 ? null : entered;
-
-        if (next is null && current is null)
+        var change = PasswordChangeFlow.Decide(current, entered, contents.FileCount);
+        if (change.Next == PasswordChangeNext.Rewrite)
         {
-            StatusMessage.Text = Strings.NoPasswordSet;
+            await RunPasswordChangeAsync(contents.FilePath, current, change);
             return;
         }
 
-        if (string.Equals(next, current, StringComparison.Ordinal))
+        if (change.Next == PasswordChangeNext.Remember)
         {
-            StatusMessage.Text = Strings.PasswordUnchanged;
-            return;
-        }
-
-        // 中身が無ければ暗号化するものが無い。合言葉だけ覚えておき、
-        // 最初に何かを入れるときから暗号化する
-        // パスワードの変更は戻せない (#509)。それまでの履歴も捨てる。前に削除した平文の中身を戻せないように
-        if (contents.FileCount == 0)
-        {
+            // パスワードの変更は戻せない (#509)。それまでの履歴も捨てる。前に削除した平文の中身を戻せないように
             _undoHistory.Clear(contents.FilePath);
-            _passwords.Replace(contents.FilePath, next);
-            StatusMessage.Text = next is null ? Strings.PasswordRemoved : Strings.PasswordSet;
-            return;
+            PasswordChangeFlow.Changed(contents.FilePath, change.Password);
         }
 
-        await RunPasswordChangeAsync(contents.FilePath, current, next);
+        StatusMessage.Text = change.Status;
     }
 
     /// <summary>書庫を作り直してパスワードを付け替える。</summary>
-    private async Task RunPasswordChangeAsync(string archivePath, string? current, string? next)
+    private async Task RunPasswordChangeAsync(string archivePath, string? current, PasswordChange change)
     {
+        var next = change.Password;
         using var cancellation = new CancellationTokenSource();
         _cancellation = cancellation;
         SetBusy(true);
 
         var restore = CurrentFolder?.FullPath;
 
-        // 暗号化のやり直しになるため、書庫全体を作り直すことになる (#20)
         ProgressIndicator.IsIndeterminate = true;
-        StatusMessage.Text = next is null ? Strings.RemovingPassword : Strings.ApplyingPassword;
+        StatusMessage.Text = change.Status;
 
         var progress = new Progress<int>(done =>
         {
@@ -1695,12 +1684,9 @@ public partial class MainWindow : Window, IPasswordPrompts, IUserPrompts
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException
                                    or NotSupportedException or NotImplementedException)
         {
-            _passwords.ForgetAfterRewrite(ex, archivePath);
+            var failure = PasswordChangeFlow.Failed(archivePath, ex);
             ShowIdleStatus();
-            MessageBox.Show(
-                this,
-                Strings.ChangePasswordFailed(Strings.Reason(ex)),
-                AppName, MessageBoxButton.OK, MessageBoxImage.Warning);
+            MessageBox.Show(this, failure, AppName, MessageBoxButton.OK, MessageBoxImage.Warning);
         }
         finally
         {
@@ -1720,11 +1706,11 @@ public partial class MainWindow : Window, IPasswordPrompts, IUserPrompts
             return;
         }
 
-        _passwords.Replace(archivePath, next);
+        PasswordChangeFlow.Changed(archivePath, next);
         await OpenArchiveAsync(archivePath, restore);
 
         // 読み直しで出た件数の代わりに、いま何をしたかを出す
-        StatusMessage.Text = next is null ? Strings.PasswordRemoved : Strings.PasswordSetAes;
+        StatusMessage.Text = PasswordChangeFlow.RewrittenStatus(next);
     }
 
     // ------------------------------------------------------------------ タブ (#22)
