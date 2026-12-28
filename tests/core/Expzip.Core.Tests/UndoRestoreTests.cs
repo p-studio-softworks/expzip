@@ -136,6 +136,32 @@ public sealed class UndoRestoreTests
     }
 
     [Fact]
+    public void 取っておけなければ戻せないと返す()
+    {
+        // 削除では、取っておけない (null) ときだけ戻せないことを伝えて尋ね直す (#565)。
+        // 置き場と同じ名前のファイルがあると、置き場を作れない
+        using var log = new TraceLog();
+        var archive = TestArchives.Make(log, sharpZipLib: false);
+        var before = File.ReadAllBytes(archive);
+        var workspace = Directory.CreateDirectory(log.PathOf("workspace")).FullName;
+        var store = Path.Combine(workspace, "undo");
+        File.WriteAllText(store, "not a folder");
+        var history = new UndoHistory();
+
+        var pending = history.Begin(archive, UndoKind.Delete, store);
+
+        Assert.Null(pending);
+        Assert.Equal(before, File.ReadAllBytes(archive));
+        Assert.Equal("not a folder", File.ReadAllText(store));
+
+        // 消したあとも、戻せるものは無い
+        Assert.Equal(1, ZipArchiveWriter.Delete(archive, new HashSet<string> { "b.txt" }, [], CancellationToken.None).Deleted);
+        history.Complete(pending);
+        Assert.Null(history.Peek(archive));
+        Assert.Equal(UndoOutcome.Nothing, history.Undo(archive, out _));
+    }
+
+    [Fact]
     public void 読み取り専用のファイルが入った置き場も片付ける()
     {
         // 書庫の中身に読み取り専用のファイルがあると、取り出したものも読み取り専用になる

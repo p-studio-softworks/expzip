@@ -924,10 +924,17 @@ internal static partial class Strings
     public static string ConfirmDelete(int count, string preview, string more, string detail) => Pick(
         $"選択した {count:N0} 個の項目を書庫から削除します。"
         + $"{Environment.NewLine}{Environment.NewLine}{preview}{more}{detail}"
-        + $"{Environment.NewLine}{Environment.NewLine}この操作は取り消せません。削除しますか?",
+        + $"{Environment.NewLine}{Environment.NewLine}削除しますか?",
         $"{count:N0} selected {Plural(count, "item", "items")} will be deleted from the archive."
         + $"{Environment.NewLine}{Environment.NewLine}{preview}{more}{detail}"
-        + $"{Environment.NewLine}{Environment.NewLine}This cannot be undone. Delete them?");
+        + $"{Environment.NewLine}{Environment.NewLine}Delete them?");
+
+    /// <summary>
+    /// 元に戻すために書庫を取っておけなかったときに、書き換える前にもう一度尋ねる (#565)。
+    /// </summary>
+    public static string ConfirmDeleteWithoutUndo => Pick(
+        "この書庫は元に戻すための控えを残せないため、削除すると元に戻せません。削除しますか?",
+        "No copy of this archive could be kept for undo, so this deletion cannot be undone. Delete anyway?");
 
     public static string DeleteFolderDetail(int affected) => Pick(
         $"{Environment.NewLine}{Environment.NewLine}"

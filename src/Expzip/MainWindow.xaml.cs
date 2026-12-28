@@ -2934,7 +2934,8 @@ public partial class MainWindow : Window, IPasswordPrompts, IUserPrompts
             }
         }
 
-        // 取り消せない操作なので、何がいくつ消えるかを示してから確認する
+        // 消すものを取り違えないよう、何がいくつ消えるかを示してから確認する。
+        // 削除は Ctrl+Z で戻せる (#260)。戻せないときは、書き換える前にもう一度尋ねる (#565)
         var preview = string.Join(Environment.NewLine, rows.Take(5).Select(static r => "  " + r.Name));
         var more = rows.Count > 5 ? Strings.More(rows.Count - 5) : string.Empty;
         var detail = folders.Count > 0 ? Strings.DeleteFolderDetail(affected) : string.Empty;
@@ -2974,9 +2975,21 @@ public partial class MainWindow : Window, IPasswordPrompts, IUserPrompts
         StatusMessage.Text = Strings.Deleting;
 
         string? done = null;
-        var undo = await BeginUndoAsync(archivePath, UndoKind.Delete);
+        UndoHistory.Pending? undo = null;
+        var rewrote = false;
         try
         {
+            undo = await BeginUndoAsync(archivePath, UndoKind.Delete);
+
+            // 書庫を取っておけなかった (大きすぎてコピーできないなど) ときは戻せない。
+            // 最初の確認では戻せる前提で尋ねたので、書き換える前にもう一度尋ねる (#565)
+            if (undo is null && !ConfirmDeleteWithoutUndo(cancellation.Token))
+            {
+                StatusMessage.Text = Strings.DeleteCancelled;
+                return;
+            }
+
+            rewrote = true;
             var result = await Task.Run(() => password is null
                 ? ZipArchiveWriter.Delete(archivePath, files, folders, cancellation.Token)
                 : ZipEncryptedWriter.Delete(archivePath, files, folders, password, cancellation.Token));
@@ -2991,8 +3004,10 @@ public partial class MainWindow : Window, IPasswordPrompts, IUserPrompts
             }
             else
             {
-                // うっかり消したときに、戻せることに気付けるようにする (#260)
-                done = Strings.WithUndoHint(Strings.DeleteDone(result.Deleted));
+                // うっかり消したときに、戻せることに気付けるようにする (#260)。戻せないときは添えない (#565)
+                done = undo is null
+                    ? Strings.DeleteDone(result.Deleted)
+                    : Strings.WithUndoHint(Strings.DeleteDone(result.Deleted));
                 StatusMessage.Text = done;
             }
         }
@@ -3016,7 +3031,7 @@ public partial class MainWindow : Window, IPasswordPrompts, IUserPrompts
             {
                 Close();
             }
-            else
+            else if (rewrote)
             {
                 // 消したフォルダを表示中だった場合に備え、無ければルートに戻る
                 await OpenArchiveAsync(archivePath, destinationFolder);
@@ -3028,6 +3043,25 @@ public partial class MainWindow : Window, IPasswordPrompts, IUserPrompts
                 }
             }
         }
+    }
+
+    /// <summary>
+    /// 元に戻せない削除を続けるかを尋ねる (#565)。ウィンドウを閉じる要求や中止が既に来ていれば、尋ねずにやめる。
+    /// </summary>
+    private bool ConfirmDeleteWithoutUndo(CancellationToken cancellation)
+    {
+        if (_closeWhenIdle || cancellation.IsCancellationRequested)
+        {
+            return false;
+        }
+
+        return MessageBox.Show(
+            this,
+            Strings.ConfirmDeleteWithoutUndo,
+            AppName,
+            MessageBoxButton.YesNo,
+            MessageBoxImage.Warning,
+            MessageBoxResult.No) == MessageBoxResult.Yes;
     }
 
     private static int CountFilesUnder(ArchiveFolder folder)
@@ -6345,8 +6379,9 @@ public partial class MainWindow : Window, IPasswordPrompts, IUserPrompts
             _pendingInternalMove = false;
             await OpenArchiveAsync(archivePath, target.FullPath);
 
-            // うっかり落としたときに、戻せることに気付けるようにする (#260)
-            StatusMessage.Text = Strings.WithUndoHint(Strings.MoveDone(move.Items.Count));
+            // うっかり落としたときに、戻せることに気付けるようにする (#260)。戻せないときは添えない (#565)
+            var moved = Strings.MoveDone(move.Items.Count);
+            StatusMessage.Text = undo is null ? moved : Strings.WithUndoHint(moved);
         }
         finally
         {

@@ -65,7 +65,8 @@ Check '確認が出る' ($null -ne $box)
 if ($box) {
     Check '件数を言う' ($box.Text -match '^選択した 1 個の項目を書庫から削除します。') $box.Text
     Check '名前を並べる' ($box.Text -match 'photo\.jpg')
-    Check '取り消せないと言う' ($box.Text -match 'この操作は取り消せません。削除しますか\?')
+    # 削除は Ctrl+Z で戻せるので、取り消せないとは言わない (#565)
+    Check '削除するかを尋ねる' ($box.Text -match '\n削除しますか\?\s*$' -and $box.Text -notmatch '取り消せません') $box.Text
     Check '口は はい / いいえ' (($box.Buttons -contains 'はい(Y)') -and ($box.Buttons -contains 'いいえ(N)')) ($box.Buttons -join ', ')
     Close-MessageBox $box 'いいえ(N)'
     Check 'いいえなら消えない' ((Get-ZipNames $archive) -contains 'photo.jpg')

@@ -157,4 +157,60 @@ Wait-Idle $app
 Check '外で足したものは残る' ((Sorted $archive) -match 'outside\.txt') (Sorted $archive)
 Stop-Expzip $app
 
+Section '書庫を取っておけないときは、削除の前にもう一度尋ねる'
+# 取っておけないと戻せないので、戻せる前提の最初の確認だけでは足りない (#565)。
+# 一時フォルダーをこの節だけのものにし、置き場の中の「undo」をファイルにして、取っておく先を作れなくする
+$temp = Join-Path $script:Work 'noundo_temp'
+New-Item -ItemType Directory -Force $temp | Out-Null
+$archive = New-Sample 'noundo.zip'
+$oldTemp = $env:TEMP
+$oldTmp = $env:TMP
+$env:TEMP = $temp
+$env:TMP = $temp
+try {
+    $app = Start-Expzip @($archive)
+}
+finally {
+    $env:TEMP = $oldTemp
+    $env:TMP = $oldTmp
+}
+
+# 1 回消して、置き場を作らせる
+Remove-Row $app 'top.txt'
+Check '取っておけるうちは戻せると知らせる' ((Get-Status $app) -eq '1 個の項目を削除しました (Ctrl+Z で元に戻せます)') (Get-Status $app)
+$session = @(Get-ChildItem (Join-Path $temp 'Expzip') -Directory -Filter 'session-*' -ErrorAction SilentlyContinue)
+Check '置き場が 1 つできる' ($session.Count -eq 1) ($session.FullName -join ', ')
+if ($session.Count -eq 1) {
+    $store = Join-Path $session[0].FullName 'undo'
+    Remove-Item -LiteralPath $store -Recurse -Force
+    Set-Content -LiteralPath $store -Value 'not a folder'
+}
+
+$before = Hash $archive
+$want = 'この書庫は元に戻すための控えを残せないため、削除すると元に戻せません。削除しますか?'
+Select-Row $app 'docs' | Out-Null
+Send-Keys $app '{DEL}'
+$box = Find-MessageBox $app
+if ($box) { Close-MessageBox $box 'はい(Y)' }
+$box = Find-MessageBox $app
+Check 'もう一度尋ねる' ($box -and $box.Text -eq $want) $(if ($box) { $box.Text })
+Check '口は はい / いいえ' ($box -and ($box.Buttons -contains 'はい(Y)') -and ($box.Buttons -contains 'いいえ(N)')) $(if ($box) { $box.Buttons -join ', ' })
+if ($box) { Close-MessageBox $box 'いいえ(N)' }
+Wait-Idle $app
+Check 'いいえなら書庫は 1 バイトも変わらない' ((Hash $archive) -eq $before)
+Check 'いいえならやめたと言う' ((Get-Status $app) -eq '削除を中断しました') (Get-Status $app)
+
+Select-Row $app 'docs' | Out-Null
+Send-Keys $app '{DEL}'
+$box = Find-MessageBox $app
+if ($box) { Close-MessageBox $box 'はい(Y)' }
+$box = Find-MessageBox $app
+Check '2 回目も尋ねる' ($box -and $box.Text -eq $want) $(if ($box) { $box.Text })
+if ($box) { Close-MessageBox $box 'はい(Y)' }
+Wait-Idle $app
+Check 'はいなら消える' ((Sorted $archive) -eq 'other/c.txt') (Sorted $archive)
+# 数は、フォルダーの中で消えたファイル (docs/a.txt と docs/b.txt) の数
+Check '戻せるとは言わない' ((Get-Status $app) -eq '2 個の項目を削除しました') (Get-Status $app)
+Stop-Expzip $app
+
 Complete-Suite
