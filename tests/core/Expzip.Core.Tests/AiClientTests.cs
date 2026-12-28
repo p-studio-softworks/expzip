@@ -149,6 +149,23 @@ public sealed class AiClientTests
         Assert.Equal("こたえ", answer.Text);
     }
 
+    [Fact]
+    public async Task 中止すると待つのをやめる()
+    {
+        // 要求を受け取っても、答えを返さない
+        using var answering = new ManualResetEventSlim();
+        using var server = new OneShotServer(_ =>
+        {
+            answering.Wait(TimeSpan.FromSeconds(10));
+            return Response("200 OK", "Connection: close\r\n", string.Empty);
+        });
+        using var stop = new CancellationTokenSource(TimeSpan.FromMilliseconds(500));
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => AiClient.AskAsync(
+            new AiOptions(server.Endpoint, "model", string.Empty), "instruction", "question", 16, stop.Token));
+        answering.Set();
+    }
+
     private static byte[] Response(string status, string headers, string body, bool withLength = true)
     {
         var content = Encoding.UTF8.GetBytes(body);

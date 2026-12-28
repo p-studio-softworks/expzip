@@ -296,7 +296,8 @@ internal static class AiClient
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(patience);
 
-        using var handler = new HttpClientHandler { AllowAutoRedirect = false };
+        // どの OS でも同じ実装で送る。プロキシは既定のまま (OS の設定に従う)
+        using var handler = new SocketsHttpHandler { AllowAutoRedirect = false };
         using var client = new HttpClient(handler) { Timeout = System.Threading.Timeout.InfiniteTimeSpan };
         using var request = new HttpRequestMessage(HttpMethod.Post, target)
         {
