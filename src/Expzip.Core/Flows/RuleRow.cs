@@ -3,7 +3,7 @@ using Expzip.Ai;
 using Expzip.Archives;
 using Expzip.Localization;
 
-namespace Expzip.Ui;
+namespace Expzip.Flows;
 
 /// <summary>
 /// 決まりの一覧に並べる1行 (#26)。
