@@ -2764,6 +2764,11 @@ public partial class MainWindow : Window, IPasswordPrompts, IUserPrompts
 
     private PasswordFlow? _passwordFlow;
 
+    /// <summary>ドラッグで取り出す前のパスワードの流れ。尋ねずに取り出せるかと、止めたあとの案内を決める。画面のスレッドに戻すことは、この画面が受け持つ。</summary>
+    private DragPasswordFlow DragPasswordFlow => _dragPasswordFlow ??= new DragPasswordFlow(PasswordFlow, this);
+
+    private DragPasswordFlow? _dragPasswordFlow;
+
     /// <summary>
     /// 書庫のほかの項目と別のパスワードで取り出した一時ファイル (#438)。編集を見張らない。
     /// 書き戻しは書庫全体を 1 つのパスワードで作り直すので、その項目のパスワードが黙って変わるため。
@@ -2843,16 +2848,16 @@ public partial class MainWindow : Window, IPasswordPrompts, IUserPrompts
     /// 覚えているものも、<paramref name="scope"/> の範囲で確かめ直してから使う (#438)。書き換えでは書庫全体で確かめる。
     /// </remarks>
     private bool TryGetPassword(string archivePath, out string? password, EntrySelection? scope = null)
-    {
-        var open = _tabs.FirstOrDefault(
-            t => string.Equals(t.FilePath, archivePath, StringComparison.OrdinalIgnoreCase));
+        => PasswordFlow.TryGet(archivePath, OpenTarget(archivePath), scope, out password);
 
-        return PasswordFlow.TryGet(
-            archivePath,
-            open is null ? null : new PasswordTarget(open.Contents.Format, open.Contents.Names, open.Contents.RequiresPassword),
-            scope,
-            out password);
-    }
+    /// <summary>パスワードを引く書庫の、開いているタブで分かっていること。開いていなければ <see langword="null"/>。</summary>
+    private PasswordTarget? OpenTarget(string archivePath)
+        => _tabs.FirstOrDefault(t => string.Equals(t.FilePath, archivePath, StringComparison.OrdinalIgnoreCase)) is { } open
+            ? TargetOf(open.Contents)
+            : null;
+
+    private static PasswordTarget TargetOf(ArchiveContents contents)
+        => new(contents.Format, contents.Names, contents.RequiresPassword);
 
     /// <summary>
     /// いま開いている書庫を書き換えられるか (#19)。
@@ -5533,6 +5538,7 @@ public partial class MainWindow : Window, IPasswordPrompts, IUserPrompts
         var fileCount = CountFiles(rowsCopy);
         var archiveLabel = Path.GetFileNameWithoutExtension(contents.FilePath);
         var knownPassword = _passwords.Get(contents.FilePath);
+        var dragPasswords = DragPasswordFlow;
 
         var plannedDir = workspace.ReserveScratchDirectory(archiveLabel);
         var plannedPaths = rowsCopy
@@ -5695,57 +5701,24 @@ public partial class MainWindow : Window, IPasswordPrompts, IUserPrompts
                     return new AsyncDragMaterializeResult(false, []);
                 }
 
-                var needsPassword = contents.RequiresPassword && ArchivePasswords.Supports(contents.Format);
-                if (!needsPassword)
-                {
-                    passwordOk = true;
-                }
-                else if (knownPassword is not null)
-                {
-                    var check = ArchivePasswords.Check(contents.FilePath, contents.Format, knownPassword, contents.Names, names);
-                    switch (check.Outcome)
-                    {
-                        case PasswordCheck.Correct or PasswordCheck.Unverified:
-                            dragPassword = knownPassword;
-                            passwordOk = true;
-                            break;
-                        case PasswordCheck.Unreadable:
-                            RunOnUiAsync(() =>
-                            {
-                                if (!_closeWhenIdle)
-                                {
-                                    ShowPasswordUnreadable(check.Reason);
-                                }
-                            });
-                            return new AsyncDragMaterializeResult(false, []);
-                        default:
-                            RunOnUiAsync(() =>
-                            {
-                                _passwords.Forget(contents.FilePath);
-                                if (!_closeWhenIdle && ReferenceEquals(Contents, contents) && !IsBusy)
-                                {
-                                    StatusMessage.Text = TryGetPassword(out _, names)
-                                        ? Strings.DragPasswordConfirmed
-                                        : Strings.DragCancelled;
-                                }
-                            });
-                            return new AsyncDragMaterializeResult(false, []);
-                    }
-                }
-                else
+                // 受け側が待っている間は尋ねない。要るなら受け渡しを止めて、画面のスレッドに戻ってから尋ねる
+                var check = dragPasswords.Check(contents.FilePath, TargetOf(contents), knownPassword, names);
+                if (check.Next != DragPasswordNext.Extract)
                 {
                     RunOnUiAsync(() =>
                     {
-                        if (!_closeWhenIdle && ReferenceEquals(Contents, contents) && !IsBusy)
+                        var status = dragPasswords.AfterStopped(
+                            check, contents.FilePath, OpenTarget(contents.FilePath), names,
+                            closing: _closeWhenIdle, canAsk: ReferenceEquals(Contents, contents) && !IsBusy);
+                        if (status is not null)
                         {
-                            StatusMessage.Text = TryGetPassword(out _, names)
-                                ? Strings.DragPasswordConfirmed
-                                : Strings.DragCancelled;
+                            StatusMessage.Text = status;
                         }
                     });
                     return new AsyncDragMaterializeResult(false, []);
                 }
 
+                dragPassword = check.Password;
                 _materializingDrag = true;
             }
 
