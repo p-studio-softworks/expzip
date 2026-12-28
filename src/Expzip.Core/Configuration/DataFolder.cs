@@ -37,14 +37,14 @@ internal static class DataFolder
     /// </summary>
     internal static Func<string>? PathOverride { get; set; }
 
-    /// <summary>MSIX として入れられて動いているか。</summary>
+    /// <summary>MSIX として入れられて動いているか。Windows 以外の OS では、いつも <see langword="false"/>。</summary>
     public static bool IsPackaged
     {
         get
         {
             lock (Deciding)
             {
-                return _isPackaged ??= DetectPackaged();
+                return _isPackaged ??= DetectPackaged(OperatingSystem.IsWindows());
             }
         }
     }
@@ -168,8 +168,14 @@ internal static class DataFolder
     /// パッケージに入っていないときは <c>APPMODEL_ERROR_NO_PACKAGE</c> が返る。
     /// 入っているときは、名前を受ける領域が 0 文字なので足りないと返る。
     /// </summary>
-    private static bool DetectPackaged()
+    /// <param name="windows">Windows で動いているか。違えば kernel32 が無いので、呼ばずに <see langword="false"/> を返す。</param>
+    internal static bool DetectPackaged(bool windows)
     {
+        if (!windows)
+        {
+            return false;
+        }
+
         uint length = 0;
         return GetCurrentPackageFullName(ref length, null) != AppModelErrorNoPackage;
     }

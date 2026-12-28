@@ -113,6 +113,19 @@ public sealed class DataFolderTests : IDisposable
         Assert.Null(DataFolder.ForDisplay(null));
     }
 
+    // ------------------------------------------------------------------ パッケージに入っているか
+
+    [Fact]
+    public void パッケージの外で動いていれば入っていないと答える()
+    {
+        Assert.False(DataFolder.DetectPackaged(windows: true));
+        Assert.False(DataFolder.IsPackaged);
+    }
+
+    [Fact]
+    public void Windows以外のOSでは入っていないと答える()
+        => Assert.False(DataFolder.DetectPackaged(windows: false));
+
     // ------------------------------------------------------------------ 同じものか
 
     [Fact]
