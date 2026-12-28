@@ -1,6 +1,7 @@
 ﻿using System.Windows;
 using System.Windows.Media;
 using Expzip.Ai;
+using Expzip.Flows;
 using Expzip.Localization;
 
 namespace Expzip.Ui;
@@ -15,21 +16,11 @@ namespace Expzip.Ui;
 /// 同じ形の API を持つため、この3つを埋めればどこへでも繋がる。
 /// </para>
 /// <para>
-/// **モデル名は決め打ちで用意しない。**名前は移り変わるもので、古い名前を
-/// 候補として並べておくと、動かない設定を勧めることになる。接続先だけを候補にする。
+/// 接続先の候補と、保存してよいかの判定は <see cref="AiSettingsFlow"/> が受け持つ。
 /// </para>
 /// </remarks>
 public partial class AiSettingsDialog : Window
 {
-    /// <summary>接続先の候補。場所だけ。モデル名は入れない。</summary>
-    private static readonly (string Key, string Endpoint)[] Presets =
-    [
-        ("google", "https://generativelanguage.googleapis.com/v1beta/openai/"),
-        ("openai", "https://api.openai.com/v1/"),
-        ("anthropic", "https://api.anthropic.com/v1/"),
-        ("local", "http://localhost:11434/v1/"),
-    ];
-
     private bool _ready;
     private CancellationTokenSource? _testing;
 
@@ -42,14 +33,8 @@ public partial class AiSettingsDialog : Window
         ModelBox.Text = options.Model;
         KeyBox.Password = options.ApiKey;
 
-        // 手動設定は使うことが少ないので、いちばん後ろに置く
-        PresetCombo.ItemsSource = new[]
-        {
-            Strings.AiPresetGoogle, Strings.AiPresetOpenAi, Strings.AiPresetAnthropic,
-            Strings.AiPresetLocal, Strings.AiPresetCustom,
-        };
-
-        PresetCombo.SelectedIndex = IndexOf(options.Endpoint);
+        PresetCombo.ItemsSource = AiSettingsFlow.PresetNames;
+        PresetCombo.SelectedIndex = AiSettingsFlow.PresetOf(options.Endpoint);
 
         ApplyLanguage();
         _ready = true;
@@ -61,23 +46,6 @@ public partial class AiSettingsDialog : Window
     /// <summary>入力された繋ぎ先。</summary>
     internal AiOptions Options => new(
         EndpointBox.Text.Trim(), ModelBox.Text.Trim(), KeyBox.Password);
-
-    /// <summary>URL から候補の番号を引く。合うものが無ければ「手動設定」。</summary>
-    private static int IndexOf(string endpoint)
-    {
-        var text = endpoint.Trim().TrimEnd('/');
-
-        for (var i = 0; i < Presets.Length; i++)
-        {
-            if (string.Equals(Presets[i].Endpoint.TrimEnd('/'), text,
-                    StringComparison.OrdinalIgnoreCase))
-            {
-                return i;
-            }
-        }
-
-        return Presets.Length;
-    }
 
     private void ApplyLanguage()
     {
@@ -102,7 +70,7 @@ public partial class AiSettingsDialog : Window
 
         // 手動設定は「一から入れ直す」という選び。前の中身は残さない。
         // 選んだだけでは保存されないので、間違えて選んでもキャンセルで元に戻る
-        if (PresetCombo.SelectedIndex >= Presets.Length)
+        if (AiSettingsFlow.EndpointOf(PresetCombo.SelectedIndex) is not { } endpoint)
         {
             EndpointBox.Text = string.Empty;
             ModelBox.Text = string.Empty;
@@ -111,7 +79,7 @@ public partial class AiSettingsDialog : Window
         }
 
         // 決まった接続先を選んだときは URL だけを入れる。モデル名と鍵はそのまま残す
-        EndpointBox.Text = Presets[PresetCombo.SelectedIndex].Endpoint;
+        EndpointBox.Text = endpoint;
     }
 
     private void Input_Changed(object sender, RoutedEventArgs e)
@@ -124,7 +92,7 @@ public partial class AiSettingsDialog : Window
         // URL を手で書き換えたら、候補の選びを合わせ直す
         if (ReferenceEquals(sender, EndpointBox))
         {
-            var index = IndexOf(EndpointBox.Text);
+            var index = AiSettingsFlow.PresetOf(EndpointBox.Text);
 
             if (PresetCombo.SelectedIndex != index)
             {
@@ -188,9 +156,9 @@ public partial class AiSettingsDialog : Window
 
     private void SaveButton_Click(object sender, RoutedEventArgs e)
     {
-        // 送るときと同じ確かめを、保存するときにも通す (#507)。使えない URL は保存しない。
-        // 空にするのは、AI 連携をやめるという選びなので保存する
-        if (Options.Endpoint.Length > 0 && AiClient.ToRequestUri(Options.Endpoint) is null)
+        var check = AiSettingsFlow.Check(Options);
+
+        if (check == AiSaveCheck.BadEndpoint)
         {
             ResultText.Text = Strings.AiBadEndpoint;
             ResultText.SetResourceReference(ForegroundProperty, "TextFillColorSecondaryBrush");
@@ -198,8 +166,7 @@ public partial class AiSettingsDialog : Window
             return;
         }
 
-        // この PC の外への http は、暗号化されないことを 1 回だけ確かめる (#507)。接続テストでは確かめない
-        if (AiClient.IsUnencrypted(Options.Endpoint)
+        if (check == AiSaveCheck.Unencrypted
             && MessageBox.Show(
                 this, Strings.AiUnencryptedConfirm, "Expzip",
                 MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes)

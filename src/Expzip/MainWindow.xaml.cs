@@ -9508,14 +9508,7 @@ public partial class MainWindow : Window, IPasswordPrompts, IUserPrompts
     // ------------------------------------------------------------------ AI 連携の設定 (#24)
 
     /// <summary>いま設定されている AI の繋ぎ先。</summary>
-    /// <remarks>
-    /// 鍵は保存された形から戻す。別の PC や別の利用者では戻せないため、
-    /// その場合は空として扱い、入れ直してもらう。
-    /// </remarks>
-    private AiOptions CurrentAiOptions => new(
-        _settings.AiEndpoint,
-        _settings.AiModel,
-        DataProtection.Unprotect(_settings.AiApiKeyProtected) ?? string.Empty);
+    private AiOptions CurrentAiOptions => AiSettingsFlow.Current(_settings);
 
     /// <summary>AI の機能を出してよいか (#24)。</summary>
     /// <remarks>
@@ -9526,11 +9519,9 @@ public partial class MainWindow : Window, IPasswordPrompts, IUserPrompts
 
     private void AiSettingsItem_Click(object sender, RoutedEventArgs e)
     {
-        var saved = _settings.AiApiKeyProtected;
         var options = CurrentAiOptions;
 
-        // 鍵が保存されているのに戻せなかったときは、黙って空にせず理由を言う
-        if (saved.Length > 0 && options.ApiKey.Length == 0)
+        if (AiSettingsFlow.KeyLost(_settings, options))
         {
             MessageBox.Show(
                 this, Strings.AiKeyLost, AppName,
@@ -9543,26 +9534,15 @@ public partial class MainWindow : Window, IPasswordPrompts, IUserPrompts
             return;
         }
 
-        var entered = dialog.Options;
+        var outcome = AiSettingsFlow.Save(_settings, dialog.Options, SettingsStore.TrySave);
+        StatusMessage.Text = outcome.Status;
 
-        // 鍵を暗号化できなければ、設定を何も変えずに理由を出す (#524)。空で保存すると、保存できたように見えて鍵が消える
-        if (!DataProtection.TryProtectForSaving(entered.ApiKey, out var storedKey))
+        if (outcome.Warning is { } warning)
         {
-            StatusMessage.Text = Strings.AiNotSaved;
             MessageBox.Show(
-                this, Strings.AiKeyNotProtected, AppName,
+                this, warning, AppName,
                 MessageBoxButton.OK, MessageBoxImage.Warning);
-            return;
         }
-
-        _settings.AiEndpoint = entered.Endpoint;
-        _settings.AiModel = entered.Model;
-        _settings.AiApiKeyProtected = storedKey;
-
-        // 保存していないのに「保存しました」と出さない。次の起動で消えているため (#399)
-        StatusMessage.Text = SettingsStore.TrySave(_settings) ? Strings.AiSaved
-            : _settings.LoadProblem is not null ? Strings.AiNotSavedUnreadable
-            : Strings.AiNotSaved;
     }
 
     // ------------------------------------------------------------ お手本からのルール推定 (#25)
