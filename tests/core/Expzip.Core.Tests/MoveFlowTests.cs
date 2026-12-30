@@ -155,27 +155,132 @@ public sealed class MoveFlowTests : IDisposable
             Strings.MoveConflict("  a.txt") + Environment.NewLine + Environment.NewLine + Strings.MoveSameNames("  a.txt"),
             MoveFlow.Plan([Item("x/a.txt"), Item("y/a.txt")], Folder("docs")).Conflict);
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void 同じ名前の行き先が二つできる移動は書庫を変えずに止める(bool locked)
+    /// <summary>
+    /// 書庫の項目 (<c>|</c> で区切る。末尾が <c>/</c> ならフォルダーそのもの) と、付け替え
+    /// (<c>元&gt;先</c> を <c>|</c> で区切る。元の末尾が <c>*</c> ならフォルダーごと) の組。パスワードの有無と掛け合わせる。
+    /// </summary>
+    private static TheoryData<string, string, bool> WithAndWithoutPassword(params (string Entries, string Changes)[] cases)
     {
-        var zip = Zip("same.zip", "a/x.txt", "b/x.txt", "c/keep.txt");
-        var password = locked ? Password : null;
-        if (locked)
+        var data = new TheoryData<string, string, bool>();
+        foreach (var locked in new[] { false, true })
         {
-            Assert.True(ZipEncryptedWriter.ChangePassword(zip, null, Password, null, CancellationToken.None));
+            foreach (var (entries, changes) in cases)
+            {
+                data.Add(entries, changes, locked);
+            }
         }
 
+        return data;
+    }
+
+    public static TheoryData<string, string, bool> Collisions => WithAndWithoutPassword(
+        ("a/x.txt|b/x.txt|c/keep.txt", "a/x.txt>c/x.txt|b/x.txt>c/x.txt"), // 別々のフォルダーのファイルどうし
+        ("a/sub/f.txt|b/sub/f.txt|c/keep.txt", "a/sub*>c/sub|b/sub*>c/sub"), // フォルダーの中身どうし
+        ("a/x|b/x/|c/keep.txt", "a/x>c/x|b/x*>c/x"), // ファイルとフォルダーそのものの項目
+        ("a/x|b/x/y.txt|c/keep.txt", "a/x>c/x|b/x*>c/x"), // ファイルと中に項目のあるフォルダー
+        ("top.txt|docs/top.txt", "top.txt>docs/top.txt"), // 動かさないファイル
+        ("top.txt|docs/top.txt/y.txt", "top.txt>docs/top.txt"), // 動かさないフォルダー
+        ("docs/a|x/a/y.txt", "x/a*>docs/a")); // 動かさないファイルに、動かしたフォルダー
+
+    [Theory]
+    [MemberData(nameof(Collisions))]
+    public void 同じ名前の行き先が二つできる移動は書庫を変えずに止める(string entries, string changes, bool locked)
+    {
+        var (zip, password) = Sample(entries, locked);
         var before = File.ReadAllBytes(zip);
 
-        Assert.ThrowsAny<IOException>(() => MoveFlow.Write(
-            zip,
-            [new PathChange("a/x.txt", "c/x.txt", IsFolder: false), new PathChange("b/x.txt", "c/x.txt", IsFolder: false)],
-            password, null, CancellationToken.None));
+        var ex = Assert.Throws<NameCollisionException>(
+            () => MoveFlow.Write(zip, Changes(changes), password, null, CancellationToken.None));
 
+        Assert.Equal(Strings.MoveFailed(Strings.NameCollision), new MoveFlow(new PasswordMemory()).Failed(zip, ex));
         Assert.Equal(before, File.ReadAllBytes(zip));
         Assert.Equal([zip], Directory.GetFiles(_work.FullName));
+    }
+
+    /// <summary>動かさないファイルどうしが、もともと同じ名前。</summary>
+    private static readonly (string Entries, string Changes)[] Duplicated =
+    [
+        ("dup.txt|dup.txt|top.txt|docs/a.txt", "top.txt>docs/top.txt"),
+        ("dup.txt|dup.txt|top.txt", "top.txt>other.txt"),
+    ];
+
+    public static TheoryData<string, string, bool> NoCollisions
+    {
+        get
+        {
+            var data = WithAndWithoutPassword(
+                ("a/sub/|b/sub/|c/keep.txt", "a/sub*>c/sub|b/sub*>c/sub"), // フォルダーそのものの項目どうしは、中身が失われない
+                ("a.txt|b.txt", "a.txt>A.txt"), // 大文字と小文字だけの名前の変更
+                ("d/x.txt|d/X.txt|e/keep.txt", "d*>e/d"), // 大文字と小文字だけが違う名前が両方あるフォルダー
+                ("e|e/f.txt|top.txt", "top.txt>e/top.txt")); // 動かさないファイルとフォルダーが、もともと同じ名前
+
+            // パスワードの要らない書庫は、書き換えを始めるところ (SharpZipLib) で止まるので、パスワード付きの書庫だけで確かめる
+            foreach (var (entries, changes) in Duplicated)
+            {
+                data.Add(entries, changes, true);
+            }
+
+            return data;
+        }
+    }
+
+    [Fact]
+    public void 動かさない項目どうしがもともと同じ名前でも止めない()
+        => Assert.All(Duplicated, sample => ZipArchiveWriter.CheckNameCollision(
+            sample.Entries.Split('|').Select(name =>
+                ZipArchiveWriter.MapAny(name, Changes(sample.Changes)) is { } mapped ? (mapped, true) : (name, false))));
+
+    [Theory]
+    [MemberData(nameof(NoCollisions))]
+    public void 同じ名前の行き先ができなければ今までどおり移す(string entries, string changes, bool locked)
+    {
+        var (zip, password) = Sample(entries, locked);
+        var plan = Changes(changes);
+        var expected = Read(zip, password)
+            .Select(e => (Name: ZipArchiveWriter.MapAny(e.Name, plan) ?? e.Name, e.Content))
+            .Where(static e => !e.Name.EndsWith('/'))
+            .Order()
+            .ToList();
+
+        MoveFlow.Write(zip, plan, password, null, CancellationToken.None);
+
+        // ファイルは、付け替えた名前で、どれも元の中身のまま残る
+        Assert.Equal(expected, Read(zip, password).Where(static e => !e.Name.EndsWith('/')).Order().ToList());
+        Assert.Equal([zip], Directory.GetFiles(_work.FullName));
+    }
+
+    /// <summary>見本の書庫を作る。<paramref name="locked"/> なら、パスワードを付ける。</summary>
+    private (string Zip, string? Password) Sample(string entries, bool locked)
+    {
+        var zip = Zip("same.zip", entries.Split('|'));
+        if (!locked)
+        {
+            return (zip, null);
+        }
+
+        Assert.True(ZipEncryptedWriter.ChangePassword(zip, null, Password, null, CancellationToken.None));
+        return (zip, Password);
+    }
+
+    private static List<PathChange> Changes(string changes)
+        => [.. changes.Split('|').Select(static pair =>
+        {
+            var (from, to) = (pair[..pair.IndexOf('>')], pair[(pair.IndexOf('>') + 1)..]);
+            return new PathChange(from.TrimEnd('*'), to, IsFolder: from.EndsWith('*'));
+        })];
+
+    /// <summary>書庫の項目の名前と中身。同じ名前が 2 つあれば、2 つとも返す。</summary>
+    private static List<(string Name, string Content)> Read(string zip, string? password)
+    {
+        using var archive = new ICSharpCode.SharpZipLib.Zip.ZipFile(zip) { Password = password };
+        var entries = new List<(string, string)>();
+        foreach (ICSharpCode.SharpZipLib.Zip.ZipEntry entry in archive)
+        {
+            using var reader = new StreamReader(archive.GetInputStream(entry));
+            entries.Add((entry.Name, reader.ReadToEnd()));
+        }
+
+        return entries;
     }
 
     // ---- 結果と失敗の文 (Judge、Failed) ----
@@ -245,13 +350,19 @@ public sealed class MoveFlowTests : IDisposable
         return builder.Build(Archive, ArchiveFormat.Zip).Root;
     }
 
-    /// <summary>中身がその項目の名前と同じ書庫を作る。</summary>
+    /// <summary>中身がその項目の名前と同じ書庫を作る。末尾が <c>/</c> の項目は、中身の無いフォルダーそのものの項目にする。</summary>
     private string Zip(string name, params string[] entries)
     {
         var path = Path.Combine(_work.FullName, name);
         using var zip = ZipFile.Open(path, ZipArchiveMode.Create);
         foreach (var entry in entries)
         {
+            if (entry.EndsWith('/'))
+            {
+                zip.CreateEntry(entry);
+                continue;
+            }
+
             using var writer = new StreamWriter(zip.CreateEntry(entry).Open());
             writer.Write(entry);
         }

@@ -247,13 +247,15 @@ internal static class ZipEncryptedWriter
         var renamed = 0;
         var namesAfter = new List<string>();
 
-        // 移したあとに、リンクの中を通る名前ができないか。書き換える前に止める (#366)
+        // 移したあとに、リンクの中を通る名前 (#366) や、同じ名前の行き先が 2 つ (#570) できないか。書き換える前に止める
         using (var before = ZipUpdate.Open(archivePath, password))
         {
             var entries = before.Cast<ZipEntry>().ToList();
             ZipArchiveWriter.CheckLinkOverlap(
                 entries.Select(e => (ZipArchiveWriter.MapAny(e.Name, changes) ?? e.Name, ZipLinks.IsLink(e))),
                 entries.Select(e => ZipArchiveWriter.MapAny(e.Name, changes)).OfType<string>());
+            ZipArchiveWriter.CheckNameCollision(
+                entries.Select(e => ZipArchiveWriter.MapAny(e.Name, changes) is { } mapped ? (mapped, true) : (e.Name, false)));
         }
 
         var result = Rewrite(

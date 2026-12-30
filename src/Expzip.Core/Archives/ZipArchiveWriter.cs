@@ -1127,6 +1127,10 @@ internal static class ZipArchiveWriter
                     zip.Cast<ZipEntry>().Select(e => (MapAny(e.Name, changes) ?? e.Name, ZipLinks.IsLink(e))),
                     targets.Select(static t => t.NewName!));
 
+                // 移したあとに、同じ名前の行き先が 2 つできないか。一時ファイルを作る前に止める (#570)
+                CheckNameCollision(
+                    zip.Cast<ZipEntry>().Select(e => MapAny(e.Name, changes) is { } mapped ? (mapped, true) : (e.Name, false)));
+
                 // 名前を変えるものの中身だけ、いったん外へ取り出す。
                 // 書き換えの最中に同じ書庫から読むのは避けたいため。
                 // 対象外のエントリには触らないので、そのまま写される
@@ -1254,6 +1258,78 @@ internal static class ZipArchiveWriter
         }
     }
 
+    /// <summary>
+    /// 付け替えたあとの書庫に、同じ名前の行き先が 2 つできないかを確かめる (#570)。
+    /// 別々のフォルダーの <c>a/x.txt</c> と <c>b/x.txt</c> を一緒に <c>c</c> へ移すと、どちらも <c>c/x.txt</c> になり、
+    /// 片方の中身が失われる。
+    /// </summary>
+    /// <param name="namesAfter">付け替えたあとの、すべての項目の名前と、この操作で付け替えたかどうか。</param>
+    /// <remarks>
+    /// <para>
+    /// 止めるのは、付け替えた項目の行き先が、ほかの付け替えた項目か、動かさない項目と同じになるとき。
+    /// 同じになるのは、ファイルどうしと、ファイルとフォルダー (フォルダーそのものを表す項目か、中に項目のあるフォルダー)。
+    /// フォルダーそのものを表す項目どうしが同じ名前になるだけなら、中身は失われないので止めない。
+    /// 動かさない項目どうしがもともと同じ名前の書庫 (ほかのツールで作ったもの) でも、関係の無いところの編集は止めない。
+    /// </para>
+    /// <para>
+    /// 区切りと末尾の <c>/</c> はそろえ、大文字と小文字は区別する。大文字と小文字だけの名前の変更 (<c>a.txt</c> を
+    /// <c>A.txt</c> に) や、<c>x.txt</c> と <c>X.txt</c> が両方あるフォルダーの移動は止めない。
+    /// 大文字と小文字だけが違う名前の重なりは、移す前の確かめ (<c>MoveFlow.Plan</c>、<c>RenameFlow</c>) で断る。
+    /// </para>
+    /// </remarks>
+    /// <exception cref="NameCollisionException">できてしまう場合。書き換える前に止める。</exception>
+    internal static void CheckNameCollision(IEnumerable<(string Name, bool Moved)> namesAfter)
+    {
+        var files = new Dictionary<string, (int Count, bool Moved)>(StringComparer.Ordinal);
+        var stillFolders = new HashSet<string>(StringComparer.Ordinal);
+        var movedFolders = new HashSet<string>(StringComparer.Ordinal);
+
+        foreach (var (name, moved) in namesAfter)
+        {
+            var normalized = ArchivePath.Normalize(name);
+            var path = normalized.TrimEnd('/');
+            if (path.Length == 0)
+            {
+                continue;
+            }
+
+            var isFolder = normalized.EndsWith('/');
+            if (!isFolder)
+            {
+                var (count, anyMoved) = files.GetValueOrDefault(path);
+                files[path] = (count + 1, anyMoved || moved);
+            }
+
+            // フォルダーそのものの項目は、それ自身も中身のあるフォルダーと同じ扱い
+            var folders = moved ? movedFolders : stillFolders;
+            for (var folder = isFolder ? path : ParentOf(path); folder.Length > 0; folder = ParentOf(folder))
+            {
+                if (!folders.Add(folder))
+                {
+                    break;
+                }
+            }
+        }
+
+        foreach (var (path, (count, moved)) in files)
+        {
+            // ファイルどうし。少なくとも 1 つが付け替えたもの
+            if (count > 1 && moved)
+            {
+                throw new NameCollisionException();
+            }
+
+            // ファイルとフォルダー。付け替えたファイルが既にあるフォルダーに重なるか、
+            // 動かさないファイルに、付け替えた項目で新しくできたフォルダーが重なる
+            if (moved
+                    ? stillFolders.Contains(path) || movedFolders.Contains(path)
+                    : movedFolders.Contains(path) && !stillFolders.Contains(path))
+            {
+                throw new NameCollisionException();
+            }
+        }
+    }
+
     /// <summary>いずれかの組に当てはめた結果を返す。どれにも当たらなければ null。</summary>
     internal static string? MapAny(string entryName, IReadOnlyList<PathChange> changes)
     {
@@ -1361,6 +1437,9 @@ internal sealed record ReadScope(string Path, bool ByGuid)
 
 /// <summary>書き換えると、リンクと同じ名前のフォルダーの中に項目ができてしまう (#366)。書き換える前に止める。</summary>
 internal sealed class LinkOverlapException() : IOException("A link would overlap a folder in the archive.");
+
+/// <summary>書き換えると、書庫の同じフォルダーに同じ名前の項目が 2 個できてしまう (#570)。書き換える前に止める。</summary>
+internal sealed class NameCollisionException() : IOException("Two items would have the same name in the archive.");
 
 /// <summary>読もうとしたファイルが、選んだフォルダーの外のものに変わっていた (#366)。</summary>
 internal sealed class FileChangedWhileReadingException() : IOException("The file was replaced while reading.");

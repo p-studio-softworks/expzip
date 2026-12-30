@@ -3950,6 +3950,9 @@ internal static partial class Strings
 
             Expzip.Archives.LinkOverlapException => LinkOverlapsFolder,
 
+            // 付け替えると、同じフォルダーに同じ名前の項目が 2 個できてしまう (#570)
+            Expzip.Archives.NameCollisionException => NameCollision,
+
             // IOException の HResult で選ぶ行より前に置く (#438)
             Expzip.Archives.WrongPasswordException => WrongPasswordItem,
 
