@@ -44,23 +44,47 @@ internal sealed class MoveFlow(PasswordMemory passwords)
 
     /// <summary>
     /// 書庫の中のパスの付け替えを決める。移した先に同じ名前があると、どちらかが失われるので、先に断る。
+    /// 動かす項目どうしに同じ名前があるとき (別々のフォルダーの <c>a/x.txt</c> と <c>b/x.txt</c> など) も、
+    /// 移した先で 1 個に重なるので断る (#570)。
     /// </summary>
+    /// <remarks>
+    /// どちらも、移す先との重なり (<see cref="RenameFlow.TakenNames"/>) と同じく、フォルダーとファイルを分けず、
+    /// 大文字と小文字の違いは同じ名前とみなす。両方あるときは、移す先との重なりの文を先に出す。
+    /// </remarks>
     /// <param name="items">動かす項目。</param>
     /// <param name="target">移す先のフォルダー。</param>
     public static MovePlan Plan(IReadOnlyList<MoveItem> items, ArchiveFolder target)
     {
         var taken = RenameFlow.TakenNames(target);
-        var conflicts = items.Where(item => taken.Contains(item.Name)).Select(static item => item.Name).ToList();
+        var conflicts = items.Where(item => taken.Contains(item.Name)).Select(static item => item.Name)
+            .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        var sameNames = items.GroupBy(static item => item.Name, StringComparer.OrdinalIgnoreCase)
+            .Where(static group => group.Count() > 1).Select(static group => group.First().Name).ToList();
+
+        var messages = new List<string>(2);
         if (conflicts.Count > 0)
         {
-            return new MovePlan([], Strings.MoveConflict(string.Join(
-                Environment.NewLine, conflicts.Take(5).Select(static c => "  " + c))));
+            messages.Add(Strings.MoveConflict(NameList(conflicts)));
+        }
+
+        if (sameNames.Count > 0)
+        {
+            messages.Add(Strings.MoveSameNames(NameList(sameNames)));
+        }
+
+        if (messages.Count > 0)
+        {
+            return new MovePlan([], string.Join(Environment.NewLine + Environment.NewLine, messages));
         }
 
         return new MovePlan(
             items.Select(item => new PathChange(item.Path, RenameFlow.PathIn(target, item.Name), item.IsFolder)).ToList(),
             null);
     }
+
+    /// <summary>ダイアログに並べる名前。5 個まで並べ、残りの数は言わない。</summary>
+    private static string NameList(IEnumerable<string> names)
+        => string.Join(Environment.NewLine, names.Take(5).Select(static name => "  " + name));
 
     /// <summary>
     /// 移す書き換えそのもの。パスワード付きの書庫では、同じパスワードで暗号化して入れ直す (#20)。
@@ -114,7 +138,9 @@ internal sealed record MoveItem(string Path, string Name, bool IsFolder);
 
 /// <summary>移動ですること。</summary>
 /// <param name="Changes">書庫の中のパスの付け替え。断るときは空。</param>
-/// <param name="Conflict">移す先に同じ名前があって断るときに、ダイアログに出す文。移せるなら <see langword="null"/>。</param>
+/// <param name="Conflict">
+/// 移す先に同じ名前があるか、動かす項目どうしに同じ名前があって断るときに、ダイアログに出す文。移せるなら <see langword="null"/>。
+/// </param>
 internal sealed record MovePlan(IReadOnlyList<PathChange> Changes, string? Conflict);
 
 /// <summary>移動の結果から決めたこと。</summary>

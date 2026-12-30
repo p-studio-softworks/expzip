@@ -2481,6 +2481,19 @@ internal static partial class Strings
         + $"{Environment.NewLine}{Environment.NewLine}{names}"
         + $"{Environment.NewLine}{Environment.NewLine}Rename them before moving.");
 
+    /// <summary>移動する項目どうしに同じ名前がある (#570)。一緒に移すと、移動先で 1 個に重なる。</summary>
+    public static string MoveSameNames(string names) => Pick(
+        $"移動する項目の中に、同じ名前の項目があります。{Environment.NewLine}{Environment.NewLine}{names}"
+        + $"{Environment.NewLine}{Environment.NewLine}別々のフォルダーへ移動するか、名前を変更してから移動してください。",
+        $"The items being moved include items with the same name."
+        + $"{Environment.NewLine}{Environment.NewLine}{names}"
+        + $"{Environment.NewLine}{Environment.NewLine}Move them to separate folders, or rename them before moving.");
+
+    /// <summary>書き換えると、同じフォルダーに同じ名前の項目が 2 個できてしまう (#570)。</summary>
+    public static string NameCollision => Pick(
+        "書庫の中の同じフォルダーに、同じ名前の項目が 2 個できてしまいます。",
+        "The same folder in the archive would then contain two items with the same name.");
+
     public static string Moving(int done) => Pick(
         $"移動しています… ({done:N0} 個)", $"Moving… ({done:N0})");
 

@@ -128,16 +128,32 @@ public sealed class MoveFlowTests : IDisposable
 
     // ---- 別々のフォルダーの同じ名前の項目 (#570) ----
 
-    [Fact]
-    public void 別々のフォルダーの同じ名前の項目を一緒に移すときは断る()
+    [Theory]
+    [InlineData("a/x.txt", false, "b/x.txt", false)]
+    [InlineData("a/x.txt", false, "b/X.TXT", false)] // 大文字と小文字だけが違う名前も、移す先との重なりと同じく断る
+    [InlineData("a/box", true, "b/box", true)] // フォルダーどうし
+    [InlineData("a/x.txt", false, "b/x.txt", true)] // ファイルとフォルダー
+    public void 別々のフォルダーの同じ名前の項目を一緒に移すときは断る(string first, bool firstIsFolder, string second, bool secondIsFolder)
     {
-        var target = Tree("a/x.txt", "b/x.txt", "c/keep.txt").Folders.Single(static f => f.Name == "c");
-
-        var plan = MoveFlow.Plan([Item("a/x.txt"), Item("b/x.txt")], target);
+        var plan = MoveFlow.Plan([Item("top.txt"), Item(first, firstIsFolder), Item(second, secondIsFolder)], Folder("docs"));
 
         Assert.Empty(plan.Changes);
-        Assert.NotNull(plan.Conflict);
+        Assert.Equal(Strings.MoveSameNames("  " + Item(first).Name), plan.Conflict);
     }
+
+    [Fact]
+    public void 同じ名前は一回だけ並べる()
+        => Assert.Equal(
+            Strings.MoveSameNames("  x.txt" + Environment.NewLine + "  y.txt"),
+            MoveFlow.Plan(
+                [Item("a/x.txt"), Item("b/x.txt"), Item("c/x.txt"), Item("a/y.txt"), Item("b/y.txt"), Item("a/z.txt")],
+                Folder("docs")).Conflict);
+
+    [Fact]
+    public void 移す先との重なりもあるときはその文を先に出す()
+        => Assert.Equal(
+            Strings.MoveConflict("  a.txt") + Environment.NewLine + Environment.NewLine + Strings.MoveSameNames("  a.txt"),
+            MoveFlow.Plan([Item("x/a.txt"), Item("y/a.txt")], Folder("docs")).Conflict);
 
     [Theory]
     [InlineData(false)]
