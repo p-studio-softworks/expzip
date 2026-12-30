@@ -3066,30 +3066,7 @@ public partial class MainWindow : Window, IPasswordPrompts, IUserPrompts
         // 検索の結果 (#215) の空きや、ファイルの行に落としても動かさない。
         // いま見ているフォルダーは画面に出ていないので、どこへ入ったのかが分からなくなる
         var target = FolderUnder(e.OriginalSource as DependencyObject) ?? (Searching ? null : CurrentFolder);
-        if (target is null)
-        {
-            return null;
-        }
-
-        foreach (var item in move.Items)
-        {
-            // 元と同じ場所へは動かせない
-            var parent = ParentFolderOf(item.Path);
-            if (string.Equals(parent, target.FullPath, StringComparison.Ordinal))
-            {
-                return null;
-            }
-
-            // 自分自身や自分の配下には入れられない
-            if (item.IsFolder
-                && (string.Equals(target.FullPath, item.Path, StringComparison.Ordinal)
-                    || target.FullPath.StartsWith(item.Path + "/", StringComparison.Ordinal)))
-            {
-                return null;
-            }
-        }
-
-        return target;
+        return target is not null && MoveFlow.CanMoveTo(move.Items, target) ? target : null;
     }
 
     /// <summary>カーソルの下にあるフォルダ。ツリーの節、一覧のフォルダ行、親へ戻る行を見る。</summary>
@@ -6066,9 +6043,12 @@ public partial class MainWindow : Window, IPasswordPrompts, IUserPrompts
     /// </summary>
     private const string InternalMoveFormat = "Expzip.InternalMove";
 
-    private sealed record MoveItem(string Path, string Name, bool IsFolder);
-
     private sealed record InternalMove(string ArchivePath, IReadOnlyList<MoveItem> Items);
+
+    /// <summary>項目を書庫の中で移す流れ。動かせる先か、重なり、書き方、知らせる文を決める。待つことは、この画面が受け持つ。</summary>
+    private MoveFlow MoveFlow => _moveFlow ??= new MoveFlow(_passwords);
+
+    private MoveFlow? _moveFlow;
 
     /// <summary>掴んだ項目を書庫内の別のフォルダへ移す。</summary>
     private async Task MoveInArchiveAsync(InternalMove move, ArchiveFolder target)
@@ -6090,31 +6070,12 @@ public partial class MainWindow : Window, IPasswordPrompts, IUserPrompts
                 return;
             }
 
-            // 移した先に同じ名前があると、どちらかが失われる。先に断る
-            var conflicts = move.Items
-                .Where(item => target.Folders.Any(
-                           f => string.Equals(f.Name, item.Name, StringComparison.OrdinalIgnoreCase))
-                       || target.Files.Any(
-                           f => string.Equals(f.Name, item.Name, StringComparison.OrdinalIgnoreCase)))
-                .Select(static item => item.Name)
-                .ToList();
-
-            if (conflicts.Count > 0)
+            var plan = MoveFlow.Plan(move.Items, target);
+            if (plan.Conflict is { } conflict)
             {
-                MessageBox.Show(
-                    this,
-                    Strings.MoveConflict(string.Join(
-                        Environment.NewLine, conflicts.Take(5).Select(static c => "  " + c))),
-                    AppName, MessageBoxButton.OK, MessageBoxImage.Warning);
+                MessageBox.Show(this, conflict, AppName, MessageBoxButton.OK, MessageBoxImage.Warning);
                 return;
             }
-
-            var changes = move.Items
-                .Select(item => new PathChange(
-                    item.Path,
-                    target.FullPath.Length == 0 ? item.Name : target.FullPath + "/" + item.Name,
-                    item.IsFolder))
-                .ToList();
 
             var archivePath = Contents.FilePath;
 
@@ -6131,20 +6092,14 @@ public partial class MainWindow : Window, IPasswordPrompts, IUserPrompts
             var undo = await BeginUndoAsync(archivePath, UndoKind.Move);
             try
             {
-                result = await Task.Run(() => password is null
-                    ? ZipArchiveWriter.Move(archivePath, changes, progress, cancellation.Token)
-                    : ZipEncryptedWriter.Move(
-                        archivePath, changes, password, progress, cancellation.Token));
+                result = await Task.Run(() => MoveFlow.Write(archivePath, plan.Changes, password, progress, cancellation.Token));
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException
                                        or NotSupportedException or NotImplementedException)
             {
-                _passwords.ForgetAfterRewrite(ex, archivePath);
+                var failure = MoveFlow.Failed(archivePath, ex);
                 ShowIdleStatus();
-                MessageBox.Show(
-                    this,
-                    Strings.MoveFailed(Strings.Reason(ex)),
-                    AppName, MessageBoxButton.OK, MessageBoxImage.Warning);
+                MessageBox.Show(this, failure, AppName, MessageBoxButton.OK, MessageBoxImage.Warning);
             }
             finally
             {
@@ -6158,19 +6113,15 @@ public partial class MainWindow : Window, IPasswordPrompts, IUserPrompts
                 return;
             }
 
-            if (result.Cancelled)
+            var outcome = MoveFlow.Judge(result, move.Items.Count, undoable: undo is not null);
+            if (outcome.Reopen)
             {
-                StatusMessage.Text = Strings.MoveCancelled;
-                return;
+                // 書庫が変わったので開き直す。移動先を見せたほうが結果が分かりやすい
+                _pendingInternalMove = false;
+                await OpenArchiveAsync(archivePath, target.FullPath);
             }
 
-            // 書庫が変わったので開き直す。移動先を見せたほうが結果が分かりやすい
-            _pendingInternalMove = false;
-            await OpenArchiveAsync(archivePath, target.FullPath);
-
-            // うっかり落としたときに、戻せることに気付けるようにする (#260)。戻せないときは添えない (#565)
-            var moved = Strings.MoveDone(move.Items.Count);
-            StatusMessage.Text = undo is null ? moved : Strings.WithUndoHint(moved);
+            StatusMessage.Text = outcome.Status;
         }
         finally
         {
