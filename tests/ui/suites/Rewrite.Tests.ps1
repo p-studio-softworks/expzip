@@ -1,5 +1,6 @@
 ﻿# 書庫の書き換えで、断るとき・尋ねるとき・結果を知らせるときの文と順 (#552)
-# 移動先に同じ名前があるとき、追加で同じ名前があるときの答え方、追加の結果のダイアログ、パスワードを尋ねる順
+# 移動先に同じ名前があるとき、移す項目どうしに同じ名前があるとき (#570)、追加で同じ名前があるときの答え方、
+# 追加の結果のダイアログ、パスワードを尋ねる順
 . "$PSScriptRoot\..\Common.ps1"
 Start-Suite 'Rewrite'
 Set-Settings
@@ -79,6 +80,7 @@ function Check-Box($App, [string]$Label, [string]$Expected, [string]$Buttons, [s
 }
 
 $moveRefused = "移動先に同じ名前の項目があります。`n`n  a.txt`n`n名前を変更してから移動してください。"
+$sameNamesRefused = "移動する項目の中に、同じ名前の項目があります。`n`n  x.txt`n`n別々のフォルダーへ移動するか、名前を変更してから移動してください。"
 $confirmOne = "同じ名前の項目が書庫内に 1 個あります。置き換えますか?`n`n  a.txt`n`n「いいえ」を選ぶと、それらは置き換えません。"
 
 Section '移動先に同じ名前がある'
@@ -91,6 +93,24 @@ Move-RowToTree $app 'a.txt' 'docs'
 Check-Box $app '大文字と小文字だけの違いでも断る' $moveRefused 'OK' 'OK'
 Check '書庫は元のまま' ((Hash $archive) -eq $before)
 Check '見ている場所は変わらない' ((Get-RowNames $app) -contains 'a.txt') ((Get-RowNames $app) -join ', ')
+Stop-Expzip $app
+
+Section '移す項目どうしに同じ名前がある (#570)'
+# 検索の結果で、別々のフォルダーの a/x.txt と b/x.txt を選び、ツリーの c へ運ぶ。一緒に移すと片方の中身が失われる
+$archive = New-TestZip (Join-Path $script:Work 'same.zip') ([ordered]@{
+    'a/x.txt' = 'a-x'; 'b/x.txt' = 'b-x'; 'c/keep.txt' = 'keep'
+})
+$before = Hash $archive
+$app = Start-Expzip @($archive)
+Send-Keys $app '^f'
+Send-Keys $app 'x.txt'
+Wait-Until { (Get-RowNames $app).Count -eq 2 } | Out-Null
+Check '検索の結果に 2 個出る' (((Get-RowNames $app) -join ', ') -eq 'x.txt, x.txt') ((Get-RowNames $app) -join ', ')
+Select-Row $app 'x.txt' | Out-Null
+Send-Keys $app '^a'
+Move-RowToTree $app 'x.txt' 'c'
+Check-Box $app '同じ名前を 1 回だけ挙げて断る' $sameNamesRefused 'OK' 'OK'
+Check '書庫は元のまま' ((Hash $archive) -eq $before)
 Stop-Expzip $app
 
 Section '名前の変更と新しいフォルダーの結果'
