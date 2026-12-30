@@ -4,8 +4,8 @@ using Expzip.Localization;
 namespace Expzip.Flows;
 
 /// <summary>
-/// 書庫の中の項目の名前を変える流れ (#15、#215、#282)。
-/// 入力された名前を確かめ、暗号化の有無で書き方を選び、結果と失敗の文、読み直したあとに見る場所を決める。
+/// 書庫の中の項目の名前を変える流れ (#15、#215、#282) と、新しいフォルダーを作る流れ (#50)。
+/// 入力された名前を確かめ、空いている名前を選び、暗号化の有無で書き方を選び、結果と失敗の文、読み直したあとに見る場所を決める。
 /// </summary>
 /// <remarks>
 /// 画面に依存しない。名前の入力欄、パスワードの用意、作業中の扱い、進み具合と中断、元に戻すの記録、
@@ -141,6 +141,44 @@ internal sealed class RenameFlow(PasswordMemory passwords)
         => result.Cancelled
             ? new RenameOutcome(Reopen: false, Strings.RenameCancelled)
             : new RenameOutcome(Reopen: true, Strings.RenameDone(result.Renamed));
+
+    /// <summary>
+    /// 新しいフォルダーの名前と置き場 (#50)。
+    /// エクスプローラーと同じく、同じ名前が既にあれば番号を付けて避ける。
+    /// </summary>
+    /// <param name="parent">作るフォルダーを入れるフォルダー。</param>
+    public static NewFolderPlan PlanFolder(ArchiveFolder parent)
+    {
+        var taken = TakenNames(parent);
+        var name = Strings.NewFolderName;
+        for (var number = 2; taken.Contains(name); number++)
+        {
+            name = $"{Strings.NewFolderName} ({number})";
+        }
+
+        return new NewFolderPlan(name, PathIn(parent, name));
+    }
+
+    /// <summary>空のフォルダーを作る書き換えそのもの。時間がかかるので、画面のスレッドでは呼ばない。途中では止められない。</summary>
+    /// <param name="archivePath">書庫。</param>
+    /// <param name="path">作るフォルダーの、書庫の中のパス (<see cref="NewFolderPlan.Path"/>)。</param>
+    /// <param name="password">書庫のパスワード。要らない書庫では <see langword="null"/>。</param>
+    /// <returns>作ったら true。既に同じ名前の項目があれば、書庫を変えずに false。</returns>
+    public static bool CreateFolder(string archivePath, string path, string? password)
+        => password is null
+            ? ZipArchiveWriter.CreateFolder(archivePath, path)
+            : ZipEncryptedWriter.CreateFolder(archivePath, path, password);
+
+    /// <summary>
+    /// フォルダーを作る書き換えで例外が起きたときの知らせ。残す項目を読めずに止まったなら、覚えているパスワードを忘れる (#442)。
+    /// </summary>
+    /// <param name="archivePath">書庫。</param>
+    /// <param name="ex">起きた例外。</param>
+    public string CreateFolderFailed(string archivePath, Exception ex)
+    {
+        passwords.ForgetAfterRewrite(ex, archivePath);
+        return Strings.CreateFolderFailed(Strings.Reason(ex));
+    }
 }
 
 /// <summary>名前を変える項目。フォルダーかファイルのどちらか。</summary>
@@ -164,3 +202,8 @@ internal sealed record RenamePlan(PathChange Change, string? Restore);
 /// <param name="Reopen">書庫が変わったので読み直すか。</param>
 /// <param name="Status">ステータスバーに出す文。読み直すときは、読み直したあとに出す。</param>
 internal sealed record RenameOutcome(bool Reopen, string Status);
+
+/// <summary>新しいフォルダーの作り方。</summary>
+/// <param name="Name">付ける名前。</param>
+/// <param name="Path">書庫の中のパス。</param>
+internal sealed record NewFolderPlan(string Name, string Path);

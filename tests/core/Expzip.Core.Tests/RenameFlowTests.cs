@@ -6,8 +6,8 @@ using Expzip.Localization;
 namespace Expzip.Tests;
 
 /// <summary>
-/// 名前を変える流れ (<see cref="RenameFlow"/>)。入力された名前の確かめ、読み直したあとに見る場所、
-/// 暗号化の有無による書き方、結果と失敗の文。
+/// 名前を変える流れと、新しいフォルダーを作る流れ (<see cref="RenameFlow"/>)。入力された名前の確かめ、空いている名前の決め方、
+/// 読み直したあとに見る場所、暗号化の有無による書き方、結果と失敗の文。
 /// </summary>
 public sealed class RenameFlowTests : IDisposable
 {
@@ -198,6 +198,70 @@ public sealed class RenameFlowTests : IDisposable
 
         var unread = new RewriteReadException("a.txt", RewriteReadFailure.Password, new IOException("読めない"), encrypted: true);
         Assert.Equal(Strings.RenameFailed(Strings.Reason(unread)), flow.Failed(Archive, unread));
+        Assert.False(memory.TryGet(Archive, out _));
+    }
+
+    // ---- 新しいフォルダー (PlanFolder、CreateFolder、CreateFolderFailed) ----
+
+    [Fact]
+    public void 空いていれば番号を付けない()
+    {
+        var name = Strings.NewFolderName;
+
+        Assert.Equal(new NewFolderPlan(name, name), RenameFlow.PlanFolder(Tree("a.txt")));
+        Assert.Equal(new NewFolderPlan(name, "docs/" + name), RenameFlow.PlanFolder(Docs()));
+    }
+
+    [Fact]
+    public void 同じ名前のフォルダーやファイルがあれば空いている番号を付ける()
+    {
+        var name = Strings.NewFolderName;
+
+        Assert.Equal($"{name} (2)", RenameFlow.PlanFolder(Tree($"{name}/x.txt")).Name);
+        Assert.Equal($"{name} (2)", RenameFlow.PlanFolder(Tree($"{name}/x.txt", $"{name} (3)/x.txt")).Name);
+        Assert.Equal($"{name} (4)", RenameFlow.PlanFolder(Tree(name, $"{name} (2)", $"{name} (3)/x.txt")).Name);
+    }
+
+    [Fact]
+    public void パスワードの要らない書庫に空のフォルダーを作り既にあれば作らない()
+    {
+        var zip = Zip("folder.zip", "a.txt");
+
+        Assert.True(RenameFlow.CreateFolder(zip, "docs/new", null));
+        Assert.False(RenameFlow.CreateFolder(zip, "docs/new", null));
+
+        using var archive = ZipFile.OpenRead(zip);
+        Assert.Equal(["a.txt", "docs/new/"], archive.Entries.Select(static e => e.FullName).Order());
+    }
+
+    [Fact]
+    public void パスワード付きの書庫にフォルダーを作ってもほかの項目は暗号化したまま残す()
+    {
+        var zip = Zip("folder-locked.zip", "a.txt");
+        Assert.True(ZipEncryptedWriter.ChangePassword(zip, null, Password, null, CancellationToken.None));
+
+        Assert.True(RenameFlow.CreateFolder(zip, "new", Password));
+
+        using var archive = new ICSharpCode.SharpZipLib.Zip.ZipFile(zip) { Password = Password };
+        Assert.NotNull(archive.GetEntry("new/"));
+        Assert.True(archive.GetEntry("a.txt").IsCrypted);
+        using var reader = new StreamReader(archive.GetInputStream(archive.GetEntry("a.txt")));
+        Assert.Equal("a.txt", reader.ReadToEnd());
+    }
+
+    [Fact]
+    public void フォルダーを作れなければ理由を知らせパスワードで読めなかったときだけ忘れる()
+    {
+        var memory = new PasswordMemory();
+        var flow = new RenameFlow(memory);
+        memory.Remember(Archive, Password);
+
+        var disk = new IOException("disk");
+        Assert.Equal(Strings.CreateFolderFailed(Strings.Reason(disk)), flow.CreateFolderFailed(Archive, disk));
+        Assert.Equal(Password, memory.Get(Archive));
+
+        var unread = new RewriteReadException("a.txt", RewriteReadFailure.Password, new IOException("読めない"), encrypted: true);
+        Assert.Equal(Strings.CreateFolderFailed(Strings.Reason(unread)), flow.CreateFolderFailed(Archive, unread));
         Assert.False(memory.TryGet(Archive, out _));
     }
 

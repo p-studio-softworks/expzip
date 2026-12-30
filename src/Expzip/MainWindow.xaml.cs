@@ -1295,7 +1295,7 @@ public partial class MainWindow : Window, IPasswordPrompts, IUserPrompts
         }
     }
 
-    /// <summary>名前を変える流れ。入力された名前を確かめ、書き方、読み直したあとに見る場所、知らせる文を決める。待つことは、この画面が受け持つ。</summary>
+    /// <summary>名前を変える流れと、新しいフォルダーを作る流れ。付ける名前、書き方、読み直したあとに見る場所、知らせる文を決める。待つことは、この画面が受け持つ。</summary>
     private RenameFlow RenameFlow => _renameFlow ??= new RenameFlow(_passwords);
 
     private RenameFlow? _renameFlow;
@@ -1450,8 +1450,7 @@ public partial class MainWindow : Window, IPasswordPrompts, IUserPrompts
 
         var archivePath = Contents.FilePath;
         var parent = CurrentFolder.FullPath;
-        var name = UniqueFolderName(CurrentFolder);
-        var path = parent.Length == 0 ? name : parent + "/" + name;
+        var plan = RenameFlow.PlanFolder(CurrentFolder);
 
         using var cancellation = new CancellationTokenSource();
         _cancellation = cancellation;
@@ -1462,19 +1461,14 @@ public partial class MainWindow : Window, IPasswordPrompts, IUserPrompts
         var undo = await BeginUndoAsync(archivePath, UndoKind.NewFolder);
         try
         {
-            created = await Task.Run(() => password is null
-                ? ZipArchiveWriter.CreateFolder(archivePath, path)
-                : ZipEncryptedWriter.CreateFolder(archivePath, path, password));
+            created = await Task.Run(() => RenameFlow.CreateFolder(archivePath, plan.Path, password));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException
                                    or InvalidDataException or NotSupportedException or NotImplementedException)
         {
-            _passwords.ForgetAfterRewrite(ex, archivePath);
+            var failure = RenameFlow.CreateFolderFailed(archivePath, ex);
             ShowIdleStatus();
-            MessageBox.Show(
-                this,
-                Strings.CreateFolderFailed(Strings.Reason(ex)),
-                AppName, MessageBoxButton.OK, MessageBoxImage.Warning);
+            MessageBox.Show(this, failure, AppName, MessageBoxButton.OK, MessageBoxImage.Warning);
         }
         finally
         {
@@ -1495,12 +1489,12 @@ public partial class MainWindow : Window, IPasswordPrompts, IUserPrompts
 
         // 書庫が変わったので開き直す。同じ場所に戻る
         await OpenArchiveAsync(archivePath, parent);
-        StatusMessage.Text = Strings.FolderCreated(name);
+        StatusMessage.Text = Strings.FolderCreated(plan.Name);
 
         // 作った直後は名前を打ち替えたいことがほとんど
         var row = EntryList.Items.OfType<EntryRow>()
             .FirstOrDefault(r => r.Folder is { } folder
-                                 && string.Equals(folder.FullPath, path, StringComparison.Ordinal));
+                                 && string.Equals(folder.FullPath, plan.Path, StringComparison.Ordinal));
 
         if (row is null)
         {
@@ -1510,40 +1504,6 @@ public partial class MainWindow : Window, IPasswordPrompts, IUserPrompts
         EntryList.SelectedItem = row;
         EntryList.ScrollIntoView(row);
         BeginEditing(row);
-    }
-
-    /// <summary>
-    /// 新しいフォルダに付ける、そのフォルダの中で重複しない名前。
-    /// エクスプローラーと同じく、既にあれば番号を付けて避ける。
-    /// </summary>
-    private static string UniqueFolderName(ArchiveFolder folder)
-    {
-        var baseName = Strings.NewFolderName;
-
-        var taken = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var child in folder.Folders)
-        {
-            taken.Add(child.Name);
-        }
-
-        foreach (var file in folder.Files)
-        {
-            taken.Add(file.Name);
-        }
-
-        if (!taken.Contains(baseName))
-        {
-            return baseName;
-        }
-
-        for (var number = 2; ; number++)
-        {
-            var candidate = $"{baseName} ({number})";
-            if (!taken.Contains(candidate))
-            {
-                return candidate;
-            }
-        }
     }
 
     /// <summary>パスワードを付け替える流れ。尋ねる文と、書庫を作り直すかを決める。尋ねることと、作り直しを待つことは、この画面が受け持つ。</summary>
