@@ -1280,75 +1280,27 @@ public partial class MainWindow : Window, IPasswordPrompts, IUserPrompts
             return;
         }
 
-        var newName = text.Trim();
-        if (newName.Length == 0 || string.Equals(newName, row.Name, StringComparison.Ordinal))
+        var decision = RenameFlow.Decide(
+            new RenameTarget(row.Name, row.Parent, row.Folder, row.Entry), text, CurrentFolder);
+
+        if (decision.Problem is { } problem)
         {
+            MessageBox.Show(this, problem, AppName, MessageBoxButton.OK, MessageBoxImage.Warning);
             return;
         }
 
-        if (!ValidateNewName(newName, row))
+        if (decision.Plan is { } plan)
         {
-            return;
+            await RunRenameAsync(Contents.FilePath, plan);
         }
-
-        var isFolder = row.Folder is not null;
-        var oldPath = isFolder ? row.Folder!.FullPath : row.Entry!.FullPath;
-
-        // いま見ているフォルダーではなく、行が入っているフォルダー。検索の結果 (#215) では違う
-        var parent = row.Parent.FullPath;
-        var newPath = parent.Length == 0 ? newName : parent + "/" + newName;
-
-        // いま見ているフォルダーそのもの (ツリーで書き換えたとき、#282) なら、新しい名前のフォルダーを見る
-        var restore = ReferenceEquals(row.Folder, CurrentFolder) ? newPath : CurrentFolder.FullPath;
-        await RunRenameAsync(Contents.FilePath, oldPath, newPath, isFolder, restore);
     }
 
-    /// <summary>入力された名前が書庫内で使えるかを確かめ、駄目な理由を伝える。</summary>
-    private bool ValidateNewName(string newName, EntryRow row)
-    {
-        // 区切り文字を許すと、名前の変更のつもりが移動になってしまう
-        if (newName.IndexOfAny(['/', '\\']) >= 0)
-        {
-            ShowRenameProblem(Strings.RenameSeparatorNotAllowed);
-            return false;
-        }
+    /// <summary>名前を変える流れ。入力された名前を確かめ、書き方、読み直したあとに見る場所、知らせる文を決める。待つことは、この画面が受け持つ。</summary>
+    private RenameFlow RenameFlow => _renameFlow ??= new RenameFlow(_passwords);
 
-        if (newName is "." or "..")
-        {
-            ShowRenameProblem(Strings.RenameReservedName);
-            return false;
-        }
+    private RenameFlow? _renameFlow;
 
-        // 書庫に入れられても、展開した先で作れない名前にはしない
-        var invalid = newName.IndexOfAny(Path.GetInvalidFileNameChars());
-        if (invalid >= 0)
-        {
-            ShowRenameProblem(Strings.RenameInvalidCharacter(newName[invalid]));
-            return false;
-        }
-
-        // 同じフォルダに同じ名前があると、展開時にどちらかが失われる
-        var duplicated = row.Parent.Folders.Any(
-                             f => !ReferenceEquals(f, row.Folder)
-                                  && string.Equals(f.Name, newName, StringComparison.OrdinalIgnoreCase))
-                         || row.Parent.Files.Any(
-                             f => !ReferenceEquals(f, row.Entry)
-                                  && string.Equals(f.Name, newName, StringComparison.OrdinalIgnoreCase));
-
-        if (duplicated)
-        {
-            ShowRenameProblem(Strings.RenameDuplicate(newName));
-            return false;
-        }
-
-        return true;
-    }
-
-    private void ShowRenameProblem(string message)
-        => MessageBox.Show(this, message, AppName, MessageBoxButton.OK, MessageBoxImage.Warning);
-
-    private async Task RunRenameAsync(
-        string archivePath, string oldPath, string newPath, bool isFolder, string restorePath)
+    private async Task RunRenameAsync(string archivePath, RenamePlan plan)
     {
         if (!TryGetPassword(out var password))
         {
@@ -1368,22 +1320,14 @@ public partial class MainWindow : Window, IPasswordPrompts, IUserPrompts
         var undo = await BeginUndoAsync(archivePath, UndoKind.Rename);
         try
         {
-            result = await Task.Run(() => password is null
-                ? ZipArchiveWriter.Rename(
-                    archivePath, oldPath, newPath, isFolder, progress, cancellation.Token)
-                : ZipEncryptedWriter.Move(
-                    archivePath, [new PathChange(oldPath, newPath, isFolder)], password,
-                    progress, cancellation.Token));
+            result = await Task.Run(() => RenameFlow.Write(archivePath, plan.Change, password, progress, cancellation.Token));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException
                                    or NotSupportedException or NotImplementedException)
         {
-            _passwords.ForgetAfterRewrite(ex, archivePath);
+            var failure = RenameFlow.Failed(archivePath, ex);
             ShowIdleStatus();
-            MessageBox.Show(
-                this,
-                Strings.RenameFailed(Strings.Reason(ex)),
-                AppName, MessageBoxButton.OK, MessageBoxImage.Warning);
+            MessageBox.Show(this, failure, AppName, MessageBoxButton.OK, MessageBoxImage.Warning);
         }
         finally
         {
@@ -1402,17 +1346,14 @@ public partial class MainWindow : Window, IPasswordPrompts, IUserPrompts
             return;
         }
 
-        if (result.Cancelled)
+        var outcome = RenameFlow.Judge(result);
+        if (outcome.Reopen)
         {
-            StatusMessage.Text = Strings.RenameCancelled;
-            return;
+            // 書庫が変わったので開き直す
+            await OpenArchiveAsync(archivePath, plan.Restore);
         }
 
-        // 書庫が変わったので開き直す。フォルダ名を変えた場合は元の場所が
-        // 無くなっているため、その親を表示する
-        var restore = isFolder && restorePath.Length == 0 ? null : restorePath;
-        await OpenArchiveAsync(archivePath, restore);
-        StatusMessage.Text = Strings.RenameDone(result.Renamed);
+        StatusMessage.Text = outcome.Status;
     }
 
     /// <summary>
