@@ -3376,10 +3376,10 @@ public partial class MainWindow : Window, IPasswordPrompts, IUserPrompts
             {
                 ShowAddResult(result);
             }
-            else if (OutsideLinksText(result) is { } outside)
+            else if (AddMessages.OutsideLinks(result) is { } outside)
             {
                 // 置き換えるかを尋ねたあとでも、外を指すリンクは知らせる。書庫を人に渡す前に気付けるように (#366)
-                MessageBox.Show(this, outside.TrimEnd(), AppName, MessageBoxButton.OK, MessageBoxImage.Information);
+                MessageBox.Show(this, outside, AppName, MessageBoxButton.OK, MessageBoxImage.Information);
             }
 
             return true;
@@ -3962,88 +3962,16 @@ public partial class MainWindow : Window, IPasswordPrompts, IUserPrompts
         }
     }
 
+    /// <summary>追加の結果を出す。文は <see cref="AddMessages"/> で作る。</summary>
     private void ShowAddResult(AddResult result)
     {
-        if (result.Cancelled)
+        var report = AddMessages.Summarize(result);
+        StatusMessage.Text = report.Status;
+
+        if (report.Dialog is { } message)
         {
-            StatusMessage.Text = Strings.AddCancelled;
-            MessageBox.Show(
-                this,
-                Strings.AddCancelledDetail,
-                AppName, MessageBoxButton.OK, MessageBoxImage.Information);
-            return;
+            MessageBox.Show(this, message, AppName, MessageBoxButton.OK, ToImage(report.Icon));
         }
-
-        var message = new System.Text.StringBuilder();
-        message.AppendLine(Strings.AddedFilesLine(result.Added));
-
-        if (result.Replaced > 0)
-        {
-            message.AppendLine(Strings.ReplacedFilesLine(result.Replaced));
-        }
-
-        if (result.Skipped > 0)
-        {
-            message.AppendLine(Strings.KeptFilesLine(result.Skipped));
-        }
-
-        var icon = MessageBoxImage.Information;
-        if (result.Failed.Count > 0)
-        {
-            icon = MessageBoxImage.Warning;
-            message.AppendLine();
-            message.AppendLine(Strings.FailedFilesLine(result.Failed.Count));
-            foreach (var (name, reason) in result.Failed.Take(5))
-            {
-                message.AppendLine(Strings.FailureLine(name, reason));
-            }
-        }
-
-        var outside = OutsideLinksText(result);
-        if (outside is not null)
-        {
-            message.AppendLine();
-            message.Append(outside);
-        }
-
-        StatusMessage.Text = Strings.AddDone(result.Added + result.Replaced);
-
-        // うまくいった場合はステータスバーだけにする。ファイルを放り込むたびに
-        // ダイアログを閉じさせるのは邪魔でしかない。伝えることがある場合だけ出す
-        if (result.Failed.Count == 0 && result.Skipped == 0 && outside is null)
-        {
-            return;
-        }
-
-        MessageBox.Show(this, message.ToString().TrimEnd(), AppName, MessageBoxButton.OK, icon);
-    }
-
-    /// <summary>
-    /// 外を指すリンクの知らせ (#366)。外を指すリンクは、指す先のパス (ユーザー名などが入ることがある) がそのまま書庫に入っている。
-    /// 名前を挙げて知らせる。無ければ <see langword="null"/>。
-    /// </summary>
-    private static string? OutsideLinksText(AddResult result)
-    {
-        var outside = result.Links.Where(static l => l.Outside).ToList();
-        if (outside.Count == 0)
-        {
-            return null;
-        }
-
-        var message = new System.Text.StringBuilder();
-        message.AppendLine(Strings.LinksAddedLine(result.Links.Count));
-        message.AppendLine(Strings.OutsideLinksLine(outside.Count));
-        foreach (var link in outside.Take(5))
-        {
-            message.AppendLine(Strings.LinkLine(link.Name, link.Target));
-        }
-
-        if (outside.Count > 5)
-        {
-            message.AppendLine(Strings.More(outside.Count - 5).TrimStart('\r', '\n'));
-        }
-
-        return message.ToString();
     }
 
     /// <summary>追加しようとしている名前のうち、書庫内に既にあるものを返す。</summary>
