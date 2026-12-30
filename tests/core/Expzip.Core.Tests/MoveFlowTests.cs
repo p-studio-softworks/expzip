@@ -126,6 +126,42 @@ public sealed class MoveFlowTests : IDisposable
         Assert.Equal("top.txt", reader.ReadToEnd());
     }
 
+    // ---- 別々のフォルダーの同じ名前の項目 (#570) ----
+
+    [Fact]
+    public void 別々のフォルダーの同じ名前の項目を一緒に移すときは断る()
+    {
+        var target = Tree("a/x.txt", "b/x.txt", "c/keep.txt").Folders.Single(static f => f.Name == "c");
+
+        var plan = MoveFlow.Plan([Item("a/x.txt"), Item("b/x.txt")], target);
+
+        Assert.Empty(plan.Changes);
+        Assert.NotNull(plan.Conflict);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void 同じ名前の行き先が二つできる移動は書庫を変えずに止める(bool locked)
+    {
+        var zip = Zip("same.zip", "a/x.txt", "b/x.txt", "c/keep.txt");
+        var password = locked ? Password : null;
+        if (locked)
+        {
+            Assert.True(ZipEncryptedWriter.ChangePassword(zip, null, Password, null, CancellationToken.None));
+        }
+
+        var before = File.ReadAllBytes(zip);
+
+        Assert.ThrowsAny<IOException>(() => MoveFlow.Write(
+            zip,
+            [new PathChange("a/x.txt", "c/x.txt", IsFolder: false), new PathChange("b/x.txt", "c/x.txt", IsFolder: false)],
+            password, null, CancellationToken.None));
+
+        Assert.Equal(before, File.ReadAllBytes(zip));
+        Assert.Equal([zip], Directory.GetFiles(_work.FullName));
+    }
+
     // ---- 結果と失敗の文 (Judge、Failed) ----
 
     [Fact]
