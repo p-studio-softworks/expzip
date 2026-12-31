@@ -47,7 +47,7 @@ public sealed class SameNameAddTests : IDisposable
         var (zip, password) = Archive(way);
         var before = File.ReadAllBytes(zip);
 
-        Assert.ThrowsAny<IOException>(() => Add(zip, Sources(sources), replace: true, password));
+        Assert.Throws<NameCollisionException>(() => Add(zip, Sources(sources), replace: true, password));
 
         Assert.Equal(before, File.ReadAllBytes(zip));
         Assert.Equal([zip], Directory.GetFiles(Path.GetDirectoryName(zip)!));
@@ -62,7 +62,7 @@ public sealed class SameNameAddTests : IDisposable
         var folder = Directory.CreateDirectory(Path.Combine(_work.FullName, "new")).FullName;
         var zip = Path.Combine(folder, "new.zip");
 
-        Assert.ThrowsAny<IOException>(() => ZipArchiveWriter.CreateWith(
+        Assert.Throws<NameCollisionException>(() => ZipArchiveWriter.CreateWith(
             zip, Sources(sources), string.Empty, replaceExisting: true, null, CancellationToken.None));
 
         Assert.Empty(Directory.GetFiles(folder));

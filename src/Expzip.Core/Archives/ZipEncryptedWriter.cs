@@ -52,6 +52,7 @@ internal static class ZipEncryptedWriter
             return new AddResult(0, 0, 0, failed, Cancelled: true);
         }
         ZipArchiveWriter.CheckPlanDepth(plan);
+        ZipArchiveWriter.CheckPlanNames(plan);
 
         // リンクと、同じ名前のフォルダーの中の項目が並ぶ書庫を作らない (#366)
         var existingNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);

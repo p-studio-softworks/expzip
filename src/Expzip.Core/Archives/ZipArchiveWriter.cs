@@ -164,7 +164,16 @@ internal static class ZipArchiveWriter
         {
         }
 
-        return Add(archivePath, sourcePaths, destinationFolder, replaceExisting, progress, cancellationToken, exclude, archiveIsNew: true, links);
+        try
+        {
+            return Add(archivePath, sourcePaths, destinationFolder, replaceExisting, progress, cancellationToken, exclude, archiveIsNew: true, links);
+        }
+        catch (NameCollisionException)
+        {
+            // 一緒に入れるものに同じ名前があれば、作ったばかりの空の書庫を残さない (#570)。ここで作ったものなので、ほかの人のファイルではない
+            TryDelete(archivePath);
+            throw;
+        }
     }
 
     private static AddResult Add(
@@ -200,6 +209,9 @@ internal static class ZipArchiveWriter
         }
 
         CheckPlanDepth(plan);
+
+        // 並列の道と 1 つずつ書く道のどちらでも、作業用のファイルを作る前に止める (#570)
+        CheckPlanNames(plan);
 
         if (ZipParallelWriter.TryAdd(archivePath, plan, replaceExisting, progress, cancellationToken, archiveIsNew, failed) is { } fast)
         {
@@ -777,6 +789,18 @@ internal static class ZipArchiveWriter
         }
     }
 
+    /// <summary>
+    /// 一緒に入れるものどうしで、同じ名前の行き先が 2 つできないかを、書き始める前に確かめる (#570)。
+    /// 別々のフォルダーの <c>A/x.txt</c> と <c>B/x.txt</c> を一緒に入れると、どちらも <c>x.txt</c> になる。
+    /// </summary>
+    /// <remarks>
+    /// 書庫にもともとある項目との重なりは見ない。置き換えるか飛ばすかは、追加の選び方 (置き換えるか) で今までどおり決まる。
+    /// 比べ方は移動と同じ (<see cref="CheckNameCollision"/>)。同じ名前のフォルダーどうしは、中身の名前が重ならなければ止めない。
+    /// </remarks>
+    /// <exception cref="NameCollisionException">できてしまう場合。</exception>
+    internal static void CheckPlanNames(List<PlanItem> plan)
+        => CheckNameCollision(plan.Select(static item => (item.IsDirectory ? item.EntryName.TrimEnd('/') + "/" : item.EntryName, true)));
+
     public static IReadOnlyList<string> PlanEntryNames(
         IReadOnlyList<string> sourcePaths, string destinationFolder, CancellationToken cancellationToken = default)
         => BuildPlan(sourcePaths, destinationFolder, cancellationToken: cancellationToken)
@@ -1261,9 +1285,11 @@ internal static class ZipArchiveWriter
     /// <summary>
     /// 付け替えたあとの書庫に、同じ名前の行き先が 2 つできないかを確かめる (#570)。
     /// 別々のフォルダーの <c>a/x.txt</c> と <c>b/x.txt</c> を一緒に <c>c</c> へ移すと、どちらも <c>c/x.txt</c> になり、
-    /// 片方の中身が失われる。
+    /// 片方の中身が失われる。追加と新しい書庫の作成でも、一緒に入れるものどうしで確かめる (<see cref="CheckPlanNames"/>)。
     /// </summary>
-    /// <param name="namesAfter">付け替えたあとの、すべての項目の名前と、この操作で付け替えたかどうか。</param>
+    /// <param name="namesAfter">
+    /// 付け替えたあとの、すべての項目の名前と、この操作で付け替えたかどうか。追加では、入れるものだけを付け替えたものとして渡す。
+    /// </param>
     /// <remarks>
     /// <para>
     /// 止めるのは、付け替えた項目の行き先が、ほかの付け替えた項目か、動かさない項目と同じになるとき。
