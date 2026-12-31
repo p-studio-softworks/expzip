@@ -3176,6 +3176,13 @@ public partial class MainWindow : Window, IPasswordPrompts, IUserPrompts
     {
         await Dispatcher.Yield();
 
+        // 入れるものどうしに同じ名前があれば、作るかを尋ねる前に断る (#570)
+        if (SameNames.BeforeCreate(paths) is { } sameNames)
+        {
+            MessageBox.Show(this, sameNames, AppName, MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
+
         var answer = MessageBox.Show(
             this,
             Strings.ConfirmCreateForDrop,
@@ -3315,6 +3322,14 @@ public partial class MainWindow : Window, IPasswordPrompts, IUserPrompts
         var initialDirectory = CreateFlow.OutermostArchiveDirectory(
             source.FilePath, source.Nest, _tabs.Select(static t => new OpenTab(t.FilePath, t.Nest)).ToList());
         var items = rows.Select(static r => new NewArchiveItem(r.Name, r.Folder?.FullPath ?? r.Entry!.FullPath, r.Folder)).ToList();
+
+        // 選んだ項目はどれも新しい書庫のいちばん上に来る。同じ名前があれば、保存先を尋ねる前に断る (#570)
+        if (SameNames.BeforeCreate(items) is { } sameNames)
+        {
+            MessageBox.Show(this, sameNames, AppName, MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
+
         var fileName = CreateFlow.SuggestName(items, CurrentFolder, Contents.FilePath) ?? Strings.NewArchiveFileName;
         if (initialDirectory is not null)
         {
@@ -3721,6 +3736,13 @@ public partial class MainWindow : Window, IPasswordPrompts, IUserPrompts
         // パスワード付きの書庫では、足すものも同じ合言葉で暗号化する (#20)
         if (!TryGetPassword(out var password))
         {
+            return;
+        }
+
+        // 一緒に入れるものどうしに同じ名前があれば、書庫にある項目との重なりを尋ねる前に断る (#570)
+        if (SameNames.BeforeAdd(sourcePaths) is { } sameNames)
+        {
+            MessageBox.Show(this, sameNames, AppName, MessageBoxButton.OK, MessageBoxImage.Warning);
             return;
         }
 

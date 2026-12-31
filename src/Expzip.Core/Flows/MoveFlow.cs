@@ -58,18 +58,17 @@ internal sealed class MoveFlow(PasswordMemory passwords)
         var taken = RenameFlow.TakenNames(target);
         var conflicts = items.Where(item => taken.Contains(item.Name)).Select(static item => item.Name)
             .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
-        var sameNames = items.GroupBy(static item => item.Name, StringComparer.OrdinalIgnoreCase)
-            .Where(static group => group.Count() > 1).Select(static group => group.First().Name).ToList();
+        var sameNames = SameNames.Of(items.Select(static item => item.Name));
 
         var messages = new List<string>(2);
         if (conflicts.Count > 0)
         {
-            messages.Add(Strings.MoveConflict(NameList(conflicts)));
+            messages.Add(Strings.MoveConflict(SameNames.List(conflicts)));
         }
 
         if (sameNames.Count > 0)
         {
-            messages.Add(Strings.MoveSameNames(NameList(sameNames)));
+            messages.Add(Strings.MoveSameNames(SameNames.List(sameNames)));
         }
 
         if (messages.Count > 0)
@@ -81,10 +80,6 @@ internal sealed class MoveFlow(PasswordMemory passwords)
             items.Select(item => new PathChange(item.Path, RenameFlow.PathIn(target, item.Name), item.IsFolder)).ToList(),
             null);
     }
-
-    /// <summary>ダイアログに並べる名前。5 個まで並べ、残りの数は言わない。</summary>
-    private static string NameList(IEnumerable<string> names)
-        => string.Join(Environment.NewLine, names.Take(5).Select(static name => "  " + name));
 
     /// <summary>
     /// 移す書き換えそのもの。パスワード付きの書庫では、同じパスワードで暗号化して入れ直す (#20)。

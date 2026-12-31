@@ -2489,6 +2489,22 @@ internal static partial class Strings
         + $"{Environment.NewLine}{Environment.NewLine}{names}"
         + $"{Environment.NewLine}{Environment.NewLine}Move them to separate folders, or rename them before moving.");
 
+    /// <summary>追加する項目どうしに同じ名前がある (#570)。一緒に追加すると、同じフォルダーで 1 個に重なる。</summary>
+    public static string AddSameNames(string names) => Pick(
+        $"追加する項目の中に、同じ名前の項目があります。{Environment.NewLine}{Environment.NewLine}{names}"
+        + $"{Environment.NewLine}{Environment.NewLine}別々のフォルダーへ追加するか、名前を変更してから追加してください。",
+        $"The items being added include items with the same name."
+        + $"{Environment.NewLine}{Environment.NewLine}{names}"
+        + $"{Environment.NewLine}{Environment.NewLine}Add them to separate folders, or rename them before adding.");
+
+    /// <summary>新しい書庫に入れる項目どうしに同じ名前がある (#570)。どれも新しい書庫のいちばん上に来るので、1 個に重なる。</summary>
+    public static string CreateSameNames(string names) => Pick(
+        $"新しい書庫に入れる項目の中に、同じ名前の項目があります。{Environment.NewLine}{Environment.NewLine}{names}"
+        + $"{Environment.NewLine}{Environment.NewLine}別々の書庫に入れるか、名前を変更してから作成してください。",
+        $"The items for the new archive include items with the same name."
+        + $"{Environment.NewLine}{Environment.NewLine}{names}"
+        + $"{Environment.NewLine}{Environment.NewLine}Put them in separate archives, or rename them before creating the archive.");
+
     /// <summary>書き換えると、同じフォルダーに同じ名前の項目が 2 個できてしまう (#570)。</summary>
     public static string NameCollision => Pick(
         "書庫の中の同じフォルダーに、同じ名前の項目が 2 個できてしまいます。",

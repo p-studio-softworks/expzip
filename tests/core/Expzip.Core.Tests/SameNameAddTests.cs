@@ -24,6 +24,66 @@ public sealed class SameNameAddTests : IDisposable
         Encrypted,
     }
 
+    // ---- 入れる前の断り (SameNames) ----
+
+    [Theory]
+    [InlineData("A/x.txt|B/x.txt", "x.txt")] // 別々のフォルダーのファイルどうし
+    [InlineData("A/x.txt|B/X.TXT", "x.txt")] // 大文字と小文字だけが違う名前も、書庫にある項目との重なりと同じく同じ名前
+    [InlineData("A/docs|B/docs", "docs")] // 同じ名前のフォルダーどうしも断る。中身の名前が重ならなくても
+    [InlineData("A/x.txt|C/x.txt", "x.txt")] // ファイルとフォルダー
+    public void 一緒に追加する項目どうしに同じ名前があれば追加する前に断る(string sources, string name)
+        => Assert.Equal(Localization.Strings.AddSameNames("  " + name), Flows.SameNames.BeforeAdd(DiskPaths(sources)));
+
+    [Theory]
+    [InlineData("A/x.txt|B/x.txt", "x.txt")]
+    [InlineData("A/docs|B/docs", "docs")]
+    public void ファイルとフォルダーから作る新しい書庫に同じ名前があれば作る前に断る(string sources, string name)
+        => Assert.Equal(Localization.Strings.CreateSameNames("  " + name), Flows.SameNames.BeforeCreate(DiskPaths(sources)));
+
+    [Fact]
+    public void 選んだ項目から作る新しい書庫に同じ名前があれば作る前に断る()
+        => Assert.Equal(
+            Localization.Strings.CreateSameNames("  x.txt" + Environment.NewLine + "  docs"),
+            Flows.SameNames.BeforeCreate(
+            [
+                new Flows.NewArchiveItem("x.txt", "a/x.txt", null),
+                new Flows.NewArchiveItem("X.txt", "b/X.txt", null),
+                new Flows.NewArchiveItem("docs", "a/docs", null),
+                new Flows.NewArchiveItem("docs", "b/docs", null),
+                new Flows.NewArchiveItem("other.txt", "a/other.txt", null),
+            ]));
+
+    [Fact]
+    public void 同じ名前が無ければ断らない()
+    {
+        string[] sources = [.. DiskPaths("A/x.txt|B/y.txt|A/docs")];
+        Assert.Null(Flows.SameNames.BeforeAdd(sources));
+        Assert.Null(Flows.SameNames.BeforeCreate(sources));
+    }
+
+    [Fact]
+    public void 同じ名前は一回ずつ五個まで並べる()
+    {
+        var sources = Enumerable.Range(1, 6).SelectMany(static i => new[] { $"A/f{i}.txt", $"B/f{i}.txt", $"C/f{i}.txt" });
+        var expected = string.Join(Environment.NewLine, Enumerable.Range(1, 5).Select(static i => $"  f{i}.txt"));
+
+        Assert.Equal(Localization.Strings.AddSameNames(expected), Flows.SameNames.BeforeAdd(DiskPaths(string.Join('|', sources))));
+    }
+
+    [Fact]
+    public void フォルダーの末尾の区切りと濁点の分かれた名前は書庫に入れる名前で比べる()
+    {
+        // 書庫に入れるときは、濁点や半濁点が分かれていない形 (NFC) にそろえる (#202)
+        var composed = Path.Combine(_work.FullName, "A", "ガ");
+        var decomposed = Path.Combine(_work.FullName, "B", "ガ".Normalize(System.Text.NormalizationForm.FormD)) + Path.DirectorySeparatorChar;
+
+        Assert.Equal(Localization.Strings.AddSameNames("  ガ"), Flows.SameNames.BeforeAdd([composed, decomposed]));
+    }
+
+    /// <summary>ディスクのパス。ファイルやフォルダーは作らない (名前だけで決めるため)。</summary>
+    private List<string> DiskPaths(string sources)
+        => [.. sources.Split('|').Select(path => Path.Combine(_work.FullName, path))];
+
     // ---- 書き込む側 ----
 
     /// <summary>一緒に入れるもの (<c>|</c> で区切る。ソースのフォルダーからの相対パス)。</summary>

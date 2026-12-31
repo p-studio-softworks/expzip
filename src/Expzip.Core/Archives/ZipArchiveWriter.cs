@@ -936,6 +936,14 @@ internal static class ZipArchiveWriter
         => Path.GetFileName(path).Normalize(System.Text.NormalizationForm.FormC);
 
     /// <summary>
+    /// 選んだファイルやフォルダーを入れたときの、いちばん上の名前 (#570)。追加の名前の付け方 (<see cref="BuildPlan"/>) と同じ。
+    /// ドライブ全体のように名前が付かないものは空。
+    /// </summary>
+    /// <param name="sourcePath">選んだファイルかフォルダー。</param>
+    internal static string NameInArchive(string sourcePath)
+        => EntryNameOf(Path.TrimEndingDirectorySeparator(sourcePath));
+
+    /// <summary>
     /// フォルダーの中にあっても書庫に入れないファイルか (#202)。macOS の Finder がフォルダーごとに作る
     /// .DS_Store (表示の設定などを持つ隠しファイル) は、Windows で開くと知らないファイルに見える
     /// </summary>
