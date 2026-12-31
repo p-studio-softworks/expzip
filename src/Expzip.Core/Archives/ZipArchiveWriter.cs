@@ -76,8 +76,24 @@ internal static class ZipArchiveWriter
     /// 書き換えを始める。SharpZipLib の既定は、差し替えるときに書庫を別の名前へ退避するので、
     /// その間に止まると元の名前に書庫が無くなる。作業用ファイルからの 1 回の名前の変更で差し替える (#320)。
     /// </summary>
+    /// <remarks>
+    /// SharpZipLib は項目の名前を鍵にして書き換えを始めるので、同じ名前の項目がもともと 2 個ある書庫 (ほかのツールで作ったものなど) では
+    /// <see cref="ArgumentException"/> で止まる。その前に見分けて、理由の分かる失敗にする (#570)。比べ方は SharpZipLib と同じく、名前をそのまま比べる。
+    /// </remarks>
+    /// <exception cref="DuplicateEntryException">同じ名前の項目がもともと 2 個ある場合。書庫には触れていない。</exception>
     private static void BeginUpdate(SharpZipFile zip, bool archiveIsNew = false)
-        => zip.BeginUpdate(new WorkFileStorage(zip.Name, WorkFilePathFor(zip.Name), archiveIsNew));
+    {
+        var names = new HashSet<string>(StringComparer.Ordinal);
+        foreach (ZipEntry entry in zip)
+        {
+            if (!names.Add(entry.Name))
+            {
+                throw new DuplicateEntryException();
+            }
+        }
+
+        zip.BeginUpdate(new WorkFileStorage(zip.Name, WorkFilePathFor(zip.Name), archiveIsNew));
+    }
 
     /// <summary>
     /// 空のZIP書庫を作る。既に同じ名前のファイルがあれば置き換える。
@@ -1466,6 +1482,11 @@ internal sealed class LinkOverlapException() : IOException("A link would overlap
 
 /// <summary>書き換えると、書庫の同じフォルダーに同じ名前の項目が 2 個できてしまう (#570)。書き換える前に止める。</summary>
 internal sealed class NameCollisionException() : IOException("Two items would have the same name in the archive.");
+
+/// <summary>
+/// 書庫に同じ名前の項目がもともと 2 個あるので、書き換えの部品 (SharpZipLib) で書き換えを始められない (#570)。書き換える前に止める。
+/// </summary>
+internal sealed class DuplicateEntryException() : IOException("The archive already contains two items with the same name.");
 
 /// <summary>読もうとしたファイルが、選んだフォルダーの外のものに変わっていた (#366)。</summary>
 internal sealed class FileChangedWhileReadingException() : IOException("The file was replaced while reading.");

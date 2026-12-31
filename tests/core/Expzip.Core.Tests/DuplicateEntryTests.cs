@@ -23,11 +23,34 @@ public sealed class DuplicateEntryTests : IDisposable
         var zip = Duplicated(serial: operation == "AddSerial");
         var before = File.ReadAllBytes(zip);
 
-        var ex = Record.Exception(() => Run(operation, zip));
+        var ex = Assert.Throws<DuplicateEntryException>(() => Run(operation, zip));
 
-        Assert.IsAssignableFrom<IOException>(ex);
+        Assert.Equal(Localization.Strings.DuplicateEntries, Localization.Strings.Reason(ex));
         Assert.Equal(before, File.ReadAllBytes(zip));
         Assert.Equal([zip], Directory.GetFiles(_work.FullName));
+    }
+
+    [Fact]
+    public void 並列の道の追加とコメントは今までどおり書き換える()
+    {
+        // どちらも SharpZipLib の書き換えを通らないので、同じ名前がもともと 2 個あっても止まらない
+        var zip = Duplicated(serial: false);
+        var source = Path.Combine(Directory.CreateTempSubdirectory("ExpzipDuplicateEntrySource").FullName, "added.txt");
+        File.WriteAllText(source, "added");
+        try
+        {
+            Assert.Equal(1, ZipArchiveWriter.Add(zip, [source], string.Empty, replaceExisting: true, null, CancellationToken.None).Added);
+        }
+        finally
+        {
+            Directory.Delete(Path.GetDirectoryName(source)!, recursive: true);
+        }
+
+        ZipComment.Write(zip, "comment");
+
+        using var archive = ZipFile.OpenRead(zip);
+        Assert.Equal(["added.txt", "docs/a.txt", "dup.txt", "dup.txt", "top.txt"], archive.Entries.Select(static e => e.FullName).Order());
+        Assert.Equal("comment", archive.Comment);
     }
 
     private void Run(string operation, string zip)

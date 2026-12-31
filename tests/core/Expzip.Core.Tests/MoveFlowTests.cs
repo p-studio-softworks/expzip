@@ -214,7 +214,7 @@ public sealed class MoveFlowTests : IDisposable
                 ("d/x.txt|d/X.txt|e/keep.txt", "d*>e/d"), // 大文字と小文字だけが違う名前が両方あるフォルダー
                 ("e|e/f.txt|top.txt", "top.txt>e/top.txt")); // 動かさないファイルとフォルダーが、もともと同じ名前
 
-            // パスワードの要らない書庫は、書き換えを始めるところ (SharpZipLib) で止まるので、パスワード付きの書庫だけで確かめる
+            // パスワードの要らない書庫は、書き換えを始める前に別の理由で止まる (DuplicateEntryTests) ので、パスワード付きの書庫だけで確かめる
             foreach (var (entries, changes) in Duplicated)
             {
                 data.Add(entries, changes, true);

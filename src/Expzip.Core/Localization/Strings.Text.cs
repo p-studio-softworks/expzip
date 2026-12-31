@@ -2494,6 +2494,11 @@ internal static partial class Strings
         "書庫の中の同じフォルダーに、同じ名前の項目が 2 個できてしまいます。",
         "The same folder in the archive would then contain two items with the same name.");
 
+    /// <summary>書庫に同じ名前の項目がもともと 2 個あり、書き換えを始められない (#570)。</summary>
+    public static string DuplicateEntries => Pick(
+        "この書庫には、同じフォルダーに同じ名前の項目が 2 個以上あるため、書き換えられません。",
+        "This archive cannot be changed because a folder in it contains two or more items with the same name.");
+
     public static string Moving(int done) => Pick(
         $"移動しています… ({done:N0} 個)", $"Moving… ({done:N0})");
 
@@ -3952,6 +3957,9 @@ internal static partial class Strings
 
             // 付け替えると、同じフォルダーに同じ名前の項目が 2 個できてしまう (#570)
             Expzip.Archives.NameCollisionException => NameCollision,
+
+            // 同じ名前の項目がもともと 2 個あり、書き換えを始められない (#570)
+            Expzip.Archives.DuplicateEntryException => DuplicateEntries,
 
             // IOException の HResult で選ぶ行より前に置く (#438)
             Expzip.Archives.WrongPasswordException => WrongPasswordItem,
