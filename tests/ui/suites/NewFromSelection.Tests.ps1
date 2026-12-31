@@ -145,10 +145,11 @@ if (Test-Path $made) {
 Check '中の書庫のタブのすぐ右に開く' ((Tab-Order $app) -eq '元.zip, 中.zip, x.zip, 別.zip') (Tab-Order $app)
 Stop-Expzip $app
 
-Section '同じ名前のファイルとフォルダーを両方選ぶと作らない (#427)'
+Section '同じ名前のファイルとフォルダーを両方選ぶと作らない (#427、#570)'
 # フォルダー a、その下の a/x.txt、同じ名前のファイル a の順に入った 7z。7z のフォルダーの名前は末尾に / が無く、ファイルと同じ名前になる。
 # Windows には 7z を作る標準のツールが無いので、Core のテストの SevenZipSample で作っておいたものを使う
-# (new SevenZipSample().Folder("a").File("a/x.txt", "X").File("a", "FILE"))。取り出すとフォルダー a が先にできて、ファイル a が入らない
+# (new SevenZipSample().Folder("a").File("a/x.txt", "X").File("a", "FILE"))。
+# 選んだ項目どうしに同じ名前があるので、保存先を尋ねる前に断る (#570)。取り出したあとの重なり (#427) は Core のテストで確かめる
 $nested = Join-Path $script:Work 'same_name_nested.7z'
 Copy-Item (Join-Path $PSScriptRoot '..\fixtures\same_name_nested.7z') $nested
 $app = Start-Expzip @($nested)
@@ -156,17 +157,40 @@ $app = Start-Expzip @($nested)
 Select-Row $app 'a' | Out-Null
 Send-Keys $app '^a'
 Check 'メニューから作る' (Open-NewArchiveFromSelection $app)
-Check '保存先を決める' (Complete-FileDialog $app $dialogTitle 'nested.zip')
 $box = Find-MessageBox $app 10000
 Check '作らずに知らせる' ($null -ne $box)
 if ($box) {
-    # 見出しの名前は、作ろうとした新しい書庫。取り出し元の書庫の名前ではない (#437)
-    $expected = "nested.zip を作成できませんでした。`n`nほかの項目と同じ名前になる項目があるため、次の 1 個を入れられません。`n  a (ファイル)"
+    $expected = "新しい書庫に入れる項目の中に、同じ名前の項目があります。`n`n  a`n`n別々の書庫に入れるか、名前を変更してから作成してください。"
     Check '文言' (($box.Text -replace "`r", '') -eq $expected) $box.Text
     Close-MessageBox $box 'OK'
 }
+Check '保存先を尋ねない' ($null -eq (Find-Window $app $dialogTitle 2000))
 Wait-Idle $app
 Check '書庫はできない' (-not (Test-Path (Join-Path $script:Work 'nested.zip')))
+Check 'タブは増えない' ((Get-Tabs $app).Count -eq 1) (Tab-Order $app)
+Stop-Expzip $app
+
+Section '検索の結果で別々のフォルダーの同じ名前を選ぶと作らない (#570)'
+# どれも新しい書庫のいちばん上に来るので、a/x.txt と b/x.txt は同じ x.txt になる
+$searched = New-TestZip (Join-Path $script:Work 'search-same.zip') ([ordered]@{
+    'a/x.txt' = 'a-x'; 'b/x.txt' = 'b-x'; 'c/keep.txt' = 'keep'
+})
+$app = Start-Expzip @($searched)
+Send-Keys $app '^f'
+Send-Keys $app 'x.txt'
+Wait-Until { (Get-RowNames $app).Count -eq 2 } | Out-Null
+Check '検索の結果に 2 個出る' (((Get-RowNames $app) -join ', ') -eq 'x.txt, x.txt') ((Get-RowNames $app) -join ', ')
+Select-Row $app 'x.txt' | Out-Null
+Send-Keys $app '^a'
+Check 'メニューから作る' (Open-NewArchiveFromSelection $app)
+$box = Find-MessageBox $app 10000
+Check '作らずに知らせる' ($null -ne $box)
+if ($box) {
+    $expected = "新しい書庫に入れる項目の中に、同じ名前の項目があります。`n`n  x.txt`n`n別々の書庫に入れるか、名前を変更してから作成してください。"
+    Check '文言' (($box.Text -replace "`r", '') -eq $expected) $box.Text
+    Close-MessageBox $box 'OK'
+}
+Check '保存先を尋ねない' ($null -eq (Find-Window $app $dialogTitle 2000))
 Check 'タブは増えない' ((Get-Tabs $app).Count -eq 1) (Tab-Order $app)
 Stop-Expzip $app
 

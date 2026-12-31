@@ -80,6 +80,25 @@ Check '取りやめられる' (Cancel-FileDialog $app $dialogTitle)
 Check 'タブは増えない' ((Get-Tabs $app).Count -eq 0) (Get-Tabs $app).Count
 Check '書庫はできない' (-not (Test-Path (Join-Path $script:Work '束.zip')))
 
+Section '別々のフォルダーの同じ名前を落とすと作らない (#570)'
+$sameA = Join-Path $script:Work '同じ名前\A\x.txt'
+$sameB = Join-Path $script:Work '同じ名前\B\x.txt'
+foreach ($path in $sameA, $sameB) {
+    New-Item -ItemType Directory -Force -Path (Split-Path $path) | Out-Null
+    Set-Content -Path $path -Value $path -Encoding UTF8
+}
+Focus-App $app
+Invoke-Drop @($sameA, $sameB) $center.X $center.Y | Out-Null
+$box = Find-MessageBox $app
+$sameNamesRefused = "新しい書庫に入れる項目の中に、同じ名前の項目があります。`n`n  x.txt`n`n別々の書庫に入れるか、名前を変更してから作成してください。"
+Check '作るかを尋ねる前に断る' ($box -and $box.Text -eq $sameNamesRefused) $(if ($box) { $box.Text } else { '出ない' })
+if ($box) {
+    Check 'OK だけで答える' (($box.Buttons -join ',') -eq 'OK') ($box.Buttons -join ', ')
+    Close-MessageBox $box 'OK'
+}
+Check '保存先を尋ねない' ($null -eq (Find-Window $app $dialogTitle 2000))
+Check 'タブは増えない' ((Get-Tabs $app).Count -eq 0) (Get-Tabs $app).Count
+
 Section 'ファイルを 1 個落とす'
 Focus-App $app
 Invoke-Drop @($memo) $center.X $center.Y | Out-Null

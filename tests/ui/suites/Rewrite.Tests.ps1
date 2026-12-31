@@ -1,6 +1,6 @@
 ﻿# 書庫の書き換えで、断るとき・尋ねるとき・結果を知らせるときの文と順 (#552)
-# 移動先に同じ名前があるとき、移す項目どうしに同じ名前があるとき (#570)、追加で同じ名前があるときの答え方、
-# 追加の結果のダイアログ、パスワードを尋ねる順
+# 移動先に同じ名前があるとき、移す項目どうしや追加する項目どうしに同じ名前があるとき (#570)、
+# 同じ名前の項目がもともと 2 個ある書庫 (#570)、追加で同じ名前があるときの答え方、追加の結果のダイアログ、パスワードを尋ねる順
 . "$PSScriptRoot\..\Common.ps1"
 Start-Suite 'Rewrite'
 Set-Settings
@@ -111,6 +111,48 @@ Send-Keys $app '^a'
 Move-RowToTree $app 'x.txt' 'c'
 Check-Box $app '同じ名前を 1 回だけ挙げて断る' $sameNamesRefused 'OK' 'OK'
 Check '書庫は元のまま' ((Hash $archive) -eq $before)
+Stop-Expzip $app
+
+Section '追加する項目どうしに同じ名前がある (#570)'
+# 別々のフォルダーの x.txt と、別々のフォルダーの docs (中身の名前は重ならない) を落とす。書庫にある項目との重なりを尋ねる前に断る
+$sameFolder = Join-Path $script:Work '同じ名前'
+foreach ($relative in 'A\x.txt', 'B\x.txt', 'A\docs\f.txt', 'B\docs\g.txt') {
+    $path = Join-Path $sameFolder $relative
+    New-Item -ItemType Directory -Force -Path (Split-Path $path) | Out-Null
+    [System.IO.File]::WriteAllText($path, $relative)
+}
+$archive = New-TestZip (Join-Path $script:Work 'add-same.zip') ([ordered]@{ 'x.txt' = 'old-x'; 'keep.txt' = 'keep' })
+$before = Hash $archive
+$app = Start-Expzip @($archive)
+Drop-OnList $app @((Join-Path $sameFolder 'A\x.txt'), (Join-Path $sameFolder 'B\x.txt'))
+Check-Box $app 'ファイルどうしを断り、置き換えるかは尋ねない' (
+    "追加する項目の中に、同じ名前の項目があります。`n`n  x.txt`n`n別々のフォルダーへ追加するか、名前を変更してから追加してください。") 'OK' 'OK'
+Check 'ほかの知らせは出ない' (-not (Test-MessageBoxShown $app))
+Drop-OnList $app @((Join-Path $sameFolder 'A\docs'), (Join-Path $sameFolder 'B\docs'))
+Check-Box $app '中身の名前が重ならないフォルダーどうしも断る' (
+    "追加する項目の中に、同じ名前の項目があります。`n`n  docs`n`n別々のフォルダーへ追加するか、名前を変更してから追加してください。") 'OK' 'OK'
+Check '書庫は元のまま' ((Hash $archive) -eq $before)
+Stop-Expzip $app
+
+Section '同じ名前の項目がもともと 2 個ある書庫 (#570)'
+# ほかのツールで作った書庫。書き換えの部品が書き換えを始められないので、理由を知らせて書庫を変えない
+$duplicated = Join-Path $script:Work 'duplicated.zip'
+$stream = [System.IO.File]::Open($duplicated, 'CreateNew')
+$zip = New-Object System.IO.Compression.ZipArchive ($stream, [System.IO.Compression.ZipArchiveMode]::Create)
+try {
+    foreach ($name in 'dup.txt', 'dup.txt', 'top.txt') {
+        $writer = New-Object System.IO.StreamWriter ($zip.CreateEntry($name).Open())
+        try { $writer.Write($name) } finally { $writer.Dispose() }
+    }
+}
+finally { $zip.Dispose(); $stream.Dispose() }
+$before = Hash $duplicated
+$app = Start-Expzip @($duplicated)
+Rename-Row $app 'top.txt' 'renamed.txt' | Out-Null
+Check-Box $app '名前の変更は理由を知らせて止める' (
+    "名前を変更できませんでした。書庫の変更はありません。`n`nこの書庫には、同じフォルダーに同じ名前の項目が 2 個以上あるため、書き換えられません。") 'OK' 'OK'
+Check '書庫は元のまま' ((Hash $duplicated) -eq $before)
+Check 'Expzip は動いたまま' (-not $app.Process.HasExited)
 Stop-Expzip $app
 
 Section '名前の変更と新しいフォルダーの結果'
