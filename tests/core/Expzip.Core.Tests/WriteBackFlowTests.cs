@@ -6,7 +6,7 @@ using Expzip.Localization;
 namespace Expzip.Tests;
 
 /// <summary>
-/// 書き戻しの流れ (<see cref="WriteBackFlow"/>)。書き戻してよいか、暗号化の有無による書き方、古い名前の項目の削除、
+/// 書き戻しの流れ (<see cref="WriteBackFlow"/>)。取り出したファイルを見張るか、書き戻してよいか、保存されたときの問い、暗号化の有無による書き方、古い名前の項目の削除、
 /// 失敗したときの文、終わるときに書き戻していない編集をどうするか。画面を偽物にし、書庫は本物で確かめる。
 /// </summary>
 public sealed class WriteBackFlowTests : IDisposable
@@ -77,6 +77,59 @@ public sealed class WriteBackFlowTests : IDisposable
 
         Assert.True(target.NamesAreDefault);
         Assert.True(target.IsEditable);
+    }
+
+    // ---- 見張るか (DecideWatch) ----
+
+    [Fact]
+    public void 書き換えられる書庫から開いたファイルは見張る()
+        => Assert.Equal(
+            new WatchDecision(Watch: true, Strings.OpenedWatching("a.txt")),
+            WriteBackFlow.DecideWatch("a.txt", ArchiveFormat.Zip, isEditable: true, otherPassword: false));
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)] // 別のパスワードでも、読み取りのみのことを先に言う
+    public void 読み取りのみの書庫から開いたファイルは見張らず形式の名前を添えて知らせる(bool otherPassword)
+        => Assert.Equal(
+            new WatchDecision(Watch: false, Strings.OpenedReadOnly("a.txt", ArchiveFormats.DisplayName(ArchiveFormat.SevenZip))),
+            WriteBackFlow.DecideWatch("a.txt", ArchiveFormat.SevenZip, isEditable: false, otherPassword));
+
+    [Fact]
+    public void ほかの項目と別のパスワードで取り出したファイルは見張らない()
+        => Assert.Equal(
+            new WatchDecision(Watch: false, Strings.OpenedOtherPassword("a.txt")),
+            WriteBackFlow.DecideWatch("a.txt", ArchiveFormat.Zip, isEditable: true, otherPassword: true));
+
+    // ---- 保存されたときに尋ねる (ConfirmApply) ----
+
+    [Theory]
+    [InlineData(PromptAnswer.Yes, true)]
+    [InlineData(PromptAnswer.No, false)]
+    [InlineData(PromptAnswer.None, false)]
+    public void 書き戻せれば初めにはいを選んだ問いで反映するかを尋ねる(object answer, bool expected)
+    {
+        var (flow, prompts, _) = Make((PromptAnswer)answer);
+
+        Assert.Equal(expected, flow.ConfirmApply(Session(), new WriteTarget(NamesAreDefault: true, IsEditable: true)));
+        Assert.Equal(
+            (Strings.ConfirmApplyEdit("docs/a.txt"), PromptButtons.YesNo, PromptIcon.Question, PromptAnswer.Yes),
+            Assert.Single(prompts.Asked));
+    }
+
+    [Theory]
+    [InlineData(false, true, true)] // タブが閉じられている
+    [InlineData(true, false, true)] // 名前の読み方を選び直している
+    [InlineData(true, true, false)] // 読み取りのみ
+    public void 書き戻せなければ理由だけを知らせて反映するかは尋ねない(bool isOpen, bool namesAreDefault, bool isEditable)
+    {
+        var (flow, prompts, _) = Make(PromptAnswer.Ok);
+
+        Assert.False(flow.ConfirmApply(Session(), isOpen ? new WriteTarget(namesAreDefault, isEditable) : null));
+
+        var asked = Assert.Single(prompts.Asked);
+        Assert.Equal(PromptButtons.Ok, asked.Buttons);
+        Assert.NotEqual(Strings.ConfirmApplyEdit("docs/a.txt"), asked.Message);
     }
 
     // ---- 書き方 (Write) ----

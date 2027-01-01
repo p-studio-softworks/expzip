@@ -4064,17 +4064,12 @@ public partial class MainWindow : Window, IPasswordPrompts, IUserPrompts
     /// <returns>開けたときにステータスバーへ出す文。見張るかどうかで変わる。</returns>
     private string StartEditing(ArchiveEntry entry, string target, string directory)
     {
-        // 書き戻せない形式では見張らない。尋ねても応えられない (#19)
-        if (Contents is not { IsEditable: true })
+        // 別のパスワードで取り出したことは、開き直して取り出しを省いたときも覚えている (#438)
+        var decision = WriteBackFlow.DecideWatch(
+            entry.Name, Contents!.Format, Contents.IsEditable, otherPassword: _otherPasswordTemps.Contains(target));
+        if (!decision.Watch)
         {
-            return Strings.OpenedReadOnly(
-                entry.Name, ArchiveFormats.DisplayName(Contents!.Format));
-        }
-
-        // 書庫のほかの項目と別のパスワードで取り出したものは見張らない (#438)。開き直して取り出しを省いたときも同じ
-        if (_otherPasswordTemps.Contains(target))
-        {
-            return Strings.OpenedOtherPassword(entry.Name);
+            return decision.Status;
         }
 
         _edits.Add(new EditSession(Contents.FilePath, entry, target, ParentFolderOf(entry.FullPath)));
@@ -4090,7 +4085,7 @@ public partial class MainWindow : Window, IPasswordPrompts, IUserPrompts
         }
 
         _editWatch.Start();
-        return Strings.OpenedWatching(entry.Name);
+        return decision.Status;
     }
 
     /// <summary>書庫内のパスから、その親フォルダのパスを取り出す。</summary>
@@ -4121,17 +4116,7 @@ public partial class MainWindow : Window, IPasswordPrompts, IUserPrompts
         _askingAboutEdit = true;
         try
         {
-            if (!TryEnsureArchiveOpenForEdit(changed, out _))
-            {
-                return;
-            }
-
-            var answer = MessageBox.Show(
-                this,
-                Strings.ConfirmApplyEdit(changed.EntryPath),
-                AppName, MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.Yes);
-
-            if (answer == MessageBoxResult.Yes)
+            if (WriteBackFlow.ConfirmApply(changed, WriteTargetOf(FindEditTab(changed))))
             {
                 await ApplyEditAsync(changed);
             }
@@ -4148,11 +4133,17 @@ public partial class MainWindow : Window, IPasswordPrompts, IUserPrompts
     /// </summary>
     private bool TryEnsureArchiveOpenForEdit(EditSession session, out ArchiveTab? open)
     {
-        open = _tabs.FirstOrDefault(
+        open = FindEditTab(session);
+        return WriteBackFlow.CanWriteBack(session, WriteTargetOf(open));
+    }
+
+    /// <summary>書き戻す先の書庫のタブ。開いていなければ <see langword="null"/>。</summary>
+    private ArchiveTab? FindEditTab(EditSession session)
+        => _tabs.FirstOrDefault(
             t => string.Equals(t.FilePath, session.ArchivePath, StringComparison.OrdinalIgnoreCase));
 
-        return WriteBackFlow.CanWriteBack(session, open is null ? null : WriteTarget.From(open.Contents));
-    }
+    private static WriteTarget? WriteTargetOf(ArchiveTab? tab)
+        => tab is null ? null : WriteTarget.From(tab.Contents);
 
     /// <summary>
     /// 外で書き換えられたまま未再読込の背景タブを、書き戻し前に最新状態へ読み直す (#463)。

@@ -6,17 +6,53 @@ namespace Expzip.Flows;
 /// <summary>
 /// 書庫の中のファイルを取り出して編集したものを、書庫へ書き戻す流れ (#16、#30、#442、#463)。
 /// 外のアプリで編集したファイルの書き戻しも、中の書庫の保存も、ここを通る。
-/// 書き戻してよいかを決め、暗号化の有無で書き方を選び、古い名前の項目を消し、失敗したときの文を作る。
+/// 取り出したファイルを見張るかを決め、保存されたら書き戻してよいかを確かめて尋ね、
+/// 暗号化の有無で書き方を選び、古い名前の項目を消し、失敗したときの文を作る。
 /// 終わるときに、書き戻していない編集をどうするかも尋ねる。
 /// </summary>
 /// <remarks>
 /// 画面に依存しない。尋ねることと知らせることは <see cref="IUserPrompts"/> に頼む。
-/// 書き戻す前の読み直し、パスワードの用意、作業中の扱い、元に戻すの記録、進み具合と中断、書き込みを待つ (await) のは画面が受け持つ。
+/// 保存されたかの見張り、書き戻す前の読み直し、パスワードの用意、作業中の扱い、元に戻すの記録、進み具合と中断、書き込みを待つ (await) のは画面が受け持つ。
 /// </remarks>
 /// <param name="passwords">覚えているパスワード。</param>
 /// <param name="prompts">画面に頼むこと。</param>
 internal sealed class WriteBackFlow(PasswordMemory passwords, IUserPrompts prompts)
 {
+    /// <summary>取り出して外のアプリで開いたファイルを、保存されるまで見張るかを決める。</summary>
+    /// <param name="name">開いたファイルの名前。</param>
+    /// <param name="format">書庫の形式。</param>
+    /// <param name="isEditable">書き換えられる書庫か。</param>
+    /// <param name="otherPassword">書庫のほかの項目と別のパスワードで取り出したか。</param>
+    public static WatchDecision DecideWatch(string name, ArchiveFormat format, bool isEditable, bool otherPassword)
+    {
+        // 書き戻せない形式では見張らない。尋ねても応えられない (#19)
+        if (!isEditable)
+        {
+            return new WatchDecision(Watch: false, Strings.OpenedReadOnly(name, ArchiveFormats.DisplayName(format)));
+        }
+
+        // 書庫のほかの項目と別のパスワードで取り出したものは見張らない (#438)
+        if (otherPassword)
+        {
+            return new WatchDecision(Watch: false, Strings.OpenedOtherPassword(name));
+        }
+
+        return new WatchDecision(Watch: true, Strings.OpenedWatching(name));
+    }
+
+    /// <summary>
+    /// 保存された編集を、書庫に反映するかを尋ねる (#16)。
+    /// 書き戻せるかを先に確かめ、書き戻せなければ理由だけを知らせて尋ねない (#463)。
+    /// </summary>
+    /// <param name="session">保存された編集。</param>
+    /// <param name="open">書き戻す先の書庫のタブ。開いていなければ <see langword="null"/>。</param>
+    /// <returns>反映するなら true。</returns>
+    public bool ConfirmApply(EditSession session, WriteTarget? open)
+        => CanWriteBack(session, open)
+            && prompts.Ask(
+                Strings.ConfirmApplyEdit(session.EntryPath), PromptButtons.YesNo, PromptIcon.Question, PromptAnswer.Yes)
+                == PromptAnswer.Yes;
+
     /// <summary>
     /// 書き戻す先の書庫のタブが開いていて書き換えられるかを確かめる (#463)。
     /// タブが閉じられている、名前の読み方を選び直している、または読み取りのみなら、理由を知らせて false を返す。
@@ -225,6 +261,11 @@ internal readonly record struct WriteTarget(bool NamesAreDefault, bool IsEditabl
     /// <param name="contents">開いている書庫の中身。</param>
     public static WriteTarget From(ArchiveContents contents) => new(contents.Names.IsDefault, contents.IsEditable);
 }
+
+/// <summary>取り出したファイルを開いたときに決めたこと。</summary>
+/// <param name="Watch">保存されるまで見張るか。</param>
+/// <param name="Status">開けたときにステータスバーに出す文。</param>
+internal readonly record struct WatchDecision(bool Watch, string Status);
 
 /// <summary>書き戻しの書き換えの結果から決めたこと。</summary>
 /// <param name="CancelledStatus">中断したときにステータスバーに出す文。中断していなければ <see langword="null"/>。</param>
