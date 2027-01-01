@@ -247,4 +247,55 @@ if ($temp463) {
 }
 Stop-Expzip $app -Force
 
+# 閉じた直後のメモ帳がまだファイルを開いていることがあるので、書けるまで待つ
+function Save-Edited([string]$Path, [string]$Text) {
+    $saved = Wait-Until -TimeoutMs 10000 {
+        try { [System.IO.File]::WriteAllText($Path, $Text); $true } catch [System.IO.IOException] { $false }
+    }
+    Check '外で書き換える' ([bool]$saved)
+}
+
+Section '外で編集したファイルの保存を尋ねる (#552)'
+$watched = New-TestZip (Join-Path $script:Work 'watched.zip') ([ordered]@{ 'docs/a.txt' = 'old' })
+$beforeWatched = [System.IO.File]::ReadAllBytes($watched)
+$app = Start-Expzip @($watched)
+Select-Row $app 'docs' | Out-Null
+Send-Keys $app '{ENTER}'
+Wait-Idle $app
+$notepads = @(Get-Process notepad -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
+Select-Row $app 'a.txt' | Out-Null
+Check 'a.txt を開く' (Invoke-Menu $app '開く')
+Wait-Idle $app
+Check '見張ると知らせる' ((Get-Status $app) -eq 'a.txt を開きました。保存すると、書庫に反映するか確認します') (Get-Status $app)
+Stop-NewNotepads $notepads
+$tempWatched = Find-Temp 'a.txt'
+Save-Edited $tempWatched.FullName 'edited'
+$question = "docs/a.txt`n`n変更されました。書庫に反映しますか?`n「いいえ」を選んでも変更内容は保持しています。Expzip の終了時に再度確認します。"
+$box = Find-MessageBox $app 10000
+Check '反映するかを尋ねる' ($box -and $box.Text -eq $question) $(if ($box) { $box.Text })
+Check '答えは はい と いいえ' ($box -and ($box.Buttons -join ',') -eq 'はい(Y),いいえ(N)') $(if ($box) { $box.Buttons -join ',' })
+if ($box) { Close-MessageBox $box 'いいえ(N)' }
+Check 'いいえなら書庫は元のまま' (Test-SameBytes $beforeWatched $watched)
+Check '同じ変更を尋ね直さない' ($null -eq (Find-MessageBox $app 2500))
+Save-Edited $tempWatched.FullName 'edited again'
+$box = Find-MessageBox $app 10000
+Check 'もう一度保存すると尋ねる' ($box -and $box.Text -eq $question) $(if ($box) { $box.Text })
+if ($box) { Close-MessageBox $box 'はい(Y)' }
+Wait-Idle $app
+Check 'はいなら書庫に入る' (-not (Test-SameBytes $beforeWatched $watched))
+Stop-Expzip $app -Force
+
+Section '読み取りのみの形式から開いたファイルは見張らない (#19)'
+$readOnly = Join-Path $script:Work 'readonly.7z'
+Copy-Item (Join-Path $PSScriptRoot '..\fixtures\ok_folder_crc.7z') $readOnly
+$app = Start-Expzip @($readOnly)
+$notepads = @(Get-Process notepad -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
+Select-Row $app 'a.txt' | Out-Null
+Check '開く' (Invoke-Menu $app '開く')
+Wait-Idle $app
+Check '書き換えても更新されないと知らせる' (
+    (Get-Status $app) -eq "a.txt を開きました (7z は読み取りのみのため、書き換えても書庫は更新されません)") (Get-Status $app)
+Stop-NewNotepads $notepads
+Stop-Expzip $app -Force
+
 Complete-Suite

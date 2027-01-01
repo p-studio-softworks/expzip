@@ -221,6 +221,22 @@ try {
 finally { $holder.Dispose() }
 $names = Get-ZipNames $archive
 Check 'ほかのファイルは入る' ($names -contains 'ok.txt' -and $names -notcontains 'busy.txt') ($names -join ', ')
+Check '読み直したあとは、追加したことを言わない' ((Get-Status $app) -notmatch '追加') (Get-Status $app)
+
+Section '使用中で追加できない'
+# ほかのプログラムが、読むことだけを許して書庫を開いている
+$before = Hash $archive
+$opened = Get-Status $app
+$late = New-Source 'late.txt' 'late'
+$holder = [System.IO.File]::Open($archive, 'Open', 'Read', 'Read')
+try {
+    Drop-OnList $app @($late)
+    Check-Box $app '追加できないと知らせる' (
+        "書庫に追加できませんでした。書庫の変更はありません。`n`n$archive は、ほかのプログラムが使用中のためアクセスできません。") 'OK' 'OK'
+}
+finally { $holder.Dispose() }
+Check '書庫は元のまま' ((Hash $archive) -eq $before)
+Check '失敗しても読み直し、開いたときの知らせに戻る' ((Get-Status $app) -eq $opened) "$(Get-Status $app) / $opened"
 Stop-Expzip $app
 
 # どの操作でも初めにパスワードを尋ねるよう、操作ごとに起動し直す (開いている間は覚えている)
