@@ -3665,6 +3665,11 @@ public partial class MainWindow : Window, IPasswordPrompts, IUserPrompts
         }
     }
 
+    /// <summary>追加の流れ。書庫にある項目との重なりと、置き換えるか、書き方、失敗の文を決める。尋ねること、知らせること、待つことは、この画面が受け持つ。</summary>
+    private AddFlow AddFlow => _addFlow ??= new AddFlow(_passwords, this);
+
+    private AddFlow? _addFlow;
+
     /// <summary>ディスク上のファイルやフォルダを、いま表示しているフォルダに追加する。</summary>
     private async Task AddToArchiveAsync(IReadOnlyList<string> sourcePaths)
     {
@@ -3693,9 +3698,7 @@ public partial class MainWindow : Window, IPasswordPrompts, IUserPrompts
         var archivePath = Contents.FilePath;
         var destinationFolder = CurrentFolder?.FullPath ?? string.Empty;
 
-        // 同名のエントリがある場合だけ確認を出す。無用な確認は挟まない
-        var replaceExisting = true;
-        List<string> conflicts;
+        IReadOnlyList<string> conflicts;
 
         // 下見でもフォルダーをたどる。大きなフォルダーでは時間がかかるので、画面を止めず、中止もできるようにする (#366)
         using (var looking = new CancellationTokenSource())
@@ -3704,7 +3707,9 @@ public partial class MainWindow : Window, IPasswordPrompts, IUserPrompts
             SetBusy(true);
             try
             {
-                conflicts = await FindConflictsAsync(sourcePaths, destinationFolder, looking.Token);
+                var existing = AddFlow.PathsIn(Contents.Root);
+                conflicts = await Task.Run(
+                    () => AddFlow.FindConflicts(existing, sourcePaths, destinationFolder, looking.Token), looking.Token);
             }
             catch (OperationCanceledException)
             {
@@ -3714,9 +3719,7 @@ public partial class MainWindow : Window, IPasswordPrompts, IUserPrompts
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
                 MessageBox.Show(
-                    this,
-                    Strings.AddFailed(Strings.Reason(ex)),
-                    AppName, MessageBoxButton.OK, MessageBoxImage.Warning);
+                    this, AddFlow.LookFailed(ex), AppName, MessageBoxButton.OK, MessageBoxImage.Warning);
                 return;
             }
             finally
@@ -3726,22 +3729,10 @@ public partial class MainWindow : Window, IPasswordPrompts, IUserPrompts
             }
         }
 
-        if (conflicts.Count > 0)
+        var decision = AddFlow.Decide(conflicts);
+        if (!decision.Proceed)
         {
-            var preview = string.Join(Environment.NewLine, conflicts.Take(5).Select(static c => "  " + c));
-            var more = conflicts.Count > 5 ? Strings.More(conflicts.Count - 5) : string.Empty;
-
-            var answer = MessageBox.Show(
-                this,
-                Strings.ConfirmReplace(conflicts.Count, preview, more),
-                AppName, MessageBoxButton.YesNoCancel, MessageBoxImage.Question);
-
-            if (answer == MessageBoxResult.Cancel)
-            {
-                return;
-            }
-
-            replaceExisting = answer == MessageBoxResult.Yes;
+            return;
         }
 
         using var cancellation = new CancellationTokenSource();
@@ -3765,24 +3756,17 @@ public partial class MainWindow : Window, IPasswordPrompts, IUserPrompts
         var undo = await BeginUndoAsync(archivePath, UndoKind.Add);
         try
         {
-            var result = await Task.Run(() => password is null
-                ? ZipArchiveWriter.Add(
-                    archivePath, sourcePaths, destinationFolder, replaceExisting,
-                    progress, cancellation.Token)
-                : ZipEncryptedWriter.Add(
-                    archivePath, sourcePaths, destinationFolder, replaceExisting, password,
-                    progress, cancellation.Token));
+            var result = await Task.Run(() => AddFlow.Write(
+                archivePath, sourcePaths, destinationFolder, decision.ReplaceExisting, password,
+                progress, cancellation.Token));
 
             ShowAddResult(result);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException
                                    or NotSupportedException or NotImplementedException)
         {
-            _passwords.ForgetAfterRewrite(ex, archivePath);
             MessageBox.Show(
-                this,
-                Strings.AddFailed(Strings.Reason(ex)),
-                AppName, MessageBoxButton.OK, MessageBoxImage.Warning);
+                this, AddFlow.Failed(archivePath, ex), AppName, MessageBoxButton.OK, MessageBoxImage.Warning);
         }
         finally
         {
@@ -3811,38 +3795,6 @@ public partial class MainWindow : Window, IPasswordPrompts, IUserPrompts
         if (report.Dialog is { } message)
         {
             MessageBox.Show(this, message, AppName, MessageBoxButton.OK, ToImage(report.Icon));
-        }
-    }
-
-    /// <summary>追加しようとしている名前のうち、書庫内に既にあるものを返す。</summary>
-    private async Task<List<string>> FindConflictsAsync(
-        IReadOnlyList<string> sourcePaths, string destinationFolder, CancellationToken cancellationToken)
-    {
-        if (Contents is null)
-        {
-            return [];
-        }
-
-        var existing = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        CollectPaths(Contents.Root, existing);
-
-        var planned = await Task.Run(
-            () => ZipArchiveWriter.PlanEntryNames(sourcePaths, destinationFolder, cancellationToken), cancellationToken);
-
-        return planned.Where(name => existing.Contains(name.TrimEnd('/'))).ToList();
-    }
-
-    private static void CollectPaths(ArchiveFolder folder, HashSet<string> into)
-    {
-        foreach (var file in folder.Files)
-        {
-            into.Add(file.FullPath);
-        }
-
-        foreach (var child in folder.Folders)
-        {
-            into.Add(child.FullPath);
-            CollectPaths(child, into);
         }
     }
 
