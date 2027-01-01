@@ -5231,7 +5231,7 @@ public partial class MainWindow : Window, IPasswordPrompts, IUserPrompts
             .Select(static r => r.Folder is not null ? r.Folder.FullPath : r.Entry!.FullPath)
             .ToList();
         var totalBytes = MeasureSelectedBytes(contents.Root, names);
-        var byteLimit = DragOutByteLimit;
+        var limit = new DragLimit(DragOutFileLimit, DragOutByteLimit);
         var fileCount = CountFiles(rowsCopy);
         var archiveLabel = Path.GetFileNameWithoutExtension(contents.FilePath);
         var knownPassword = _passwords.Get(contents.FilePath);
@@ -5379,22 +5379,9 @@ public partial class MainWindow : Window, IPasswordPrompts, IUserPrompts
             else
             {
                 // 非対応受け側（同期ドロップ）: 上限チェックと未記憶パスワードの安全停止 (#494)
-                if (names.Count > DragOutFileLimit || totalBytes > byteLimit)
+                if (DragResultFlow.CheckLimit(limit, names.Count, totalBytes) is { } tooLarge)
                 {
-                    RunOnUiAsync(() =>
-                    {
-                        if (_closeWhenIdle)
-                        {
-                            return;
-                        }
-
-                        MessageBox.Show(
-                            this,
-                            Strings.DragTooLarge(
-                                DragOutFileLimit, byteLimit / 1024 / 1024,
-                                names.Count, totalBytes / 1024 / 1024),
-                            AppName, MessageBoxButton.OK, MessageBoxImage.Information);
-                    });
+                    RunOnUiAsync(() => ShowDragReport(tooLarge, contents));
                     return new AsyncDragMaterializeResult(false, []);
                 }
 
@@ -5436,11 +5423,7 @@ public partial class MainWindow : Window, IPasswordPrompts, IUserPrompts
                         return;
                     }
 
-                    ShowIdleStatus();
-                    MessageBox.Show(
-                        this,
-                        Strings.DragExtractFailed(Strings.TempUnavailable),
-                        AppName, MessageBoxButton.OK, MessageBoxImage.Warning);
+                    ShowDragReport(DragResultFlow.NoTempFolder(), contents);
                 });
                 return new AsyncDragMaterializeResult(false, []);
             }
@@ -5510,7 +5493,7 @@ public partial class MainWindow : Window, IPasswordPrompts, IUserPrompts
                 else
                 {
                     // 非対応受け側ではヘッダーサイズ偽装も含めて実展開量の上限を厳密に監視する (#494)
-                    using var budget = CancellableCopy.LimitOutput(byteLimit);
+                    using var budget = CancellableCopy.LimitOutput(limit.Bytes);
                     var zone = MarkOfTheWeb.TryReadArchive(contents.FilePath, contents.Format);
                     extracted = ArchiveExtractor.Extract(
                         contents.FilePath, contents.Format, contents.Names, names, actualDirectory,
@@ -5567,45 +5550,22 @@ public partial class MainWindow : Window, IPasswordPrompts, IUserPrompts
                 return new AsyncDragMaterializeResult(false, []);
             }
 
-            if (exceededSyncLimit)
+            // 取り出したものを渡さずに片付け、画面のスレッドに戻って知らせる
+            AsyncDragMaterializeResult StopWith(DragReport report)
             {
                 CleanupActualDirectory();
-                var reportedMb = Math.Max(totalBytes, byteLimit + 1024L * 1024L) / 1024 / 1024;
-                RunOnUiAsync(() =>
-                {
-                    if (_closeWhenIdle)
-                    {
-                        return;
-                    }
-
-                    MessageBox.Show(
-                        this,
-                        Strings.DragTooLarge(
-                            DragOutFileLimit, byteLimit / 1024 / 1024,
-                            names.Count, reportedMb),
-                        AppName, MessageBoxButton.OK, MessageBoxImage.Information);
-                });
+                RunOnUiAsync(() => ShowDragReport(report, contents));
                 return new AsyncDragMaterializeResult(false, []);
+            }
+
+            if (exceededSyncLimit)
+            {
+                return StopWith(DragResultFlow.Exceeded(limit, names.Count, totalBytes));
             }
 
             if (extractError is not null)
             {
-                CleanupActualDirectory();
-                var reason = Strings.Reason(extractError);
-                RunOnUiAsync(() =>
-                {
-                    if (_closeWhenIdle)
-                    {
-                        return;
-                    }
-
-                    ShowIdleStatus();
-                    MessageBox.Show(
-                        this,
-                        Strings.DragExtractFailed(reason),
-                        AppName, MessageBoxButton.OK, MessageBoxImage.Warning);
-                });
-                return new AsyncDragMaterializeResult(false, []);
+                return StopWith(DragResultFlow.Failed(extractError));
             }
 
             // パスワードが違う項目があれば、中止された場合も含めて次の操作で尋ね直す (#438、#445)
@@ -5614,68 +5574,10 @@ public partial class MainWindow : Window, IPasswordPrompts, IUserPrompts
                 RunOnUiAsync(() => _passwords.ForgetIf(true, contents.FilePath));
             }
 
-            if (extracted is null || extracted.Cancelled)
+            var report = DragResultFlow.Judge(extracted);
+            if (extracted is null || report.Next != DragNext.Deliver)
             {
-                CleanupActualDirectory();
-                RunOnUiAsync(() =>
-                {
-                    if (!IsBusy && ReferenceEquals(Contents, contents))
-                    {
-                        StatusMessage.Text = Strings.DragCancelled;
-                    }
-                });
-                return new AsyncDragMaterializeResult(false, []);
-            }
-
-            // 毎回新しい空の一時フォルダーなので、SkippedItems / NotReplaced は書庫内の同名衝突 (#427、#435)
-            var collided = ExtractMessages.CollidedItems(extracted, withSkipped: true);
-            if (collided.Count > 0)
-            {
-                CleanupActualDirectory();
-                var preview = string.Join(Environment.NewLine, collided.Take(5).Select(static n => "  " + n));
-                var more = collided.Count > 5 ? Strings.More(collided.Count - 5) : string.Empty;
-                RunOnUiAsync(() =>
-                {
-                    if (_closeWhenIdle)
-                    {
-                        return;
-                    }
-
-                    if (!IsBusy && ReferenceEquals(Contents, contents))
-                    {
-                        StatusMessage.Text = Strings.DragCannotStart;
-                    }
-
-                    MessageBox.Show(
-                        this,
-                        Strings.DragSameTarget(preview, more),
-                        AppName, MessageBoxButton.OK, MessageBoxImage.Warning);
-                });
-                return new AsyncDragMaterializeResult(false, []);
-            }
-
-            if (extracted.Rejected.Count > 0 || extracted.FailedExceptLinks().Count > 0)
-            {
-                CleanupActualDirectory();
-                var notExtracted = ExtractMessages.DescribeNotExtracted(extracted, extracted.FailedExceptLinks());
-                RunOnUiAsync(() =>
-                {
-                    if (_closeWhenIdle)
-                    {
-                        return;
-                    }
-
-                    if (!IsBusy && ReferenceEquals(Contents, contents))
-                    {
-                        StatusMessage.Text = Strings.DragCannotStart;
-                    }
-
-                    MessageBox.Show(
-                        this,
-                        Strings.DragNotExtracted(notExtracted),
-                        AppName, MessageBoxButton.OK, MessageBoxImage.Warning);
-                });
-                return new AsyncDragMaterializeResult(false, []);
+                return StopWith(report);
             }
 
             var paths = rowsCopy
@@ -5688,22 +5590,7 @@ public partial class MainWindow : Window, IPasswordPrompts, IUserPrompts
 
             if (paths.Length == 0)
             {
-                CleanupActualDirectory();
-                RunOnUiAsync(() =>
-                {
-                    if (_closeWhenIdle)
-                    {
-                        return;
-                    }
-
-                    if (!IsBusy && ReferenceEquals(Contents, contents))
-                    {
-                        StatusMessage.Text = Strings.DragCannotStart;
-                    }
-
-                    ShowDragLinksNotice(extracted, arrived: false);
-                });
-                return new AsyncDragMaterializeResult(false, []);
+                return StopWith(DragResultFlow.NothingToDeliver(extracted));
             }
 
             lock (completionLock)
@@ -5763,17 +5650,17 @@ public partial class MainWindow : Window, IPasswordPrompts, IUserPrompts
 
                 if (completedExtract is not null && completedCount > 0)
                 {
-                    var succeeded = hResult >= 0 && dwEffects != AsyncDragOut.DROPEFFECT_NONE;
+                    var arrival = DragResultFlow.Arrived(
+                        completedExtract, completedCount,
+                        accepted: hResult >= 0 && dwEffects != AsyncDragOut.DROPEFFECT_NONE);
                     if (!IsBusy && ReferenceEquals(Contents, contents))
                     {
-                        StatusMessage.Text = succeeded
-                            ? Strings.DragExtracted(completedCount)
-                            : Strings.DragCancelled;
+                        StatusMessage.Text = arrival.Status;
                     }
 
-                    if (succeeded && !IsBusy)
+                    if (!IsBusy)
                     {
-                        ShowDragArrivedNotices(completedExtract);
+                        ShowDragNotices(arrival.Notices);
                     }
                 }
             });
@@ -5834,20 +5721,15 @@ public partial class MainWindow : Window, IPasswordPrompts, IUserPrompts
                 }
                 else if (syncExtract is not null && syncCount > 0)
                 {
-                    if (effect == AsyncDragOut.DROPEFFECT_NONE)
+                    var accepted = effect != AsyncDragOut.DROPEFFECT_NONE;
+                    if (!accepted && syncDir is not null)
                     {
-                        if (syncDir is not null)
-                        {
-                            _ = Task.Run(() => TempWorkspace.TryDeleteTree(syncDir));
-                        }
+                        _ = Task.Run(() => TempWorkspace.TryDeleteTree(syncDir));
+                    }
 
-                        StatusMessage.Text = Strings.DragCancelled;
-                    }
-                    else
-                    {
-                        StatusMessage.Text = Strings.DragExtracted(syncCount);
-                        ShowDragArrivedNotices(syncExtract);
-                    }
+                    var arrival = DragResultFlow.Arrived(syncExtract, syncCount, accepted);
+                    StatusMessage.Text = arrival.Status;
+                    ShowDragNotices(arrival.Notices);
                 }
             }
         }
@@ -5889,55 +5771,39 @@ public partial class MainWindow : Window, IPasswordPrompts, IUserPrompts
         return totalBytes;
     }
 
-    /// <summary>
-    /// ドラッグで落とされたあとに知らせる。リンクのこと (#367) と、MotW を保存できなかったこと (#523)。
-    /// </summary>
-    /// <remarks>
-    /// MotW は、ほかの取り出しと同じく、取り出しは止めずに落とされたあとで 1 回だけ知らせる。
-    /// 一時フォルダーのファイルに付かなければ、落とした先にも付かない。
-    /// </remarks>
-    private void ShowDragArrivedNotices(ExtractResult extracted)
+    /// <summary>ドラッグで取り出したものを渡さなかったことを、<see cref="DragResultFlow"/> が決めたとおりに知らせる。画面のスレッドで呼ぶ。</summary>
+    /// <param name="report">知らせること。</param>
+    /// <param name="contents">ドラッグを始めたときに見ていた書庫。</param>
+    private void ShowDragReport(DragReport report, ArchiveContents contents)
     {
-        ShowDragLinksNotice(extracted, arrived: true);
-
-        if (extracted.MarkLost)
-        {
-            MessageBox.Show(
-                this,
-                Strings.DragMarkNotSaved,
-                AppName, MessageBoxButton.OK, MessageBoxImage.Warning);
-        }
-    }
-
-    /// <summary>
-    /// ドラッグで書庫の外へ出したあとに、リンクについて知らせる (#367)。取り出さなかったリンクと、
-    /// 落とした先でリンクではなくなっているかもしれないリンクの名前を挙げ、「展開」を案内する。
-    /// </summary>
-    /// <remarks>
-    /// ドラッグを始める前には出さない。ドラッグはボタンを押したまま動かしている間に始まるので、
-    /// その前にウィンドウを出すとドラッグが途切れる。エクスプローラーが返すコピーか移動かは、
-    /// 別のドライブへの移動やエクスプローラー以外へ落としたときに当てにならないので、どちらでも知らせる。
-    /// </remarks>
-    /// <param name="arrived">落とされたか。落とされていなければ、取り出さなかったものだけを挙げる。</param>
-    private void ShowDragLinksNotice(ExtractResult extracted, bool arrived)
-    {
-        var notTaken = extracted.LinkFailures.Select(static f => (ArchiveTreeBuilder.Trim(f.Name), f.Reason)).ToList();
-        var created = arrived ? extracted.CreatedLinks.Select(ArchiveTreeBuilder.Trim).ToList() : [];
-        if (notTaken.Count == 0 && created.Count == 0)
+        // 閉じる途中は、ダイアログもステータスバーも出さない。中止だけは、今までどおりステータスバーに出す
+        if (_closeWhenIdle && report.Next != DragNext.Cancelled)
         {
             return;
         }
 
-        static string List(IReadOnlyList<string> lines)
-            => string.Join(Environment.NewLine, lines.Take(5).Select(static l => "  " + l))
-               + (lines.Count > 5 ? Environment.NewLine + Strings.More(lines.Count - 5) : string.Empty);
+        if (report.Next == DragNext.StopAndReset)
+        {
+            ShowIdleStatus();
+        }
 
-        MessageBox.Show(
-            this,
-            Strings.DragLinksNotice(
-                notTaken.Count == 0 ? string.Empty : List(notTaken.Select(static f => $"{f.Item1}: {f.Reason}").ToList()),
-                created.Count == 0 ? string.Empty : List(created)),
-            AppName, MessageBoxButton.OK, MessageBoxImage.Information);
+        if (report.Status is { } status && !IsBusy && ReferenceEquals(Contents, contents))
+        {
+            StatusMessage.Text = status;
+        }
+
+        if (report.Notice is { } notice)
+        {
+            ShowDragNotices([notice]);
+        }
+    }
+
+    private void ShowDragNotices(IReadOnlyList<DragNotice> notices)
+    {
+        foreach (var notice in notices)
+        {
+            MessageBox.Show(this, notice.Message, AppName, MessageBoxButton.OK, ToImage(notice.Icon));
+        }
     }
 
     // ------------------------------------------------------------------ 書庫内の移動 (#43)
