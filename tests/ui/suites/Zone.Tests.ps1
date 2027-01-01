@@ -160,7 +160,7 @@ foreach ($item in $marks) {
     # 結合用のプログラム。分割ファイルの MotW を読む
     Set-Mark (Join-Path $parts 'joinmark.bin.001') $bytes
     $process = try { Start-Process $joinerExe -ArgumentList '-q' -WorkingDirectory $parts -PassThru }
-               catch { if (-not (Test-AppControlBlock $_)) { throw }; $null }
+               catch { if (-not (Test-AppControlBlock $_)) { Write-VirusError "結合: $name" $_; throw }; $null }
     if ($process) {
         $process.WaitForExit(30000) | Out-Null
         Check "結合: $name" ($process.ExitCode -eq 0 -and (Test-Same (Get-MarkBytes $joined) $want)) ((Get-MarkBytes $joined).Length)
@@ -181,7 +181,7 @@ foreach ($item in $marks) {
     $info.UseShellExecute = $false
     $info.WorkingDirectory = $script:Work
     $process = try { [System.Diagnostics.Process]::Start($info) }
-               catch { if (-not (Test-AppControlBlock $_)) { throw }; $null }
+               catch { if (-not (Test-AppControlBlock $_)) { Write-VirusError "自己解凍: $name" $_; throw }; $null }
     if ($process) {
         $process.WaitForExit(30000) | Out-Null
         $got = Join-Path $script:Work "$sfxName\one.txt"

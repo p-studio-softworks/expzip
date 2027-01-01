@@ -332,7 +332,7 @@ Check '結合用のプログラムには付かない' ($null -eq (Get-Zone (Join
 $blocked = $false
 try { $first = Invoke-Joiner }
 catch {
-    if (-not (Test-AppControlBlock $_)) { throw }
+    if (-not (Test-AppControlBlock $_)) { Write-VirusError '結合できる' $_; throw }
     $blocked = $true
     Skip '結合できる' '結合用のプログラムを Windows に止められたため、結合の項目は確かめていません'
 }

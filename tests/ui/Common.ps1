@@ -96,6 +96,9 @@ $script:ControlType = [System.Windows.Automation.ControlType]
 $script:Passed = 0
 $script:Failed = 0
 
+. "$PSScriptRoot\VirusBlock.ps1"
+$script:VirusMessage = $null
+
 # ------------------------------------------------------------------ テストの始まりと終わり
 
 function Start-Suite([string]$Name) {
@@ -157,7 +160,23 @@ function Check([string]$Label, $Ok, $Detail = '') {
         $script:Failed++
         Write-Host ("  NG   " + $Label + $suffix)
         Save-FailureShot $Label
+        Write-VirusBlock $Label "$Detail"
     }
+}
+
+# 落ちたのがウイルス対策に止められたためなら、そう記録する (#571)。失敗のまま数える。
+# 見るのは、落ちた項目の詳細、いま出ているメッセージボックス、前に読んだメッセージボックスの順
+function Write-VirusBlock([string]$Label, [string]$Detail) {
+    $text = if (Test-VirusText $Detail) { $Detail }
+            else { Find-VirusMessage $script:AppDir }
+    if (-not $text) { $text = $script:VirusMessage }
+    $script:VirusMessage = $null
+    if ($text) { Write-Host (Format-VirusBlock $Label $text) }
+}
+
+# exe を起動できなかった理由がウイルス対策なら、そう記録する (#571)。呼んだ側はこのあと throw して、失敗のまま止める
+function Write-VirusError([string]$Label, $ErrorRecord) {
+    if (Test-VirusBlock $ErrorRecord) { Write-Host (Format-VirusBlock $Label "$ErrorRecord") }
 }
 
 # 最初の NG のときの画面を撮っておく (#169)。たまにしか落ちないテストは、走らせ直すと
@@ -593,6 +612,8 @@ function Find-MessageBox($App, [int]$TimeoutMs = 10000) {
     $text = (@($parts | Where-Object { $_.Current.ClassName -eq 'Static' -and $_.Current.AutomationId -eq '65535' } |
         ForEach-Object { $_.Current.Name }) -join "`n").Replace("`r`n", "`n")
     $buttons = @($parts | Where-Object { $_.Current.ClassName -eq 'Button' })
+    # 閉じたあとで落ちても分かるように覚えておく (#571)
+    if (Test-VirusText $text) { $script:VirusMessage = $text }
     return [pscustomobject]@{
         Element = $box
         Text    = $text
