@@ -391,7 +391,7 @@ Microsoft Store 版は、Store に出すと Microsoft が署名する (仕様書
 - 取り込むパッケージの中身は、lock ファイルの SHA512 で固定する (`Directory.Build.props` の `RestoreLockedMode`、#323)。取得元は nuget.org だけにする
 - ReadyToRun に使う crossgen のパッケージは、lock ファイルに載らないので、指紋を別に控えて確かめる (`CheckCrossgenPin`、#398)
 - 配布用のビルドの前に、.NET SDK が lock ファイルと合うかを確かめ、合わなければ止める (#531)
-- 今の外部の部品は SharpCompress 0.50.12 と SharpZipLib 1.4.2。前の版にあった BouncyCastle は使っていない
+- 今の外部の部品は SharpCompress 0.51.0 と SharpZipLib 1.4.2。前の版にあった BouncyCastle は使っていない
 
 ## 4. この調査で見ていない範囲
 

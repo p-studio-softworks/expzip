@@ -75,8 +75,8 @@ internal static class ZipEntryReader
     /// SharpZipLib が読める AES の項目か (鍵長が 128・256 ビットで、方式が格納・Deflate・BZip2)。
     /// </summary>
     /// <remarks>
-    /// この項目を SharpZipLib で開けなかったとき、SharpCompress (0.50.8) で開き直して読ませない。SharpCompress は、Deflate の
-    /// 終わりの後ろにデータが付いた AES の項目で、認証の値まで読まずに読み終えることがある (#452)。開き直しが要るのは、
+    /// この項目を SharpZipLib で開けなかったとき、SharpCompress (0.51.0) で開き直して読ませない。SharpCompress は、Deflate の
+    /// 終わりの後ろにデータが付いた AES の項目で、認証の値を流れを閉じるときまで確かめないことがある (#452)。開き直しが要るのは、
     /// SharpZipLib が扱えない鍵長 (AES-192) と方式 (AES の中の LZMA など) だけ。
     /// </remarks>
     internal static bool IsReadableAes(ZipEntry entry)

@@ -8,7 +8,7 @@ using SharpCompress.Readers;
 namespace Expzip.Archives;
 
 /// <summary>
-/// 展開後の大きさが書かれていない RAR の項目 (#336)。SharpCompress 0.50.8 は、圧縮したものでも伸長し終えたところで
+/// 展開後の大きさが書かれていない RAR の項目 (#336)。SharpCompress 0.51.0 は、圧縮したものでも伸長し終えたところで
 /// 大きさが届かないとして失敗するので、読み始める前に断る (展開先のドライブを無駄に使わず、検査で桁外れの大きさを出さない)。
 /// </summary>
 /// <param name="after">

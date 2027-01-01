@@ -239,7 +239,7 @@ internal static class ArchiveLinkResolver
 
                 // 同じ名前が 2 つあれば、後ろのもの (一覧と同じ)
                 result[key] = ArchiveLinks.ReadTarget(
-                    reader.OpenEntryStream, entry.Size, entry.Crc != 0 ? entry.Crc : -1, cancellationToken, out _);
+                    () => OrderedEntryStream.OpenSevenZip(reader), entry.Size, entry.Crc ?? -1L, cancellationToken, out _);
             }
         }
         catch (Exception ex) when (ex is IOException or InvalidDataException
@@ -261,7 +261,7 @@ internal static class ArchiveLinkResolver
         var entry = archive.Entries.LastOrDefault(e => e.Key == sourceName);
         return entry is null || ArchiveLinks.SevenZipKind(entry) != SevenZipLink.Symbolic
             ? null
-            : ArchiveLinks.ReadTarget(() => entry.OpenEntryStream(), entry.Size, entry.Crc != 0 ? entry.Crc : -1,
+            : ArchiveLinks.ReadTarget(() => entry.OpenEntryStream(), entry.Size, entry.Crc ?? -1L,
                 cancellationToken, out _);
     }
 
@@ -281,7 +281,7 @@ internal static class ArchiveLinkResolver
                     return null;
                 }
 
-                // 暗号化された指す先は、SharpCompress が照合しないので、読みながら照合する (#365)
+                // 暗号化された指す先は、ほかの中身と同じく、Expzip が読みながら照合する (#365)
                 var open = item.Encrypted
                     ? RarEncryption.Opener(item, Math.Max(0, entry.Size), new RarEncryption.KeyRing(password!), entry.OpenEntryStream)
                     : entry.OpenEntryStream;

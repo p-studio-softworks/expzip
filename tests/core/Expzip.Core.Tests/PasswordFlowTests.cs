@@ -59,17 +59,6 @@ public sealed class PasswordFlowTests
     }
 
     [Fact]
-    public void RAR4で扱えないパスワードなら尋ね直すときに対応していないと言う()
-    {
-        var (flow, prompts, checks) = Make([Wrong, Right]);
-        checks.WrongResult = new PasswordCheckResult(PasswordCheck.Wrong, Rar4UnsupportedPassword: true);
-
-        Assert.Equal(Right, flow.Ensure(Archive, ArchiveFormat.Rar, NameReading.Default));
-
-        Assert.Equal(new[] { false, true }, prompts.Questions.Select(static q => q.Rar4Unsupported));
-    }
-
-    [Fact]
     public void 取り消したら使わず覚えない()
     {
         var (flow, prompts, checks) = Make([null]);

@@ -2676,8 +2676,7 @@ public partial class MainWindow : Window, IPasswordPrompts, IUserPrompts
     string? IPasswordPrompts.AskPassword(PasswordQuestion question)
     {
         var dialog = PasswordDialog.Ask(
-            this, Path.GetFileName(question.ArchivePath), question.Retry, question.MaybeDamaged, question.MaxLength,
-            question.Rar4Unsupported);
+            this, Path.GetFileName(question.ArchivePath), question.Retry, question.MaybeDamaged, question.MaxLength);
         return dialog.ShowDialog() == true ? dialog.Password : null;
     }
 

@@ -8,7 +8,7 @@ namespace Expzip.Tests;
 /// <summary>
 /// パスワード付きの RAR (中身だけを暗号化したもの) を読む (#365)。
 /// RAR5 は確かめの値で間違いを言い切れる。RAR4 と、確かめの値の無いものは、7z と同じく間違いと壊れを見分けない。
-/// SharpCompress は暗号化された項目の CRC と BLAKE2 を確かめないので、Expzip が照合して、合わない中身を残さないことも確かめる。
+/// SharpCompress は暗号化された RAR5 の項目の CRC と BLAKE2 を確かめないので、Expzip が照合して、合わない中身を残さないことも確かめる。
 /// </summary>
 [Collection(nameof(TraceCollection))]
 public sealed class RarPasswordTests : IDisposable
@@ -18,7 +18,7 @@ public sealed class RarPasswordTests : IDisposable
 
     private const string WrongPassword = "pw-365-違う-Secret";
 
-    /// <summary>RAR4 の見本のパスワード。RAR4 は ASCII のパスワードしか読めない (SharpCompress の都合。下のテストを参照)。</summary>
+    /// <summary>RAR4 の見本のパスワード。ASCII 以外の文字を含むものと長いものは、<see cref="Rar4Passwords"/> で確かめる。</summary>
     private const string Rar4Password = "pw-365-Secret";
 
     private const string Rar4WrongPassword = "pw-365-Wrong";
@@ -483,67 +483,73 @@ public sealed class RarPasswordTests : IDisposable
     /// <summary>UTF-16 で 29 文字の英数字。RAR4 で UnRAR が鍵を作る途中に列を書き換え始める長さ (#547)。</summary>
     private const string Rar4Ascii29 = "Abcdefghij0123456789KLMNOPQRS";
 
-    [Theory]
-    [InlineData("パスワード")]
-    [InlineData(Rar4Ascii29)]
-    public void RAR4でASCII以外や29文字以上のパスワードは正しくても今は読めない(string password)
+    /// <summary>入力できるいちばん長いパスワード。127 文字 (<see cref="ArchivePasswords.MaxLength"/>)。日本語も混ぜる。</summary>
+    private static readonly string Rar4Longest =
+        string.Concat(Enumerable.Repeat("長いパスワードabc", 20))[..ArchivePasswords.MaxLength];
+
+    /// <summary>RAR4 の鍵の作り方が変わるところ (ASCII 以外の文字、29 文字以上) を踏むパスワード (#547)。</summary>
+    public static TheoryData<string> Rar4Passwords() => new()
     {
-        // RAR4 の鍵はパスワードを UTF-16LE で扱い、29 文字以上では UnRAR が鍵を作る途中に列を書き換える。SharpCompress 0.50.12 (CryptKey3) は
-        // UTF-8 のバイト列を文字の番号で拾い、書き換えもなぞらないので、違う鍵になる。直ったら (#547) このテストが落ちるので、
-        // そのときに仕様書と案内を見直す
+        "パスワード",
+        "café",
+        "鍵🔑",
+        Rar4Ascii28,
+        Rar4Ascii29,
+        "とても長い日本語のパスワードを二十九文字よりも長くして確かめる",
+        Rar4Longest,
+    };
+
+    [Theory]
+    [MemberData(nameof(Rar4Passwords))]
+    public void RAR4でASCII以外や29文字以上のパスワードでも元と同じ中身になる(string password)
+    {
+        // RAR4 の鍵はパスワードを UTF-16LE で扱い、29 文字以上では UnRAR が鍵を作る途中に列を書き換える (Rar4Sample が同じ作り方をする)
         var archive = Build4(Files, password);
 
-        var check = Check(archive, password);
+        Assert.Equal(PasswordCheck.Correct, Check(archive, password).Outcome);
+        var result = Extract(archive, password);
+        AssertOk(result);
+        Assert.False(result.PasswordMismatch);
+        AssertExtracted(Files);
 
-        Assert.Equal(PasswordCheck.Wrong, check.Outcome);
-        Assert.True(check.MaybeDamaged);
-        Assert.True(check.Rar4UnsupportedPassword);
-        Assert.Empty(Directory.EnumerateFiles(Output, "*", SearchOption.AllDirectories));
-    }
-
-    [Fact]
-    public void RAR4で28文字の英数字のパスワードは読める()
-    {
-        var archive = Build4(Files, Rar4Ascii28);
-
-        Assert.Equal(PasswordCheck.Correct, Check(archive, Rar4Ascii28).Outcome);
-        var result = Extract(archive, Rar4Ascii28);
-        Assert.Empty(result.Failed);
-        foreach (var (name, data) in Files)
+        var read = new Dictionary<string, byte[]>(StringComparer.Ordinal);
+        ArchiveContentReader.Visit(archive, Open(archive), password, item =>
         {
-            Assert.Equal(data, File.ReadAllBytes(Path.Combine(Output, name)));
-        }
+            using var stream = ArchiveContentReader.OpenChecked(item);
+            using var copy = new MemoryStream();
+            stream.CopyTo(copy);
+            read[item.Name] = copy.ToArray();
+        }, CancellationToken.None);
+        Assert.Equal(Files.Length, read.Count);
+        Assert.All(Files, f => Assert.Equal(f.Data, read[f.Name]));
     }
 
     [Theory]
-    [InlineData("", false)]
-    [InlineData(Rar4Ascii28, false)]
-    [InlineData(Rar4Ascii29, true)]
-    [InlineData("パスワード", true)]
-    [InlineData("café", true)]
-    public void RAR4で対応していないパスワードを見分ける(string password, bool unsupported)
-        => Assert.Equal(unsupported, RarEncryption.IsRar4Unsupported(password));
-
-    [Theory]
-    [InlineData("パスワード")]
-    [InlineData(Rar4Ascii29)]
-    public void RAR4でASCII以外や29文字以上のパスワードが合わなければ対応していないと言う(string password)
+    [InlineData("パスワード", "パスワート")]
+    [InlineData(Rar4Ascii29, Rar4Ascii28)]
+    [InlineData(Rar4Ascii28, Rar4Ascii29)]
+    [InlineData(Rar4Password, "パスワード")]
+    public void RAR4でASCII以外や29文字以上の違うパスワードなら違うか壊れていると言う(string password, string wrong)
     {
-        // 確かめで尋ね直す文、展開とハッシュ値の理由、検査の理由のすべてで、パスワードの違いでなく対応していないと言う
+        // 確かめ、展開、ハッシュ値、検査のすべてで、ほかのパスワードと同じ文にする
         var archive = Build4(Files, password);
         foreach (var (name, _) in Files)
         {
             File.WriteAllText(Path.Combine(Output, name), "USER DATA");
         }
 
-        var result = Extract(archive, password, overwrite: true);
+        var check = Check(archive, wrong);
+        Assert.Equal(PasswordCheck.Wrong, check.Outcome);
+        Assert.True(check.MaybeDamaged);
+
+        var result = Extract(archive, wrong, overwrite: true);
         Assert.True(result.PasswordMismatch, Describe(result));
         Assert.Equal(Files.Length, result.Failed.Count);
-        Assert.All(result.Failed, f => Assert.Equal(Strings.Rar4UnsupportedPassword, f.Reason));
+        Assert.All(result.Failed, f => Assert.Equal(Strings.WrongPasswordOrDamaged, f.Reason));
         AssertUserData();
 
         var failures = new List<Exception>();
-        ArchiveContentReader.Visit(archive, Open(archive), password, item =>
+        ArchiveContentReader.Visit(archive, Open(archive), wrong, item =>
         {
             try
             {
@@ -556,35 +562,22 @@ public sealed class RarPasswordTests : IDisposable
             }
         }, CancellationToken.None);
         Assert.Equal(Files.Length, failures.Count);
-        Assert.All(failures, ex => Assert.Equal(Strings.Rar4UnsupportedPassword, Strings.Reason(ex)));
+        Assert.All(failures, ex => Assert.Equal(Strings.WrongPasswordOrDamaged, Strings.Reason(ex)));
 
-        var report = ArchiveInspector.Inspect(Open(archive), password);
+        var report = ArchiveInspector.Inspect(Open(archive), wrong);
         Assert.True(report.PasswordMismatch);
         Assert.Contains(report.Findings, f => f.Issue == InspectionIssue.Unreadable
-                                              && f.Detail == Strings.Rar4UnsupportedPasswordInspected);
-        Assert.DoesNotContain(report.Findings, f => f.Detail == Strings.WrongPasswordOrDamagedInspected);
+                                              && f.Detail == Strings.WrongPasswordOrDamagedInspected);
     }
 
     [Fact]
-    public void 英数字だけの28文字までのパスワードやRAR5では今までの文のまま()
+    public void RAR5でASCII以外のパスワードが違えば違うと言い切り壊れていれば違うか壊れていると言う()
     {
-        // RAR4 で ASCII だけの違うパスワード
-        var rar4 = Build4(Files, Rar4Password);
-        var check = Check(rar4, Rar4WrongPassword);
-        Assert.False(check.Rar4UnsupportedPassword);
-        Assert.All(Extract(rar4, Rar4WrongPassword).Failed, f => Assert.Equal(Strings.WrongPasswordOrDamaged, f.Reason));
-
-        // RAR4 で ASCII だけの正しいパスワードでも、暗号文が壊れていれば
-        var damaged = Build4(Files, Rar4Password, b => b.Tamper = Flip);
-        Assert.All(Extract(damaged, Rar4Password, overwrite: true).Failed,
-            f => Assert.Equal(Strings.WrongPasswordOrDamaged, f.Reason));
-
-        // RAR5 は ASCII 以外の文字を含むパスワードを読める。違えば「パスワードが違います」、壊れていれば今までの文
-        var rar5 = Build5(Files, new RarSampleCrypt("パスワード", FastPower) { BadCheckSum = true });
+        var rar5 = Build5(Files, new RarSampleCrypt("パスワード", FastPower));
         Assert.Equal(PasswordCheck.Correct, Check(rar5, "パスワード").Outcome);
         var wrong5 = Check(rar5, "パスワート");
         Assert.Equal(PasswordCheck.Wrong, wrong5.Outcome);
-        Assert.False(wrong5.Rar4UnsupportedPassword);
+        Assert.False(wrong5.MaybeDamaged);
         var damaged5 = Build5(Files, new RarSampleCrypt("パスワード", FastPower) { Tamper = Flip });
         Assert.All(Extract(damaged5, "パスワード", overwrite: true).Failed,
             f => Assert.Equal(Strings.WrongPasswordOrDamaged, f.Reason));

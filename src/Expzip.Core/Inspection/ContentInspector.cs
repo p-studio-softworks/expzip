@@ -40,13 +40,6 @@ internal static class ContentInspector
     /// <param name="Scanned">マルウェア検査に渡せたファイルの数。</param>
     public readonly record struct Counts(int Checked, int Scanned);
 
-    /// <summary>
-    /// パスワードを渡した 7z と RAR の中身を読めなかったときの検査の理由 (#365)。RAR4 を SharpCompress が正しく扱えないパスワード
-    /// (ASCII 以外の文字を含むものか、29 文字以上のもの) で読んだときは、対応していないと言う (#547)。
-    /// </summary>
-    private static string Inspected(WrongPasswordOrDamagedException ex)
-        => ex.Rar4UnsupportedPassword ? Strings.Rar4UnsupportedPasswordInspected : Strings.WrongPasswordOrDamagedInspected;
-
     public static Counts Inspect(InspectionContext context)
     {
         context.BeginPhase(InspectionPhase.Contents, 0.88);
@@ -142,11 +135,11 @@ internal static class ContentInspector
         {
             throw;
         }
-        catch (WrongPasswordOrDamagedException ex)
+        catch (WrongPasswordOrDamagedException)
         {
             // パスワードを渡した 7z と RAR の塊を読み進められない。パスワードの間違いと壊れを見分けられない (#365)。
             // 次の操作で尋ね直す
-            context.Findings.Add(InspectionIssue.Unreadable, string.Empty, Inspected(ex));
+            context.Findings.Add(InspectionIssue.Unreadable, string.Empty, Strings.WrongPasswordOrDamagedInspected);
             context.MarkPasswordMismatch();
         }
         catch (Exception ex) when (ArchiveContentReader.IsReadFailure(ex) || ex is OutOfMemoryException)
@@ -485,8 +478,8 @@ internal static class ContentInspector
             // 7z はパスワードの間違いと壊れを見分けられないので、両方を言う (#365)
             var reason = ex is WrongPasswordException
                 ? Strings.WrongPasswordInspected
-                : ex is WrongPasswordOrDamagedException wrong
-                ? Inspected(wrong)
+                : ex is WrongPasswordOrDamagedException
+                ? Strings.WrongPasswordOrDamagedInspected
                 : Strings.Reason(ex is ICSharpCode.SharpZipLib.SharpZipBaseException ? new DamagedDataException(ex) : ex);
             context.Findings.Add(InspectionIssue.Unreadable, name, reason, order);
             Mismatch();

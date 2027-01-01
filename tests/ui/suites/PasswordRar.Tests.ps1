@@ -67,7 +67,7 @@ Stop-Expzip $app
 
 Section '暗号文が壊れた書庫'
 # test.exe の暗号文 (121 バイト目から) の途中を書き換える。見出しは壊さないので一覧は開け、確かめの値も合う。
-# SharpCompress は暗号化された項目の CRC を確かめないので、Expzip が照合して、壊れた中身を書き出さないことを確かめる
+# SharpCompress は暗号化された RAR5 の項目の CRC を確かめないので、Expzip が照合して、壊れた中身を書き出さないことを確かめる
 $damaged = Join-Path $script:Work 'damaged.rar'
 $bytes = [System.IO.File]::ReadAllBytes($archive)
 for ($i = 200; $i -lt 232; $i++) { $bytes[$i] = $bytes[$i] -bxor 0x5A }
@@ -109,8 +109,8 @@ Stop-Expzip $app
 
 Section 'RAR4 で日本語のパスワード'
 # 見本は Core のテストの Rar4Sample で作った RAR4 (a.txt を、パスワード「パスワード」の AES-128 で格納したもの)。
-# SharpCompress は RAR4 のパスワードを UTF-8 で扱うので、正しくても合わない。違うとは言わず、対応していないと言う
-# (29 文字以上のパスワードも同じ文になる。#547。見分けはコアのテストで確かめる)
+# RAR4 は確かめの値を持たないので、違うパスワードは「違うか、書庫が壊れています」と言って尋ね直す
+# (29 文字以上のパスワードはコアのテストで確かめる。#547)
 $rar4 = Join-Path $script:Work 'japanese.rar'
 Copy-Item (Join-Path $PSScriptRoot '..\fixtures\rar4_japanese_password.rar') $rar4
 $app = Start-Expzip @($rar4)
@@ -118,22 +118,18 @@ $out4 = Join-Path $script:Work 'out4'
 New-Item -ItemType Directory -Force -Path $out4 | Out-Null
 Push (ById $app.Window 'ExtractButton')
 Check '展開先を尋ねる' (Complete-FileDialog $app '書庫全体の展開先を選択' $out4)
-$prompt = Enter-Password $app 'パスワード'
+$prompt = Enter-Password $app 'パスワート'
 Check 'パスワードを尋ねる' ($prompt -match '^「japanese\.rar」はパスワードで保護されています。') $prompt
-$dialog = Find-Window $app 'パスワード'
-Check '合わないので尋ね直す' ($null -ne $dialog)
-if ($dialog) {
-    $prompt = ((ByType $dialog $script:ControlType::Text | ForEach-Object { $_.Current.Name }) -join "`n").Replace("`r`n", "`n")
-    Check '対応していないと言う' ($prompt -match [regex]::Escape('この書庫は古い形式 (RAR4) のため、半角の英数字と記号以外の文字を含むパスワードと、29 文字以上のパスワードには対応していません。')) $prompt
-    Check '違うか壊れているとは言わない' ($prompt -notmatch 'パスワードが違う') $prompt
-    Check '尋ね直すときも名前を出す' ($prompt -match '「japanese\.rar」のパスワードを入力してください。') $prompt
-    $dialog.SetFocus()
-    Start-Sleep -Milliseconds 200
-    [System.Windows.Forms.SendKeys]::SendWait('{ESC}')
-    Check 'キャンセルで閉じる' (Test-WindowGone $app 'パスワード')
-}
-Wait-Idle $app
-Check 'ファイルは出ない' (@(Get-ChildItem $out4 -Recurse -File).Count -eq 0) ((Get-ChildItem $out4 -Recurse | ForEach-Object { $_.Name }) -join ', ')
+$prompt = Enter-Password $app 'パスワード'
+Check '違うか壊れていると言って尋ね直す' ($prompt -match '^パスワードが違うか、書庫が壊れています。') $prompt
+Check '対応していないとは言わない' ($null -ne $prompt -and $prompt -notmatch '対応していません') $prompt
+Check '尋ね直すときも名前を出す' ($prompt -match '「japanese\.rar」のパスワードを入力してください。') $prompt
+Wait-Idle $app 60000
+$text = Close-Result $app
+Check '失敗した項目は無い' ($text -notmatch 'パスワードが違う|壊れています|対応していません') $text
+$made = Join-Path $out4 'a.txt'
+Check '正しい中身が出る' ((Test-Path $made) -and [System.IO.File]::ReadAllText($made) -eq 'RAR4 with a Japanese password')
+Check '一時ファイルが残らない' (@(Get-ChildItem $out4 -Recurse -File -Filter '~*.tmp').Count -eq 0)
 Stop-Expzip $app
 
 Complete-Suite

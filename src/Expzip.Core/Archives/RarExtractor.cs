@@ -21,7 +21,7 @@ namespace Expzip.Archives;
 /// 項目の CRC に CRC32 ではない値が入っている。長さを確かめる処理にも頼らない (大きさが書かれていない項目があるため)。
 /// </para>
 /// <para>
-/// 暗号化された項目は、SharpCompress が照合しないので、Expzip が読みながら確かめる (<see cref="RarEncryption.Opener"/>、#365)。
+/// 暗号化された項目は、Expzip が読みながら確かめる (<see cref="RarEncryption.Opener"/>、#365)。RAR5 では SharpCompress が照合しないため。
 /// 合わなければ、パスワードの間違いか壊れとして、そのファイルを残さない。
 /// </para>
 /// <para>
@@ -338,12 +338,12 @@ internal static class RarExtractor
                 if (files.Contains(index))
                 {
                     state.Write(entry.Key!, KnownSize(session, index), entry.LastModifiedTime,
-                        Opener(session, index, keys, reader.OpenEntryStream), cancellationToken,
+                        Opener(session, index, keys, () => OrderedEntryStream.OpenRar(reader)), cancellationToken,
                         encrypted: IsDecrypted(session, index, keys));
                 }
                 else if (legacyLinks.Contains(index))
                 {
-                    if (LegacyTarget(session, index, keys, reader.OpenEntryStream, cancellationToken) is { } target)
+                    if (LegacyTarget(session, index, keys, () => OrderedEntryStream.OpenRar(reader), cancellationToken) is { } target)
                     {
                         legacyTargets[index] = target;
                     }
@@ -383,8 +383,7 @@ internal static class RarExtractor
             }
             else
             {
-                // RAR4 で SharpCompress が正しく扱えないパスワードなら、対応していないと言う (#547)
-                state.FailWrongPasswordOrDamaged(name, !session.Layout.IsRar5 && keys.Rar4Unsupported);
+                state.FailWrongPasswordOrDamaged(name);
             }
         }
         catch (Exception ex) when (ex is SharpCompressException or IOException or InvalidDataException
@@ -415,7 +414,7 @@ internal static class RarExtractor
     /// </summary>
     /// <remarks>
     /// 暗号化された項目は、パスワードを渡していれば読みながら照合する (#365)。渡していなければ、暗号の例外にして「対応していません」と
-    /// 知らせる。SharpCompress は RAR4 では違うパスワード (空) でも復号して、照合しないまま中身を出すため、開かない。
+    /// 知らせ、SharpCompress では開かない。
     /// </remarks>
     private static Func<Stream> Opener(RarSession session, int index, RarEncryption.KeyRing? keys, Func<Stream> open)
     {

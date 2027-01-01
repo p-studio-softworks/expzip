@@ -26,9 +26,5 @@ internal interface IPasswordPrompts
 /// 尋ね直すときに、壊れている見込みも言う。
 /// </param>
 /// <param name="MaxLength">入力できる長さの上限 (#365)。限らない形式 (ZIP) では <see langword="null"/>。</param>
-/// <param name="Rar4Unsupported">
-/// 前の確かめが、RAR4 を SharpCompress が正しく扱えないパスワードで確かめて合わなかったか (#365、#547)。
-/// 尋ね直すときに、対応していないと言う。
-/// </param>
 internal readonly record struct PasswordQuestion(
-    string ArchivePath, bool Retry, bool MaybeDamaged, int? MaxLength, bool Rar4Unsupported = false);
+    string ArchivePath, bool Retry, bool MaybeDamaged, int? MaxLength);

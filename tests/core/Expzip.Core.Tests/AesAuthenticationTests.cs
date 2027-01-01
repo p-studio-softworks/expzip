@@ -362,7 +362,7 @@ public sealed class AesAuthenticationTests : IDisposable
 
     /// <summary>
     /// SharpZipLib で開けなかった項目は SharpCompress で開き直す (#66)。見出しを細工すれば AES-256 の項目もそちらへ回せるが、
-    /// SharpCompress (0.50.8) は、Deflate の終わりの後ろにデータが付いた項目で、認証の値を確かめずに読み終える。
+    /// SharpCompress (0.51.0) は、Deflate の終わりの後ろにデータが付いた項目で、認証の値を流れを閉じるときまで確かめない。
     /// そこで、SharpZipLib が読める AES の項目は開き直して読ませず、壊れた項目にする。中身を変えていなくても同じ。
     /// </summary>
     [Theory]
@@ -381,9 +381,19 @@ public sealed class AesAuthenticationTests : IDisposable
 
         using (var fallback = new ZipMethodFallback(archive, NameReading.Default, Password))
         {
-            using var opened = fallback.TryOpen("big.bin", out var failure);
+            var opened = fallback.TryOpen("big.bin", out var failure);
             Assert.Null(failure);
             Assert.NotNull(opened);
+
+            // SharpCompress (0.51.0) は、閉じるときに残りを読んで認証の値を確かめる
+            if (tamper)
+            {
+                Assert.Throws<SharpCompress.Common.InvalidFormatException>(opened.Dispose);
+            }
+            else
+            {
+                opened.Dispose();
+            }
         }
 
         var result = Extract(archive);

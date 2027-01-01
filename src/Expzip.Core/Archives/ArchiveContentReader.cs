@@ -148,7 +148,7 @@ internal static class ArchiveContentReader
     /// </summary>
     /// <remarks>
     /// 照らし合わせる CRC は渡さない。SharpCompress が CRC32 か BLAKE2 で確かめ、合わなければ読み取りが失敗する。
-    /// 暗号化された項目は SharpCompress が確かめないので、パスワードを渡したときは Expzip が読みながら確かめる (#365)。
+    /// SharpCompress は、暗号化された RAR5 の項目を確かめない。パスワードを渡したときは、RAR4 も含めて Expzip が読みながら確かめる (#365)。
     /// 合わないときも伸長で失敗したときも <see cref="WrongPasswordOrDamagedException"/> で知らせ、RAR5 で確かめの値が合わなければ
     /// <see cref="WrongPasswordException"/> で知らせる。
     /// </remarks>
@@ -178,9 +178,8 @@ internal static class ArchiveContentReader
                     catch (Exception ex) when (keys is not null && session.Layout.Items.Any(static i => i.Encrypted)
                                                && SevenZipEncryption.IsWrongOrDamaged(ex))
                     {
-                        // 塊を読み進められない。どの項目とは言えず、パスワードの間違いと壊れも見分けられない (#365、7z と同じ)。
-                        // RAR4 で SharpCompress が正しく扱えないパスワードなら、対応していないと言う (#547)
-                        throw new WrongPasswordOrDamagedException(ex, !session.Layout.IsRar5 && keys.Rar4Unsupported);
+                        // 塊を読み進められない。どの項目とは言えず、パスワードの間違いと壊れも見分けられない (#365、7z と同じ)
+                        throw new WrongPasswordOrDamagedException(ex);
                     }
 
                     if (!moved)
@@ -192,7 +191,7 @@ internal static class ArchiveContentReader
                     cancellationToken.ThrowIfCancellationRequested();
                     if (index < session.Entries.Count && IsContent(session, index) && reader.Entry.Key is { } key)
                     {
-                        visit(Item(session, index, key, reader.Entry, reader.OpenEntryStream) with
+                        visit(Item(session, index, key, reader.Entry, () => OrderedEntryStream.OpenRar(reader)) with
                         {
                             Index = index, IsLink = IsLink(session, index),
                         });
@@ -416,7 +415,9 @@ internal static class ArchiveContentReader
                 bool moved;
                 try
                 {
-                    moved = reader.MoveToNextEntry();
+                    moved = format == ArchiveFormat.SevenZip
+                        ? reader.MoveToNextEntry()
+                        : SharpArchiveAccess.MoveToNextTarEntry(reader);
                 }
                 catch (Exception ex) when (decrypting && anyEncrypted && SevenZipEncryption.IsWrongOrDamaged(ex))
                 {
@@ -450,9 +451,10 @@ internal static class ArchiveContentReader
                 // パスワードで復号して読む項目は、読めなかったときの例外を 1 つの型にそろえる (#365)
                 var encrypted = decrypting && entry.IsEncrypted;
                 IReader current = reader;
-                var open = encrypted
-                    ? () => SevenZipEncryption.OpenWatched(current.OpenEntryStream)
-                    : (Func<Stream>)current.OpenEntryStream;
+                Func<Stream> read = format == ArchiveFormat.SevenZip
+                    ? () => OrderedEntryStream.OpenSevenZip(current)
+                    : current.OpenEntryStream;
+                var open = encrypted ? () => SevenZipEncryption.OpenWatched(read) : read;
 
                 visit(new ContentItem(
                     ArchiveTreeBuilder.Trim(key), Math.Max(0, entry.Size), SharpArchiveAccess.SevenZipCrc(entry, folderCrcs),

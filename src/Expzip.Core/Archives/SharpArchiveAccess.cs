@@ -44,9 +44,44 @@ internal static class SharpArchiveAccess
     /// 7z 書庫を開く。tar と違って中身に random access が要るため、
     /// <see cref="IArchive"/> として開く。
     /// </summary>
-    /// <remarks>7z は名前を Unicode で持つので、名前の読み方は選び直さない (#335)。</remarks>
+    /// <remarks>
+    /// <para>7z は名前を Unicode で持つので、名前の読み方は選び直さない (#335)。</para>
+    /// <para>
+    /// 形式の見分けを <c>ArchiveFactory</c> に任せない (#547)。SharpCompress 0.51.0 は、途中に ZIP があるファイルも ZIP と見分けるので、
+    /// ZIP を圧縮せずに入れた 7z で、中の ZIP の一覧が出る。7z のしるしは SharpCompress が確かめないので、ここで確かめる。
+    /// しるしが無いものは、見出しの確かめ (<see cref="SevenZipHeader"/>) も通らない。
+    /// </para>
+    /// </remarks>
+    /// <exception cref="DamagedDataException">7z のしるしが無い場合。</exception>
     public static IArchive OpenSevenZip(string path, string? password = null)
-        => ArchiveFactory.OpenArchive(OpenSevenZipStream(path), Options(NameReading.Default, password));
+    {
+        var stream = OpenSevenZipStream(path);
+        try
+        {
+            if (!StartsWith(stream, SevenZipSignature))
+            {
+                throw new DamagedDataException(new InvalidDataException("The file is not a 7z archive."));
+            }
+
+            return SharpCompress.Archives.SevenZip.SevenZipArchive.OpenArchive(stream, Options(NameReading.Default, password));
+        }
+        catch
+        {
+            stream.Dispose();
+            throw;
+        }
+    }
+
+    /// <summary>指定したしるしで始まるか。読む位置は変えない。</summary>
+    private static bool StartsWith(Stream stream, ReadOnlySpan<byte> signature)
+    {
+        Span<byte> head = stackalloc byte[signature.Length];
+        var start = stream.Position;
+        var read = stream.ReadAtLeast(head, head.Length, throwOnEndOfStream: false);
+        stream.Position = start;
+
+        return read == head.Length && head.SequenceEqual(signature);
+    }
 
     /// <summary>7z のしるし。自己解凍書庫の中で本体が始まる位置を探すのに使う (#32)。</summary>
     private static ReadOnlySpan<byte> SevenZipSignature => [0x37, 0x7A, 0xBC, 0xAF, 0x27, 0x1C];
@@ -68,7 +103,6 @@ internal static class SharpArchiveAccess
         var offset = SevenZipOffset(path);
         var stream = ArchiveFile.OpenRead(path);
 
-        // 7z のしるしが無いものは SharpCompress が中身を見て形式を判断し、xz なら伸長する (#294)
         return new EndGuardStream(new SevenZipVersionStream(offset > 0 ? new OffsetStream(stream, offset) : stream));
     }
 
@@ -108,6 +142,10 @@ internal static class SharpArchiveAccess
     /// <c>ArchiveFactory</c> では形式を判別できない。<see cref="ReaderFactory"/> は
     /// 圧縮の層を剥がしてから中の tar を読むので、こちらを使う。
     /// 先頭から順にしか読めないが、一覧も取り出しも一度なめれば済む。
+    /// <para>
+    /// 先に tar として見分けさせる (#547)。SharpCompress 0.51.0 は、途中に ZIP があるファイルも ZIP と見分けるので、
+    /// 何も指定しないと、ZIP が入った tar の一覧が空になる。tar でないものも、ZIP で始まらなければ ZIP としては読まない。
+    /// </para>
     /// </remarks>
     /// <param name="stream">書庫の流れ。</param>
     /// <param name="names">名前の読み方 (#335)。</param>
@@ -117,10 +155,46 @@ internal static class SharpArchiveAccess
         Stream stream, NameReading names, NameBytesRecorder? recorder = null, bool leaveStreamOpen = false)
     {
         var input = leaveStreamOpen ? new LeaveOpenStream(stream) : stream;
-        var decoded = IsXz(input) ? OpenXz(input) : IsBZip2(input) ? OpenBZip2(input) : input;
-        return ReaderFactory.OpenReader(
-            decoded,
-            Options((System.Text.Encoding?)recorder ?? names.Encoding, null, leaveStreamOpen));
+        var options = Options((System.Text.Encoding?)recorder ?? names.Encoding, null, leaveStreamOpen);
+        var start = input.Position;
+        try
+        {
+            return new SharpCompress.Factories.TarFactory().OpenReader(Decode(input), options);
+        }
+        catch (InvalidFormatException)
+        {
+            input.Position = start;
+        }
+
+        var startsWithZip = StartsWith(input, "PK"u8);
+        var reader = ReaderFactory.OpenReader(Decode(input), options);
+        if (reader is SharpCompress.Readers.Zip.ZipReader && !startsWithZip)
+        {
+            reader.Dispose();
+            throw new DamagedDataException(new InvalidDataException("The file is not a tar archive."));
+        }
+
+        return reader;
+
+        static Stream Decode(Stream input) => IsXz(input) ? OpenXz(input) : IsBZip2(input) ? OpenBZip2(input) : input;
+    }
+
+    /// <summary>
+    /// tar の次の項目へ進む。前の項目を読めずに読み手が止まっていれば、そこで終わりとする (#547)。
+    /// </summary>
+    /// <remarks>
+    /// 止まるのは、途中で切れているか、圧縮の層が壊れているとき。後ろは読めず、読めなかったことは前の項目の失敗として知らせてある。
+    /// </remarks>
+    public static bool MoveToNextTarEntry(IReader reader)
+    {
+        try
+        {
+            return reader.MoveToNextEntry();
+        }
+        catch (ReaderCancelledException)
+        {
+            return false;
+        }
     }
 
     /// <summary>基の流れを閉じずに委譲する流れ (#402)。tar の 2 パス読み取りで XZ/BZip2 層を閉じた後に巻き戻すために使う。</summary>
@@ -184,12 +258,7 @@ internal static class SharpArchiveAccess
     /// <summary>xz のしるしで始まるか。読む位置は変えない。</summary>
     public static bool IsXz(Stream stream)
     {
-        Span<byte> head = stackalloc byte[6];
-        var start = stream.Position;
-        var read = stream.ReadAtLeast(head, head.Length, throwOnEndOfStream: false);
-        stream.Position = start;
-
-        return read == head.Length && head.SequenceEqual<byte>([0xFD, 0x37, 0x7A, 0x58, 0x5A, 0x00]);
+        return StartsWith(stream, [0xFD, 0x37, 0x7A, 0x58, 0x5A, 0x00]);
     }
 
     /// <summary>
@@ -325,9 +394,7 @@ internal static class SharpArchiveAccess
     /// <summary>
     /// 7z の項目の CRC。項目に無ければフォルダー側の値。どちらも無ければ -1 (#168、#321)。
     /// </summary>
-    /// <remarks>項目の 0 は「無い」の意味で使われる。フォルダー側に書かれた 0 は本当の値。</remarks>
     public static long SevenZipCrc(IEntry entry, IReadOnlyDictionary<string, long> folderCrcs)
-        => entry.Crc != 0 ? entry.Crc
-            : entry.Key is { } key && folderCrcs.TryGetValue(key, out var crc) ? crc
-            : -1;
+        => entry.Crc
+            ?? (entry.Key is { } key && folderCrcs.TryGetValue(key, out var crc) ? crc : -1);
 }

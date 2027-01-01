@@ -856,16 +856,6 @@ internal static partial class Strings
         + $"Enter the password for \"{archiveName}\".");
 
     /// <summary>
-    /// 確かめで合わなかったときに尋ね直す文のうち、RAR4 の書庫を ASCII 以外の文字を含むパスワードか 29 文字以上のパスワードで
-    /// 確かめたもの (#365、#547)。SharpCompress がこのパスワードを正しく扱えず、正しくても合わないので、対応していないと言う。
-    /// </summary>
-    public static string AskPasswordAgainRar4Unsupported(string archiveName) => Pick(
-        $"この書庫は古い形式 (RAR4) のため、半角の英数字と記号以外の文字を含むパスワードと、29 文字以上のパスワードには対応していません。{Environment.NewLine}"
-        + $"「{archiveName}」のパスワードを入力してください。",
-        $"This archive is in an older format (RAR4), so passwords that contain characters other than ASCII letters, numbers, and symbols, "
-        + $"and passwords of 29 or more characters, are not supported.{Environment.NewLine}Enter the password for \"{archiveName}\".");
-
-    /// <summary>
     /// パスワードを尋ねる前に、尋ねても中身を読めないと分かった (#365)。鍵を作る繰り返しが多すぎる 7z と RAR。理由を添える。
     /// </summary>
     public static string PasswordRefused(string reason) => Pick(
@@ -3761,31 +3751,6 @@ internal static partial class Strings
         "パスワードが違うか、書庫が壊れています", "wrong password or damaged archive");
 
     /// <summary>
-    /// RAR4 の書庫を ASCII 以外の文字を含むパスワードか 29 文字以上のパスワードで読み、中身が合わなかったときの理由 (#365、#547)。
-    /// 展開とハッシュ値で出す。
-    /// </summary>
-    /// <remarks>
-    /// SharpCompress (0.50.12) は RAR4 のパスワードを UTF-8 のバイト列で扱い、長いパスワードで RAR が鍵を作る途中に列を書き換えることも
-    /// なぞらないので、正しいパスワードでも合わない。
-    /// 「パスワードが違うか、書庫が壊れています」と言うと、打ち間違いを探させてしまうので、対応していないと言う。
-    /// 覚えた合言葉は忘れるので、入力し直せることも添える。
-    /// </remarks>
-    public static string Rar4UnsupportedPassword => Pick(
-        "この書庫は古い形式 (RAR4) のため、半角の英数字と記号以外の文字を含むパスワードと、29 文字以上のパスワードには対応していません。"
-        + "もう一度操作すると、パスワードを入力し直せます。",
-        "This archive is in an older format (RAR4), so passwords that contain characters other than ASCII letters, numbers, and symbols, "
-        + "and passwords of 29 or more characters, are not supported. If you try the operation again, you can enter the password again.");
-
-    /// <summary>
-    /// 検査で、RAR4 の書庫を ASCII 以外の文字を含むパスワードか 29 文字以上のパスワードで読み、中身が合わなかったときの理由
-    /// (#365、#547)。「中身を読み出せませんでした (…)」の括弧の中に入る。
-    /// </summary>
-    public static string Rar4UnsupportedPasswordInspected => Pick(
-        "古い形式 (RAR4) のため、半角の英数字と記号以外の文字を含むパスワードと、29 文字以上のパスワードには対応していません",
-        "older format (RAR4), so passwords that contain characters other than ASCII letters, numbers, and symbols, "
-        + "and passwords of 29 or more characters, are not supported");
-
-    /// <summary>
     /// 既存の書庫の書き換えが、ウイルス対策ソフトに止められた (#571)。書庫が元のままのときだけ出す。
     /// </summary>
     public static string RewriteBlockedByAntivirus => Pick(
@@ -3991,7 +3956,6 @@ internal static partial class Strings
             Expzip.Archives.WrongPasswordException => WrongPasswordItem,
 
             // 7z と RAR は、パスワードの間違いと壊れを見分けられないことがある (#365)
-            Expzip.Archives.WrongPasswordOrDamagedException { Rar4UnsupportedPassword: true } => Rar4UnsupportedPassword,
             Expzip.Archives.WrongPasswordOrDamagedException => WrongPasswordOrDamaged,
 
             // パスワード付きの書庫の作り直しで、残す項目を読めなかった (#442)

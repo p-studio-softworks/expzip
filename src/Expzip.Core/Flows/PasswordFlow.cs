@@ -56,13 +56,10 @@ internal sealed class PasswordFlow(PasswordMemory memory, IPasswordPrompts promp
         // 前の確かめで、パスワードの間違いと書庫の壊れを見分けられなかったか (7z と、確かめの値の無い RAR、#365)
         var maybeDamaged = false;
 
-        // 前の確かめが、RAR4 を SharpCompress が正しく扱えないパスワードで確かめて合わなかったか (#365、#547)
-        var rar4Unsupported = false;
-
         for (var retry = false; ; retry = true)
         {
             var password = prompts.AskPassword(new PasswordQuestion(
-                archivePath, retry, maybeDamaged, ArchivePasswords.MaxLengthFor(format), rar4Unsupported));
+                archivePath, retry, maybeDamaged, ArchivePasswords.MaxLengthFor(format)));
             if (password is null)
             {
                 return null;
@@ -72,7 +69,6 @@ internal sealed class PasswordFlow(PasswordMemory memory, IPasswordPrompts promp
             // 書き出される。始める前に確かめる
             var check = _checks.Check(archivePath, format, password, names, scope);
             maybeDamaged = check.MaybeDamaged;
-            rar4Unsupported = check.Rar4UnsupportedPassword;
             switch (check.Outcome)
             {
                 case PasswordCheck.Correct:

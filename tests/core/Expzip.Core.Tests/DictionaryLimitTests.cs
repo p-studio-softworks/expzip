@@ -94,10 +94,8 @@ public sealed class DictionaryLimitTests : IDisposable
         var c = Encoding.ASCII.GetBytes("next stream");
         var path = WriteXz([.. XzSample.Stream((12, a), (12, b)), .. new byte[8], .. XzSample.Stream((12, c))]);
 
-        var read = ReadXz(path);
-
-        // SharpCompress が 2 本目の流れまで読むかによらず、1 本目は読める
-        Assert.StartsWith(Encoding.ASCII.GetString([.. a, .. b]), Encoding.ASCII.GetString(read), StringComparison.Ordinal);
+        // 繋げた 2 本目の流れまで読む (SharpCompress 0.51.0 から)
+        Assert.Equal([.. a, .. b, .. c], ReadXz(path));
     }
 
     [Theory]

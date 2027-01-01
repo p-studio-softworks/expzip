@@ -197,7 +197,7 @@ internal static class SharpArchiveReader
         var linkTable = new Dictionary<string, ListedLink>();
         var sequence = new SequenceBuilder();
 
-        while (reader.MoveToNextEntry())
+        while (MoveNext())
         {
             cancellationToken.ThrowIfCancellationRequested();
 
@@ -258,7 +258,40 @@ internal static class SharpArchiveReader
         contents.Links = linkTable;
         contents.Sequence = sequence.Build();
         return contents;
+
+        // 途中で切れた tar は、切れたところまでの項目を一覧に出す。切れる前のファイルは展開できる (#547)。
+        // gzip と zstd の末尾の照合だけが合わないときも、読めた項目を出す。どちらも、展開と検査で知らせる。
+        // 圧縮したデータを伸長できないものは、ここで断る
+        bool MoveNext()
+        {
+            try
+            {
+                return reader.MoveToNextEntry();
+            }
+            catch (Exception ex) when (done > 0 && (ex is SharpCompress.Common.IncompleteArchiveException || IsChecksumMismatch(ex)))
+            {
+                return false;
+            }
+        }
     }
+
+    /// <summary>
+    /// gzip か zstd の末尾の照合の値が、合わないか途中で切れているという失敗か (#547)。伸長はできている。
+    /// </summary>
+    /// <remarks>
+    /// gzip には、これを表す型が SharpCompress (0.51.0) に無いので、文で見分ける。文が変わると、照合の値だけが合わない tar.gz を
+    /// 開かなくなる (テストの <c>DamagedItemTests</c> が落ちるので、そこで気付ける)。
+    /// </remarks>
+    private static bool IsChecksumMismatch(Exception ex) => ex switch
+    {
+        SharpCompress.Compressors.Deflate.ZlibException zlib
+            => zlib.Message.StartsWith("Bad CRC32 in GZIP stream", StringComparison.Ordinal)
+               || zlib.Message.StartsWith("Bad size in GZIP stream", StringComparison.Ordinal)
+               || zlib.Message.StartsWith("Unexpected end-of-file reading GZIP trailer", StringComparison.Ordinal),
+        SharpCompress.Compressors.ZStandard.ZstdException zstd
+            => zstd.Code == SharpCompress.Compressors.ZStandard.Unsafe.ZSTD_ErrorCode.ZSTD_error_checksum_wrong,
+        _ => false,
+    };
 
     /// <summary>更新日時を読む。持たない書庫もある。</summary>
     private static DateTime ReadTime(DateTime? time) => time ?? default;

@@ -8,7 +8,7 @@ namespace Expzip.Archives;
 /// </summary>
 /// <remarks>
 /// 中身を 64 バイトずつ 8 本の BLAKE2s (葉) に順に配り、8 本の結果を 1 本の BLAKE2s (根) でまとめる。
-/// SharpCompress も持っているが、外からは使えない。暗号化された RAR では SharpCompress が照合しないので、Expzip が自分で計算する。
+/// SharpCompress も持っているが、外からは使えない。暗号化された RAR5 の項目は SharpCompress が照合しないので、Expzip が自分で計算する。
 /// </remarks>
 internal sealed class Blake2sp
 {

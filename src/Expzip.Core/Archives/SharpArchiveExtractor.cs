@@ -261,7 +261,7 @@ internal static class SharpArchiveExtractor
                         throw new DamagedDataException(new InvalidDataException("7z entry order differs."));
                     }
 
-                    Take(indexes[nth], entry, reader.OpenEntryStream);
+                    Take(indexes[nth], entry, () => OrderedEntryStream.OpenSevenZip(reader));
                 }
             }
             catch (Exception ex) when (password is not null && content is { } known
@@ -493,7 +493,7 @@ internal static class SharpArchiveExtractor
             return;
         }
 
-        while (reader.MoveToNextEntry())
+        while (SharpArchiveAccess.MoveToNextTarEntry(reader))
         {
             if (state.Cancelled || cancellationToken.IsCancellationRequested)
             {

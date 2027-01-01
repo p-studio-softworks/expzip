@@ -21,8 +21,9 @@ namespace Expzip.Archives;
 /// 合わないときは 7z と同じく、パスワードの間違いと書庫の壊れを見分けない。
 /// </para>
 /// <para>
-/// <b>中身の照合</b>: SharpCompress は、暗号化された項目の CRC と BLAKE2 を確かめない (0.50.12 で確認)。違うパスワードや壊れた暗号文で
-/// 復号した中身が、そのまま正しいものとして出てくる。そこで Expzip が読みながら計算し、読み終えたところで書庫の値と照らし合わせる。
+/// <b>中身の照合</b>: SharpCompress は、暗号化された RAR5 の項目の CRC と BLAKE2 を確かめない (0.51.0 で確認。RAR4 は確かめる)。違うパスワードや
+/// 壊れた暗号文で復号した中身が、そのまま正しいものとして出てくる。そこで RAR4 も含めて、Expzip が読みながら計算し、読み終えたところで
+/// 書庫の値と照らし合わせる。
 /// RAR4 はふつうの CRC32。RAR5 は印 (HASHMAC) があれば、CRC32 と BLAKE2sp の値を、パスワードから作った鍵で HMAC-SHA256 に通して書いて
 /// あるので、同じように変換してから比べる。合わなければ <see cref="WrongPasswordOrDamagedException"/> にし、展開ではそのファイルを残さない。
 /// </para>
@@ -275,9 +276,7 @@ internal static class RarEncryption
             return new PasswordCheckResult(PasswordCheck.Unverified);
         }
 
-        // 合わないとき、RAR4 で SharpCompress が正しく扱えないパスワードなら、尋ね直す文を変える
-        var mismatch = new PasswordCheckResult(
-            PasswordCheck.Wrong, MaybeDamaged: true, Rar4UnsupportedPassword: IsRar4Unsupported(item.Crypt, keys));
+        var mismatch = new PasswordCheckResult(PasswordCheck.Wrong, MaybeDamaged: true);
 
         try
         {
@@ -367,8 +366,7 @@ internal static class RarEncryption
 
             var hash = item.Hash ?? new RarHash(null, null, null);
             var macKey = hash.Mac is { } mac ? keys.HashKey(mac) : null;
-            return SevenZipEncryption.OpenWatched(
-                () => new HashCheckedStream(open(), size, hash, macKey), IsRar4Unsupported(crypt, keys));
+            return SevenZipEncryption.OpenWatched(() => new HashCheckedStream(open(), size, hash, macKey));
         };
 
     /// <summary>
@@ -382,11 +380,6 @@ internal static class RarEncryption
     internal sealed class KeyRing(string password)
     {
         private readonly Dictionary<string, (byte[] Check, byte[] HashKey)> _keys = new(StringComparer.Ordinal);
-
-        /// <summary>
-        /// SharpCompress (0.50.12) が RAR4 の鍵を正しく作れないパスワードか (#365、#547)。<see cref="IsRar4Unsupported(string)"/>。
-        /// </summary>
-        public bool Rar4Unsupported { get; } = IsRar4Unsupported(password);
 
         /// <summary>RAR5 の確かめの値が合うか。</summary>
         public bool Matches(RarCrypt crypt)
@@ -454,31 +447,6 @@ internal static class RarEncryption
 
     /// <summary>RAR5 で、BLAKE2sp の値を照合の鍵で変換する (RAR 5.0 の書庫の決まり)。</summary>
     internal static byte[] MacBlake2(byte[] digest, byte[] hashKey) => HMACSHA256.HashData(hashKey, digest);
-
-    /// <summary>
-    /// SharpCompress (0.50.12) が RAR4 の鍵を正しく作れないパスワードか (#365、#547)。ASCII 以外の文字を含むものと、29 文字以上のもの。
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// RAR4 の鍵は、パスワードを UTF-16LE のバイト列にして作る (UnRAR の crypt3.cpp)。SharpCompress は UTF-8 のバイト列にしてから
-    /// 文字の番号でバイトを拾うので、ASCII 以外の文字があると違う鍵になる。
-    /// </para>
-    /// <para>
-    /// また UnRAR は、パスワードと salt (8 バイト) の列を SHA-1 に通すとき、64 バイトの区切りをまるごと列から読んだところに計算の途中の
-    /// 値を書き戻し、次の繰り返しからは書き換わった列を通す (sha1.cpp の sha1_process_rar29)。列が 65 バイト以上、つまりパスワードが
-    /// UTF-16 で 29 文字以上になると起きる。SharpCompress はこれをなぞらないので、英数字だけでも違う鍵になる。
-    /// 7-Zip で展開して、28 文字と 29 文字の間で変わることを確かめた (#547)。
-    /// </para>
-    /// <para>SharpCompress が直ったら、これと理由の文を外す (#547)。</para>
-    /// </remarks>
-    internal static bool IsRar4Unsupported(string password)
-        => password.Length >= Rar4RewriteLength || password.Any(static c => c > 0x7F);
-
-    /// <summary>RAR4 で、UnRAR が鍵を作る途中に列を書き換え始めるパスワードの長さ (UTF-16 で数える、#547)。</summary>
-    internal const int Rar4RewriteLength = 29;
-
-    /// <summary>RAR4 の項目を、SharpCompress が正しく扱えないパスワードで読むか (#365、#547)。合わなかったときの理由の文を変える。</summary>
-    private static bool IsRar4Unsupported(RarCrypt? crypt, KeyRing keys) => crypt is { IsRar5: false } && keys.Rar4Unsupported;
 
     private static string Id(RarCrypt crypt) => $"{crypt.Power}:{Convert.ToHexString(crypt.Salt ?? [])}";
 

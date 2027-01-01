@@ -218,32 +218,24 @@ internal static class SevenZipEncryption
     /// 7z と RAR で使う。
     /// </summary>
     /// <param name="open">中身を開くもの。</param>
-    /// <param name="rar4UnsupportedPassword">
-    /// RAR4 の項目を、SharpCompress が正しく扱えないパスワード (ASCII 以外の文字を含むものか、29 文字以上のもの) で読むか。失敗をすべて
-    /// <see cref="WrongPasswordOrDamagedException.Rar4UnsupportedPassword"/> の付いたものにする (#365、#547)。
-    /// </param>
-    public static Stream OpenWatched(Func<Stream> open, bool rar4UnsupportedPassword = false)
+    public static Stream OpenWatched(Func<Stream> open)
     {
         try
         {
-            return new WatchedStream(open(), rar4UnsupportedPassword);
+            return new WatchedStream(open());
         }
         catch (Exception ex) when (IsWrongOrDamaged(ex) || ex is WrongPasswordOrDamagedException)
         {
-            throw Relabel(ex, rar4UnsupportedPassword);
+            throw Relabel(ex);
         }
     }
 
-    /// <summary>失敗を <see cref="WrongPasswordOrDamagedException"/> にそろえる。既にそうなっていれば、RAR4 の印だけを足す。</summary>
-    private static WrongPasswordOrDamagedException Relabel(Exception ex, bool rar4UnsupportedPassword)
-        => ex is WrongPasswordOrDamagedException wrong
-            ? wrong.Rar4UnsupportedPassword || !rar4UnsupportedPassword
-                ? wrong
-                : new WrongPasswordOrDamagedException(wrong.InnerException ?? wrong, rar4UnsupportedPassword: true)
-            : new WrongPasswordOrDamagedException(ex, rar4UnsupportedPassword);
+    /// <summary>失敗を <see cref="WrongPasswordOrDamagedException"/> にそろえる。既にそうなっていれば、そのまま返す。</summary>
+    private static WrongPasswordOrDamagedException Relabel(Exception ex)
+        => ex as WrongPasswordOrDamagedException ?? new WrongPasswordOrDamagedException(ex);
 
     /// <summary>読んでいる途中と閉じるときの失敗を、<see cref="WrongPasswordOrDamagedException"/> にそろえる流れ。</summary>
-    private sealed class WatchedStream(Stream inner, bool rar4UnsupportedPassword) : Stream
+    private sealed class WatchedStream(Stream inner) : Stream
     {
         private bool _failed;
 
@@ -270,7 +262,7 @@ internal static class SevenZipEncryption
             catch (Exception ex) when (IsWrongOrDamaged(ex) || ex is WrongPasswordOrDamagedException)
             {
                 _failed = true;
-                throw Relabel(ex, rar4UnsupportedPassword);
+                throw Relabel(ex);
             }
         }
 
@@ -297,7 +289,7 @@ internal static class SevenZipEncryption
                     // 読む途中で失敗していれば、その例外を上書きしない
                     if (!_failed)
                     {
-                        throw Relabel(ex, rar4UnsupportedPassword);
+                        throw Relabel(ex);
                     }
                 }
             }
@@ -312,13 +304,5 @@ internal static class SevenZipEncryption
 /// </summary>
 /// <remarks>文は固定にする。パスワードも元の例外の文も入れない。</remarks>
 /// <param name="inner">元の例外。</param>
-/// <param name="rar4UnsupportedPassword">
-/// RAR4 の項目を、SharpCompress が正しく扱えないパスワード (ASCII 以外の文字を含むものか、29 文字以上のもの) で読んだか (#365、#547)。
-/// 正しいパスワードでも合わないので、理由の文を変える。
-/// </param>
-internal sealed class WrongPasswordOrDamagedException(Exception inner, bool rar4UnsupportedPassword = false)
-    : IOException("The password is not correct, or the archive is damaged.", inner)
-{
-    /// <summary>RAR4 の項目を、SharpCompress が正しく扱えないパスワードで読んだか (#365、#547)。</summary>
-    public bool Rar4UnsupportedPassword => rar4UnsupportedPassword;
-}
+internal sealed class WrongPasswordOrDamagedException(Exception inner)
+    : IOException("The password is not correct, or the archive is damaged.", inner);

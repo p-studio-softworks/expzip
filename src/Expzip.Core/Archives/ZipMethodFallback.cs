@@ -117,8 +117,8 @@ internal sealed class ZipMethodFallback(string archivePath, NameReading names, s
     /// SharpZipLib で開けなかった AES の項目を開き直し、渡したパスワードで開けるか、合わないかを確かめる (#452)。
     /// </summary>
     /// <remarks>
-    /// 開き直した流れは読まずにすぐ閉じ、中身は使わない。SharpCompress (0.50.8) は、Deflate の終わりの後ろにデータが付いた
-    /// AES の項目で、認証の値を確かめずに読み終えることがあるため。書庫を読み込めないときと、項目を引き当てられないとき
+    /// 開き直した流れは読まずにすぐ閉じ、中身は使わない。SharpCompress (0.51.0) は、Deflate の終わりの後ろにデータが付いた
+    /// AES の項目で、認証の値を流れを閉じるときまで確かめないことがあるため。書庫を読み込めないときと、項目を引き当てられないとき
     /// (Info-ZIP の Unicode のパスの欄で、SharpCompress が別の名前で読んだときなど) は、どちらとも分からない。
     /// </remarks>
     /// <param name="entryName">書庫内でのエントリ名。</param>
@@ -136,7 +136,8 @@ internal sealed class ZipMethodFallback(string archivePath, NameReading names, s
     /// 引き当てられないか・書庫自体を読めないかを区別して返す (#465)。
     /// </summary>
     /// <remarks>
-    /// 開き直した流れは読まずにすぐ閉じ、中身は使わない。
+    /// 開き直した流れは読まずにすぐ閉じ、中身は使わない。SharpCompress (0.51.0) は、閉じるときに残りを読んで認証の値を確かめるので、
+    /// 開けたあとの失敗は、パスワードの確かめでは開けたものとして扱う (#547)。
     /// </remarks>
     public RecheckOutcome RecheckDetailed(string entryName, out Exception? failure, int entryIndex = -1)
     {
@@ -158,15 +159,26 @@ internal sealed class ZipMethodFallback(string archivePath, NameReading names, s
             return RecheckOutcome.Unavailable;
         }
 
+        var opened = false;
         try
         {
-            using var source = entry.OpenEntryStream();
+            using (entry.OpenEntryStream())
+            {
+                opened = true;
+            }
+
             return RecheckOutcome.Opened;
         }
         catch (Exception ex) when (ex is UnauthorizedAccessException || ex.GetType() == typeof(IOException))
         {
             failure = ex;
             return RecheckOutcome.ArchiveUnreadable;
+        }
+        catch (Exception ex) when (opened && (ex is InvalidDataException or SharpCompress.Common.SharpCompressException
+                                                  || CancellableCopy.IsLibraryFailure(ex)))
+        {
+            // 閉じるときに、認証の値が合わなかった。パスワードは合っていて、中身が壊れている
+            return RecheckOutcome.Opened;
         }
         catch (Exception ex) when (ex is IOException or InvalidOperationException
                                    or NotSupportedException or InvalidDataException
@@ -220,7 +232,7 @@ internal sealed class ZipMethodFallback(string archivePath, NameReading names, s
 
     /// <summary>
     /// SharpCompress が AES の項目のパスワードが合わないときに投げる例外の文 (#438)。
-    /// SharpCompress (0.50.8) には、これを表す型が無い。文が変わると、パスワードの違いが「壊れている」と出る
+    /// SharpCompress (0.51.0) には、これを表す型が無い。文が変わると、パスワードの違いが「壊れている」と出る
     /// (テストの <c>MixedPasswordTests</c> の AES の場合が落ちるので、そこで気付ける)。
     /// </summary>
     private const string AesBadPassword = "bad password";
