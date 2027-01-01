@@ -2807,48 +2807,21 @@ public partial class MainWindow : Window, IPasswordPrompts, IUserPrompts
             return;
         }
 
-        var files = new HashSet<string>(StringComparer.Ordinal);
-        var folders = new List<string>();
-        var affected = 0;
-
-        foreach (var row in rows)
+        var plan = DeleteFlow.Plan(rows.Select(static r => new DeleteItem(r.Name, r.Entry, r.Folder)).ToList());
+        if (DeleteFlow.Confirm(plan))
         {
-            if (row.Entry is not null)
-            {
-                files.Add(row.Entry.SourceName);
-                affected++;
-            }
-            else if (row.Folder is not null)
-            {
-                folders.Add(row.Folder.FullPath);
-                affected += CountFilesUnder(row.Folder);
-            }
+            await RunDeleteAsync(plan, restorePath);
         }
-
-        // 消すものを取り違えないよう、何がいくつ消えるかを示してから確認する。
-        // 削除は Ctrl+Z で戻せる (#260)。戻せないときは、書き換える前にもう一度尋ねる (#565)
-        var preview = string.Join(Environment.NewLine, rows.Take(5).Select(static r => "  " + r.Name));
-        var more = rows.Count > 5 ? Strings.More(rows.Count - 5) : string.Empty;
-        var detail = folders.Count > 0 ? Strings.DeleteFolderDetail(affected) : string.Empty;
-
-        var answer = MessageBox.Show(
-            this,
-            Strings.ConfirmDelete(rows.Count, preview, more, detail),
-            AppName,
-            MessageBoxButton.YesNo,
-            MessageBoxImage.Warning,
-            MessageBoxResult.No);
-
-        if (answer != MessageBoxResult.Yes)
-        {
-            return;
-        }
-
-        await RunDeleteAsync(files, folders, restorePath);
     }
 
-    private async Task RunDeleteAsync(IReadOnlySet<string> files, IReadOnlyList<string> folders, string? restorePath)
+    /// <summary>削除の流れ。消すものと確認の文、控えが無いときに続けるか、書き方、結果と失敗の文を決める。尋ねること、知らせること、待つことは、この画面が受け持つ。</summary>
+    private DeleteFlow DeleteFlow => _deleteFlow ??= new DeleteFlow(_passwords, this);
+
+    private DeleteFlow? _deleteFlow;
+
+    private async Task RunDeleteAsync(DeletePlan plan, string? restorePath)
     {
+        // 確認を出している間にタブや書庫が変わることがあるので、いま開いているものを見直す
         if (Contents is null || !TryGetPassword(out var password))
         {
             return;
@@ -2874,42 +2847,32 @@ public partial class MainWindow : Window, IPasswordPrompts, IUserPrompts
 
             // 書庫を取っておけなかった (大きすぎてコピーできないなど) ときは戻せない。
             // 最初の確認では戻せる前提で尋ねたので、書き換える前にもう一度尋ねる (#565)
-            if (undo is null && !ConfirmDeleteWithoutUndo(cancellation.Token))
+            if (undo is null
+                && !DeleteFlow.ConfirmWithoutUndo(stopping: _closeWhenIdle || cancellation.IsCancellationRequested))
             {
                 StatusMessage.Text = Strings.DeleteCancelled;
                 return;
             }
 
             rewrote = true;
-            var result = await Task.Run(() => password is null
-                ? ZipArchiveWriter.Delete(archivePath, files, folders, cancellation.Token)
-                : ZipEncryptedWriter.Delete(archivePath, files, folders, password, cancellation.Token));
+            var result = await Task.Run(() => DeleteFlow.Write(archivePath, plan, password, cancellation.Token));
 
-            if (result.Cancelled)
+            var outcome = DeleteFlow.Judge(result, undoable: undo is not null);
+            StatusMessage.Text = outcome.Status;
+            if (outcome.CancelledDetail is { } detail)
             {
-                StatusMessage.Text = Strings.DeleteCancelled;
-                MessageBox.Show(
-                    this,
-                    Strings.DeleteCancelledDetail,
-                    AppName, MessageBoxButton.OK, MessageBoxImage.Information);
+                MessageBox.Show(this, detail, AppName, MessageBoxButton.OK, MessageBoxImage.Information);
             }
             else
             {
-                // うっかり消したときに、戻せることに気付けるようにする (#260)。戻せないときは添えない (#565)
-                done = undo is null
-                    ? Strings.DeleteDone(result.Deleted)
-                    : Strings.WithUndoHint(Strings.DeleteDone(result.Deleted));
-                StatusMessage.Text = done;
+                done = outcome.Status;
             }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException
                                    or NotSupportedException or NotImplementedException)
         {
-            _passwords.ForgetAfterRewrite(ex, archivePath);
             MessageBox.Show(
-                this,
-                Strings.DeleteFailed(Strings.Reason(ex)),
-                AppName, MessageBoxButton.OK, MessageBoxImage.Warning);
+                this, DeleteFlow.Failed(archivePath, ex), AppName, MessageBoxButton.OK, MessageBoxImage.Warning);
         }
         finally
         {
@@ -2935,28 +2898,6 @@ public partial class MainWindow : Window, IPasswordPrompts, IUserPrompts
             }
         }
     }
-
-    /// <summary>
-    /// 元に戻せない削除を続けるかを尋ねる (#565)。ウィンドウを閉じる要求や中止が既に来ていれば、尋ねずにやめる。
-    /// </summary>
-    private bool ConfirmDeleteWithoutUndo(CancellationToken cancellation)
-    {
-        if (_closeWhenIdle || cancellation.IsCancellationRequested)
-        {
-            return false;
-        }
-
-        return MessageBox.Show(
-            this,
-            Strings.ConfirmDeleteWithoutUndo,
-            AppName,
-            MessageBoxButton.YesNo,
-            MessageBoxImage.Warning,
-            MessageBoxResult.No) == MessageBoxResult.Yes;
-    }
-
-    private static int CountFilesUnder(ArchiveFolder folder)
-        => folder.Files.Count + folder.Folders.Sum(CountFilesUnder);
 
     // ------------------------------------------------------------------ 追加
 
