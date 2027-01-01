@@ -189,7 +189,9 @@ internal static class ZipComment
     /// </remarks>
     internal static void WriteBytes(string path, byte[] bytes)
     {
-        using var stream = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.Read);
+        // その場で書き換えるので、書き始めたあとの失敗では、元のままと言い切れない。開くところだけを見る (#571)
+        using var stream = VirusBlockedException.Guard(
+            path, () => new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.Read));
 
         // 索引が 2 つある書庫では、部品が読まない終わりの記録を書き換えることがある。
         // 書き換えると次に開いたときから一覧の中身が入れ替わるので、書かない (#396)。

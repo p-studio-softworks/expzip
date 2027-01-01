@@ -2675,6 +2675,10 @@ ReplacedFilesLine (count: 3)
   ja  置き換えたファイル: 3 個
   en  Files replaced: 3
 
+RewriteBlockedByAntivirus
+  ja  ウイルス対策ソフトに止められたため、変更できませんでした。書庫は元のままです。
+  en  The change could not be made because antivirus software blocked it. The archive was left untouched.
+
 RewriteUnreadable (kind: Password, entryName: 見本)
   ja  ⟦見本⟧ は、入力したパスワードで読めません。項目ごとにパスワードが違う書庫は、書き換えられません。
   en  ⟦見本⟧ cannot be read with the password you entered. Archives whose items have different passwords cannot be changed.

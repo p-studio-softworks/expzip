@@ -3786,6 +3786,13 @@ internal static partial class Strings
         + "and passwords of 29 or more characters, are not supported");
 
     /// <summary>
+    /// 既存の書庫の書き換えが、ウイルス対策ソフトに止められた (#571)。書庫が元のままのときだけ出す。
+    /// </summary>
+    public static string RewriteBlockedByAntivirus => Pick(
+        "ウイルス対策ソフトに止められたため、変更できませんでした。書庫は元のままです。",
+        "The change could not be made because antivirus software blocked it. The archive was left untouched.");
+
+    /// <summary>
     /// パスワード付きの書庫の書き換えで、残す項目を読めなかった (#442)。書き換えは止まり、書庫は変わらない。
     /// </summary>
     /// <remarks>
@@ -3949,6 +3956,9 @@ internal static partial class Strings
             Expzip.Archives.MarkNotKeptException => Pick(
                 "インターネットから入手したことを示す情報 (Mark of the Web) を書庫に付けられませんでした。",
                 "The Mark of the Web, which shows that a file came from the internet, could not be added to the archive."),
+
+            // Windows の文には、作業用ファイルのパスが入っている (#571)
+            Expzip.Archives.VirusBlockedException => RewriteBlockedByAntivirus,
 
             // CON や NUL は、Windows では装置を指す (#328)
             Expzip.Archives.ReservedNameException => Pick(

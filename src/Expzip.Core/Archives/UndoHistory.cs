@@ -279,6 +279,14 @@ internal sealed class UndoHistory
 
         public override void Restore(string archivePath)
         {
+            VirusBlockedException.Guard(archivePath, () => Replace(archivePath));
+
+            // 置き換えが済んでから消す。失敗したときに消すと、もう一度戻せなくなる
+            Discard();
+        }
+
+        private bool Replace(string archivePath)
+        {
             // 書庫の隣に作業用の名前で用意してから置き換える。取っておいた書庫から直接名前を変えると、
             // 別のドライブではコピーになり、途中で止まると書庫が壊れる (#320)。
             // 同じドライブかはパスの先頭では分からない (ジャンクション、マウントしたフォルダー、ほかの OS ではどのパスも先頭が / になる)。
@@ -293,15 +301,13 @@ internal sealed class UndoHistory
                 }
 
                 AtomicFile.Replace(work, archivePath);
+                return true;
             }
             finally
             {
                 // 置き換えたあとは作業用の名前は無い。失敗したときは作業用の名前だけを消し、取っておいた書庫は残す
                 ZipArchiveWriter.TryDelete(work);
             }
-
-            // 置き換えが済んでから消す。失敗したときに消すと、もう一度戻せなくなる
-            Discard();
         }
 
         public override void Discard()

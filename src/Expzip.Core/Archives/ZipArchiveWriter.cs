@@ -143,7 +143,8 @@ internal static class ZipArchiveWriter
         IProgress<AddProgress>? progress,
         CancellationToken cancellationToken,
         IReadOnlyCollection<string>? exclude = null)
-        => Add(archivePath, sourcePaths, destinationFolder, replaceExisting, progress, cancellationToken, exclude, archiveIsNew: false);
+        => VirusBlockedException.Guard(archivePath, () => Add(
+            archivePath, sourcePaths, destinationFolder, replaceExisting, progress, cancellationToken, exclude, archiveIsNew: false));
 
     /// <summary>
     /// 新しい書庫を作り、ファイルやフォルダーを入れる (#327)。
@@ -587,6 +588,9 @@ internal static class ZipArchiveWriter
     /// </remarks>
     /// <exception cref="IOException">書庫を書き換えられない場合。</exception>
     public static bool CreateFolder(string archivePath, string folderPath)
+        => VirusBlockedException.Guard(archivePath, () => CreateFolderCore(archivePath, folderPath));
+
+    private static bool CreateFolderCore(string archivePath, string folderPath)
     {
         var entryName = ArchivePath.Normalize(folderPath) + "/";
         ArchiveLimits.CheckDepthToWrite(entryName);
@@ -635,6 +639,14 @@ internal static class ZipArchiveWriter
     /// </para>
     /// </remarks>
     public static DeleteResult Delete(
+        string archivePath,
+        IReadOnlySet<string> fileEntryNames,
+        IReadOnlyList<string> folderPaths,
+        CancellationToken cancellationToken)
+        => VirusBlockedException.Guard(
+            archivePath, () => DeleteCore(archivePath, fileEntryNames, folderPaths, cancellationToken));
+
+    private static DeleteResult DeleteCore(
         string archivePath,
         IReadOnlySet<string> fileEntryNames,
         IReadOnlyList<string> folderPaths,
@@ -1146,6 +1158,13 @@ internal static class ZipArchiveWriter
     /// <param name="cancellationToken">中断用。</param>
     /// <inheritdoc cref="Rename" path="/remarks"/>
     public static RenameResult Move(
+        string archivePath,
+        IReadOnlyList<PathChange> changes,
+        IProgress<int>? progress,
+        CancellationToken cancellationToken)
+        => VirusBlockedException.Guard(archivePath, () => MoveCore(archivePath, changes, progress, cancellationToken));
+
+    private static RenameResult MoveCore(
         string archivePath,
         IReadOnlyList<PathChange> changes,
         IProgress<int>? progress,

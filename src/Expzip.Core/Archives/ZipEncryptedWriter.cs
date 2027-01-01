@@ -373,6 +373,17 @@ internal static class ZipEncryptedWriter
         Action<EncryptedZipWriter>? append = null,
         string? writePassword = null,
         bool changingPassword = false)
+        => VirusBlockedException.Guard(archivePath, () => RewriteCore(
+            archivePath, password, cancellationToken, keep, append, writePassword, changingPassword));
+
+    private static bool RewriteCore(
+        string archivePath,
+        string? password,
+        CancellationToken cancellationToken,
+        Func<string, string?> keep,
+        Action<EncryptedZipWriter>? append,
+        string? writePassword,
+        bool changingPassword)
     {
         var temp = ZipArchiveWriter.WorkFilePathFor(archivePath);
 
