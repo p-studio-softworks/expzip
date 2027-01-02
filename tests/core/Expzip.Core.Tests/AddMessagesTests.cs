@@ -55,6 +55,19 @@ public sealed class AddMessagesTests
             ]),
             AddMessages.Summarize(Result(added: 1, failed: Failures(count))).Dialog);
 
+    [Theory]
+    [InlineData(@"C:\in\busy.txt")]
+    [InlineData(@"c:\IN\Busy.txt")]
+    public void 理由にパスが入っていれば理由だけを出す(string inReason)
+    {
+        // 使用中やアクセス権の理由には、足すファイルのパスが入っている (#572)
+        var reason = $"{inReason} は、ほかのプログラムが使用中のためアクセスできません。";
+
+        Assert.Equal(
+            Lines(Strings.AddedFilesLine(1), "", Strings.FailedFilesLine(2), "  " + reason, Strings.FailureLine(@"C:\in\link", "理由")),
+            AddMessages.Summarize(Result(added: 1, failed: [(@"C:\in\busy.txt", reason), (@"C:\in\link", "理由")])).Dialog);
+    }
+
     [Fact]
     public void 中を指すリンクだけなら知らせない()
     {

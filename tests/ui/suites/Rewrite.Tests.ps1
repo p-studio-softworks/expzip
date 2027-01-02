@@ -214,7 +214,7 @@ try {
     Drop-OnList $app @($busy, $ok)
     $box = Find-MessageBox $app 30000
     Check '追加できなかったものを挙げる' (
-        $box -and $box.Text -eq "追加したファイル: 1 個`n`n追加できなかった項目: 1 個`n  $busy … $busy は、ほかのプログラムが使用中のためアクセスできません。") $(if ($box) { $box.Text } else { '出ない' })
+        $box -and $box.Text -eq "追加したファイル: 1 個`n`n追加できなかった項目: 1 個`n  $busy は、ほかのプログラムが使用中のためアクセスできません。") $(if ($box) { $box.Text } else { '出ない' })
     if ($box) { Close-MessageBox $box 'OK' }
     Wait-Idle $app
 }

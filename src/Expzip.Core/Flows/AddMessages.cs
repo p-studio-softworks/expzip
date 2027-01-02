@@ -50,7 +50,10 @@ internal static class AddMessages
             message.AppendLine(Strings.FailedFilesLine(result.Failed.Count));
             foreach (var (name, reason) in result.Failed.Take(5))
             {
-                message.AppendLine(Strings.FailureLine(name, reason));
+                // 使用中などの理由には、足すファイルのパスが入っている。同じパスを 2 回出さない (#572)
+                message.AppendLine(reason.Contains(name, StringComparison.OrdinalIgnoreCase)
+                    ? "  " + reason
+                    : Strings.FailureLine(name, reason));
             }
 
             if (result.Failed.Count > 5)
