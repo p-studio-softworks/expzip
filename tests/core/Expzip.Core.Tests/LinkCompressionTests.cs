@@ -189,7 +189,7 @@ public sealed class LinkCompressionTests : IDisposable
         Junction(Path.Combine(source, "docs"), Folder("elsewhere"));
         Compress([source], out var zip);
 
-        Assert.Throws<LinkOverlapException>(() => ZipArchiveWriter.CreateFolder(zip, "source/docs/new"));
+        Assert.Throws<LinkOverlapException>(() => ZipArchiveWriter.CreateFolder(zip, "source/docs/new", CancellationToken.None));
     }
 
     [Fact]
@@ -234,7 +234,7 @@ public sealed class LinkCompressionTests : IDisposable
             output.CloseEntry();
         }
 
-        Assert.True(ZipArchiveWriter.CreateFolder(zip, "new"));
+        Assert.Equal(FolderCreation.Created, ZipArchiveWriter.CreateFolder(zip, "new", CancellationToken.None));
         ZipArchiveWriter.Rename(zip, "other.txt", "renamed.txt", isFolder: false, progress: null, CancellationToken.None);
 
         using var archive = new ZipFile(zip);

@@ -203,7 +203,7 @@ public sealed class EditTests
         var archive = TestArchives.Make(log, sharpZipLib: false);
         log.Clear();
 
-        Assert.True(ZipArchiveWriter.CreateFolder(archive, "new"));
+        Assert.Equal(FolderCreation.Created, ZipArchiveWriter.CreateFolder(archive, "new", CancellationToken.None));
         AssertFlushedBeforeReplacing(log, archive);
     }
 

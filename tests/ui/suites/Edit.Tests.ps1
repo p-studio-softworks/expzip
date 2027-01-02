@@ -316,6 +316,7 @@ Invoke-Drop @($plain) $center.X $center.Y | Out-Null
 Wait-Until { (Get-Tabs $app).Count -eq 2 } | Out-Null
 Wait-Idle $app
 Select-Row $app 'p.txt' | Out-Null
+$before = (Get-FileHash $plain).Hash
 $stall = Stop-FileReads $plain
 try {
     Send-Keys $app '^+n'
@@ -325,9 +326,17 @@ try {
     $hasValue = (ById $app.Window 'ProgressIndicator').TryGetCurrentPattern(
         [System.Windows.Automation.RangeValuePattern]::Pattern, [ref]$value)
     Check '次の作業は割合の表示に戻る' $hasValue
+
+    Section '新しいフォルダーの作成を中止する (#572)'
+    Push (ById $app.Window 'CancelButton')
 }
 finally { Resume-FileReads $stall }
 Wait-Idle $app
+Check 'ステータスバーに中断したと出る' ((Get-Status $app) -eq 'フォルダーの作成を中断しました') (Get-Status $app)
+Check '書庫は元のまま' ((Get-FileHash $plain).Hash -eq $before) ((Get-ZipNames $plain) -join ', ')
+Send-Keys $app '^z'
+Wait-Idle $app
+Check '元に戻すものに入らない' ((Get-Status $app) -eq '元に戻せる操作がありません') (Get-Status $app)
 Stop-Expzip $app
 
 Complete-Suite

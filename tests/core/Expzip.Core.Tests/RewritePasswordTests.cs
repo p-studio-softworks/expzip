@@ -224,7 +224,7 @@ public sealed class RewritePasswordTests : IDisposable
             () => ZipEncryptedWriter.Add(archive, [file], "", false, "one", null, CancellationToken.None),
             () => Delete(archive, "a.txt", "one"),
             () => ZipEncryptedWriter.Move(archive, [new PathChange("a.txt", "d.txt", false)], "one", null, CancellationToken.None),
-            () => ZipEncryptedWriter.CreateFolder(archive, "new", "one"),
+            () => ZipEncryptedWriter.CreateFolder(archive, "new", "one", CancellationToken.None),
             () => ZipEncryptedWriter.ChangePassword(archive, "one", "new", null, CancellationToken.None),
 
             // 開いたファイルの書き戻し (同じ名前で置き換える追加)
@@ -510,7 +510,7 @@ public sealed class RewritePasswordTests : IDisposable
 
         // 追加・フォルダー作成・移動・削除・パスワード変更のいずれも落ちずに成功する
         ZipEncryptedWriter.Add(archive, [added], "", false, "one", null, CancellationToken.None);
-        Assert.True(ZipEncryptedWriter.CreateFolder(archive, "sub", "one"));
+        Assert.Equal(FolderCreation.Created, ZipEncryptedWriter.CreateFolder(archive, "sub", "one", CancellationToken.None));
         ZipEncryptedWriter.Move(archive, [new PathChange("added.txt", "sub/added.txt", false)], "one", null, CancellationToken.None);
         Delete(archive, "keep.txt", "one");
         Assert.True(ZipEncryptedWriter.ChangePassword(archive, "one", "two", null, CancellationToken.None));

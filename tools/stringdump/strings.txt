@@ -1042,6 +1042,10 @@ CreateArchiveFailed (path: C:\Users\user\Desktop\資料.zip, reason: C:\Users\us
       | 
       | ⟦Access to C:\Users\user\Desktop\資料.zip was denied.⟧
 
+CreateFolderCancelled
+  ja  フォルダーの作成を中断しました
+  en  Creating the folder was stopped
+
 CreateFolderFailed (reason: C:\Users\user\Desktop\資料.zip へのアクセスが拒否されました。)
   ja  フォルダーを作成できませんでした。書庫の変更はありません。
       | 

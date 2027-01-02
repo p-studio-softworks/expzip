@@ -50,6 +50,19 @@ internal readonly record struct PathChange(string OldPath, string NewPath, bool 
 /// <param name="Cancelled">書庫を書き換える前に中断した場合は true。</param>
 internal sealed record RenameResult(int Renamed, bool Cancelled);
 
+/// <summary>空のフォルダーを作る書き換えの結果。</summary>
+internal enum FolderCreation
+{
+    /// <summary>作った。</summary>
+    Created,
+
+    /// <summary>既に同じ場所に同じ名前があるので、作らなかった。</summary>
+    Exists,
+
+    /// <summary>中断した (#572)。書庫は元のまま。</summary>
+    Cancelled,
+}
+
 /// <summary>ZIP書庫を作成・更新する。</summary>
 internal static class ZipArchiveWriter
 {
@@ -574,7 +587,7 @@ internal static class ZipArchiveWriter
     /// <param name="folderPath">
     /// 作るフォルダの書庫内パス。区切りは <c>/</c>、末尾に区切りは付けない。
     /// </param>
-    /// <returns>作れた場合は true。既に同じ場所に同じ名前がある場合は false。</returns>
+    /// <param name="cancellationToken">中断用。<see cref="Delete"/> と同じく、中断できるのは書庫を書き換え始める前まで。</param>
     /// <remarks>
     /// <para>
     /// ZIPはフォルダを明示的に持たなくてもよく、中身のあるフォルダはファイルの
@@ -587,10 +600,10 @@ internal static class ZipArchiveWriter
     /// </para>
     /// </remarks>
     /// <exception cref="IOException">書庫を書き換えられない場合。</exception>
-    public static bool CreateFolder(string archivePath, string folderPath)
-        => VirusBlockedException.Guard(archivePath, () => CreateFolderCore(archivePath, folderPath));
+    public static FolderCreation CreateFolder(string archivePath, string folderPath, CancellationToken cancellationToken)
+        => VirusBlockedException.Guard(archivePath, () => CreateFolderCore(archivePath, folderPath, cancellationToken));
 
-    private static bool CreateFolderCore(string archivePath, string folderPath)
+    private static FolderCreation CreateFolderCore(string archivePath, string folderPath, CancellationToken cancellationToken)
     {
         var entryName = ArchivePath.Normalize(folderPath) + "/";
         ArchiveLimits.CheckDepthToWrite(entryName);
@@ -604,9 +617,14 @@ internal static class ZipArchiveWriter
             e => ArchivePath.Normalize(e.Name)
                 .StartsWith(entryName, StringComparison.OrdinalIgnoreCase));
 
+        if (cancellationToken.IsCancellationRequested)
+        {
+            return FolderCreation.Cancelled;
+        }
+
         if (taken)
         {
-            return false;
+            return FolderCreation.Exists;
         }
 
         // リンクの中にフォルダーを作らない (#366)
@@ -615,8 +633,7 @@ internal static class ZipArchiveWriter
 
         BeginUpdate(zip);
         zip.AddDirectory(entryName.TrimEnd('/'));
-        Commit(zip);
-        return true;
+        return TryCommit(zip, cancellationToken) ? FolderCreation.Created : FolderCreation.Cancelled;
     }
 
     /// <summary>

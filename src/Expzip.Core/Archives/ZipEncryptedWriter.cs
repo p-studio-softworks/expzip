@@ -291,8 +291,10 @@ internal static class ZipEncryptedWriter
 
     /// <summary>
     /// 空のフォルダを作る。引数の意味は <see cref="ZipArchiveWriter.CreateFolder"/> と同じ。
+    /// 書庫全体を作り直すので、残す項目を写し終えるまで中断できる。
     /// </summary>
-    public static bool CreateFolder(string archivePath, string folderPath, string password)
+    public static FolderCreation CreateFolder(
+        string archivePath, string folderPath, string password, CancellationToken cancellationToken)
     {
         var entryName = ArchivePath.Normalize(folderPath) + "/";
         ArchiveLimits.CheckDepthToWrite(entryName);
@@ -307,8 +309,14 @@ internal static class ZipEncryptedWriter
                 [entryName]);
         }
 
+        // 項目の無い書庫では、作り直しの中で中断を見る所が無い
+        if (cancellationToken.IsCancellationRequested)
+        {
+            return FolderCreation.Cancelled;
+        }
+
         var result = Rewrite(
-            archivePath, password, CancellationToken.None,
+            archivePath, password, cancellationToken,
             keep: name =>
             {
                 // 同じ名前のフォルダが既にあるか、その配下に何かあるか
@@ -325,7 +333,9 @@ internal static class ZipEncryptedWriter
                 }
             });
 
-        return result && !taken;
+        return !result ? FolderCreation.Cancelled
+            : taken ? FolderCreation.Exists
+            : FolderCreation.Created;
     }
 
     /// <summary>

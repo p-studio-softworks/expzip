@@ -67,7 +67,7 @@ public sealed class DuplicateEntryTests : IDisposable
                 ZipArchiveWriter.Delete(zip, new HashSet<string> { "top.txt" }, [], CancellationToken.None);
                 break;
             case "CreateFolder":
-                ZipArchiveWriter.CreateFolder(zip, "new");
+                ZipArchiveWriter.CreateFolder(zip, "new", CancellationToken.None);
                 break;
             case "AddSerial":
                 var source = Path.Combine(Directory.CreateTempSubdirectory("ExpzipDuplicateEntrySource").FullName, "added.txt");

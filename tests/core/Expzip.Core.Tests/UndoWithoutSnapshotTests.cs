@@ -113,7 +113,7 @@ public sealed class UndoWithoutSnapshotTests
     {
         var pending = history.Begin(archive, UndoKind.NewFolder, store);
         Assert.NotNull(pending);
-        Assert.True(ZipArchiveWriter.CreateFolder(archive, name));
+        Assert.Equal(FolderCreation.Created, ZipArchiveWriter.CreateFolder(archive, name, CancellationToken.None));
         history.Complete(archive, pending);
     }
 
@@ -121,7 +121,7 @@ public sealed class UndoWithoutSnapshotTests
     private static void AddFolderWithoutSnapshot(TraceLog log, UndoHistory history, string archive, string name)
     {
         var pending = BeginWithoutSnapshot(log, history, archive);
-        Assert.True(ZipArchiveWriter.CreateFolder(archive, name));
+        Assert.Equal(FolderCreation.Created, ZipArchiveWriter.CreateFolder(archive, name, CancellationToken.None));
         history.Complete(archive, pending);
     }
 

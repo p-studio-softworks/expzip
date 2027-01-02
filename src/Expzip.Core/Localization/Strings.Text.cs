@@ -808,6 +808,8 @@ internal static partial class Strings
 
     public static string CreatingFolder => Pick("フォルダーを作成しています…", "Creating the folder…");
 
+    public static string CreateFolderCancelled => Pick("フォルダーの作成を中断しました", "Creating the folder was stopped");
+
     public static string CreateFolderFailed(string reason) => Pick(
         $"フォルダーを作成できませんでした。書庫の変更はありません。{Environment.NewLine}{Environment.NewLine}{reason}",
         $"The folder could not be created. The archive was left untouched.{Environment.NewLine}{Environment.NewLine}{reason}");

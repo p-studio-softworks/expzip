@@ -227,8 +227,8 @@ public sealed class RenameFlowTests : IDisposable
     {
         var zip = Zip("folder.zip", "a.txt");
 
-        Assert.True(RenameFlow.CreateFolder(zip, "docs/new", null));
-        Assert.False(RenameFlow.CreateFolder(zip, "docs/new", null));
+        Assert.Equal(FolderCreation.Created, RenameFlow.CreateFolder(zip, "docs/new", null, CancellationToken.None));
+        Assert.Equal(FolderCreation.Exists, RenameFlow.CreateFolder(zip, "docs/new", null, CancellationToken.None));
 
         using var archive = ZipFile.OpenRead(zip);
         Assert.Equal(["a.txt", "docs/new/"], archive.Entries.Select(static e => e.FullName).Order());
@@ -240,13 +240,36 @@ public sealed class RenameFlowTests : IDisposable
         var zip = Zip("folder-locked.zip", "a.txt");
         Assert.True(ZipEncryptedWriter.ChangePassword(zip, null, Password, null, CancellationToken.None));
 
-        Assert.True(RenameFlow.CreateFolder(zip, "new", Password));
+        Assert.Equal(FolderCreation.Created, RenameFlow.CreateFolder(zip, "new", Password, CancellationToken.None));
 
         using var archive = new ICSharpCode.SharpZipLib.Zip.ZipFile(zip) { Password = Password };
         Assert.NotNull(archive.GetEntry("new/"));
         Assert.True(archive.GetEntry("a.txt").IsCrypted);
         using var reader = new StreamReader(archive.GetInputStream(archive.GetEntry("a.txt")));
         Assert.Equal("a.txt", reader.ReadToEnd());
+    }
+
+    [Theory]
+    [InlineData(false, "a.txt")]
+    [InlineData(true, "a.txt")]
+    [InlineData(false, "new/a.txt")]
+    [InlineData(true, "new/a.txt")]
+    public void フォルダーの作成を書き換える前に中止されていれば書庫を変えない(bool locked, string name)
+    {
+        // 同じ名前が既にある書庫でも、「既にある」ではなく「中断した」と返す (#572)
+        var zip = Zip("folder-cancel.zip", name);
+        if (locked)
+        {
+            Assert.True(ZipEncryptedWriter.ChangePassword(zip, null, Password, null, CancellationToken.None));
+        }
+
+        var before = System.IO.File.ReadAllBytes(zip);
+
+        Assert.Equal(
+            FolderCreation.Cancelled,
+            RenameFlow.CreateFolder(zip, "new", locked ? Password : null, new CancellationToken(canceled: true)));
+        Assert.Equal(before, System.IO.File.ReadAllBytes(zip));
+        Assert.Equal([zip], Directory.GetFiles(Path.GetDirectoryName(zip)!));
     }
 
     [Fact]

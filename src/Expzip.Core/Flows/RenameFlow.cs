@@ -159,15 +159,16 @@ internal sealed class RenameFlow(PasswordMemory passwords)
         return new NewFolderPlan(name, PathIn(parent, name));
     }
 
-    /// <summary>空のフォルダーを作る書き換えそのもの。時間がかかるので、画面のスレッドでは呼ばない。途中では止められない。</summary>
+    /// <summary>空のフォルダーを作る書き換えそのもの。時間がかかるので、画面のスレッドでは呼ばない。</summary>
     /// <param name="archivePath">書庫。</param>
     /// <param name="path">作るフォルダーの、書庫の中のパス (<see cref="NewFolderPlan.Path"/>)。</param>
     /// <param name="password">書庫のパスワード。要らない書庫では <see langword="null"/>。</param>
-    /// <returns>作ったら true。既に同じ名前の項目があれば、書庫を変えずに false。</returns>
-    public static bool CreateFolder(string archivePath, string path, string? password)
+    /// <param name="cancellationToken">中断用。中断したら書庫は元のまま。</param>
+    public static FolderCreation CreateFolder(
+        string archivePath, string path, string? password, CancellationToken cancellationToken)
         => password is null
-            ? ZipArchiveWriter.CreateFolder(archivePath, path)
-            : ZipEncryptedWriter.CreateFolder(archivePath, path, password);
+            ? ZipArchiveWriter.CreateFolder(archivePath, path, cancellationToken)
+            : ZipEncryptedWriter.CreateFolder(archivePath, path, password, cancellationToken);
 
     /// <summary>
     /// フォルダーを作る書き換えで例外が起きたときの知らせ。残す項目を読めずに止まったなら、覚えているパスワードを忘れる (#442)。

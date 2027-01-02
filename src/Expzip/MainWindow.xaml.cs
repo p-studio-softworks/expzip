@@ -1457,11 +1457,11 @@ public partial class MainWindow : Window, IPasswordPrompts, IUserPrompts
         SetBusy(true);
         StatusMessage.Text = Strings.CreatingFolder;
 
-        var created = false;
+        FolderCreation? result = null;
         var undo = await BeginUndoAsync(archivePath, UndoKind.NewFolder);
         try
         {
-            created = await Task.Run(() => RenameFlow.CreateFolder(archivePath, plan.Path, password));
+            result = await Task.Run(() => RenameFlow.CreateFolder(archivePath, plan.Path, password, cancellation.Token));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException
                                    or InvalidDataException or NotSupportedException or NotImplementedException)
@@ -1482,7 +1482,18 @@ public partial class MainWindow : Window, IPasswordPrompts, IUserPrompts
             }
         }
 
-        if (_closeWhenIdle || !created)
+        if (_closeWhenIdle)
+        {
+            return;
+        }
+
+        if (result == FolderCreation.Cancelled)
+        {
+            StatusMessage.Text = Strings.CreateFolderCancelled;
+            return;
+        }
+
+        if (result != FolderCreation.Created)
         {
             return;
         }

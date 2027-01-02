@@ -167,7 +167,7 @@ public sealed class VirusBlockedTests
                 ZipArchiveWriter.Move(archive, moved, null, CancellationToken.None);
                 break;
             case "folder":
-                ZipArchiveWriter.CreateFolder(archive, "new");
+                ZipArchiveWriter.CreateFolder(archive, "new", CancellationToken.None);
                 break;
             case "add-encrypted":
                 ZipEncryptedWriter.Add(archive, [source], "", false, Password, null, CancellationToken.None);
@@ -179,7 +179,7 @@ public sealed class VirusBlockedTests
                 ZipEncryptedWriter.Move(archive, moved, Password, null, CancellationToken.None);
                 break;
             case "folder-encrypted":
-                ZipEncryptedWriter.CreateFolder(archive, "new", Password);
+                ZipEncryptedWriter.CreateFolder(archive, "new", Password, CancellationToken.None);
                 break;
             case "set-password":
                 ZipEncryptedWriter.ChangePassword(archive, null, Password, null, CancellationToken.None);
