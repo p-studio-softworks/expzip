@@ -2493,6 +2493,12 @@ public partial class MainWindow : Window, IPasswordPrompts, IUserPrompts
             return false;
         }
 
+        // 反映している間にウィンドウが閉じられていたら、タブには触らない (#572)
+        if (_closeWhenIdle)
+        {
+            return false;
+        }
+
         CloseTab(tab);
         return !_tabs.Contains(tab);
     }
@@ -2885,7 +2891,9 @@ public partial class MainWindow : Window, IPasswordPrompts, IUserPrompts
             {
                 Close();
             }
-            else if (rewrote)
+
+            // 閉じるのをやめたとき (#572) も読み直す
+            if (!_closeWhenIdle && rewrote)
             {
                 // 消したフォルダを表示中だった場合に備え、無ければルートに戻る
                 await OpenArchiveAsync(archivePath, destinationFolder);
@@ -3698,7 +3706,9 @@ public partial class MainWindow : Window, IPasswordPrompts, IUserPrompts
         var archivePath = Contents.FilePath;
         var destinationFolder = CurrentFolder?.FullPath ?? string.Empty;
 
-        IReadOnlyList<string> conflicts;
+        // 下見で決まったこと。重なりが分からなければ (中止や失敗)、追加へ進まない
+        IReadOnlyList<string>? conflicts = null;
+        string? failure = null;
 
         // 下見でもフォルダーをたどる。大きなフォルダーでは時間がかかるので、画面を止めず、中止もできるようにする (#366)
         using (var looking = new CancellationTokenSource())
@@ -3713,20 +3723,41 @@ public partial class MainWindow : Window, IPasswordPrompts, IUserPrompts
             }
             catch (OperationCanceledException)
             {
-                StatusMessage.Text = Strings.AddCancelled;
-                return;
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
-                MessageBox.Show(
-                    this, AddFlow.LookFailed(ex), AppName, MessageBoxButton.OK, MessageBoxImage.Warning);
-                return;
+                failure = AddFlow.LookFailed(ex);
             }
             finally
             {
                 _cancellation = null;
                 SetBusy(false);
             }
+        }
+
+        // 下見の間に閉じられていた場合は、ここで閉じる (#572)。下見が終わったのと同時でも、重なりを尋ねない
+        if (_closeWhenIdle)
+        {
+            Close();
+            if (!_closeWhenIdle)
+            {
+                // 反映していない編集の問いで、閉じるのをやめた
+                StatusMessage.Text = Strings.AddCancelled;
+            }
+
+            return;
+        }
+
+        if (failure is not null)
+        {
+            MessageBox.Show(this, failure, AppName, MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
+
+        if (conflicts is null)
+        {
+            StatusMessage.Text = Strings.AddCancelled;
+            return;
         }
 
         var decision = AddFlow.Decide(conflicts);
@@ -3778,7 +3809,9 @@ public partial class MainWindow : Window, IPasswordPrompts, IUserPrompts
             {
                 Close();
             }
-            else
+
+            // 閉じるのをやめたとき (#572) も読み直す
+            if (!_closeWhenIdle)
             {
                 // 書庫の中身が変わったので読み直す。表示位置は保つ
                 await OpenArchiveAsync(archivePath, destinationFolder);
@@ -3830,7 +3863,7 @@ public partial class MainWindow : Window, IPasswordPrompts, IUserPrompts
     /// 読み直すと、書き込みの途中を読むことになる。
     /// </remarks>
     private bool CanWatchNow()
-        => !IsBusy && !_askingAboutEdit && !_closeWhenIdle
+        => !IsBusy && !_askingAboutEdit && !_closeWhenIdle && !_closingAfterSave
            && _editingRow is null && !_draggingOut;
 
     /// <summary>
@@ -4102,7 +4135,7 @@ public partial class MainWindow : Window, IPasswordPrompts, IUserPrompts
     private async void EditWatch_Tick(object? sender, EventArgs e)
     {
         // 他の処理の最中や、既に尋ねている最中は見送る。次の巡回で拾える
-        if (_askingAboutEdit || IsBusy || _closeWhenIdle)
+        if (_askingAboutEdit || IsBusy || _closeWhenIdle || _closingAfterSave)
         {
             return;
         }
@@ -4196,6 +4229,22 @@ public partial class MainWindow : Window, IPasswordPrompts, IUserPrompts
     /// </remarks>
     private async Task<bool> ApplyEditAsync(EditSession session)
     {
+        var applied = await RunApplyEditAsync(session);
+
+        // 書き戻しや、その前の読み直しの間に閉じられていた場合は、ここで閉じる (#572)。書き戻せたものには
+        // 印が付いているので、尋ね直さない。中断や失敗では編集が残っているので、閉じる前の問い (#16) が出る。
+        // 続けて書き戻している途中なら、残りを飛ばさないよう、閉じるのは ApplyPendingThenCloseAsync に任せる
+        if (_closeWhenIdle && !_closingAfterSave && !_windowClosing)
+        {
+            Close();
+        }
+
+        return applied;
+    }
+
+    /// <summary><see cref="ApplyEditAsync"/> の、閉じる操作の扱いを除いた中身。</summary>
+    private async Task<bool> RunApplyEditAsync(EditSession session)
+    {
         if (IsBusy || !TryEnsureArchiveOpenForEdit(session, out var open))
         {
             return false;
@@ -4207,6 +4256,13 @@ public partial class MainWindow : Window, IPasswordPrompts, IUserPrompts
         {
             if (!await RefreshTabBeforeWriteBackAsync(open, session))
             {
+                return false;
+            }
+
+            // 読み直しが終わったのと同時に閉じられていたら、書き換えを始めない (#572)
+            if (_closeWhenIdle && !_closingAfterSave)
+            {
+                StatusMessage.Text = Strings.ApplyEditCancelled;
                 return false;
             }
 
@@ -4251,8 +4307,10 @@ public partial class MainWindow : Window, IPasswordPrompts, IUserPrompts
 
         session.MarkApplied();
 
-        // 反映後は大きさや圧縮率が変わっているので、開いている書庫なら表示を更新する
-        if (Contents is not null
+        // 反映後は大きさや圧縮率が変わっているので、開いている書庫なら表示を更新する。
+        // 閉じる途中なら読み直さない。閉じるのをやめたときは、書庫の見張り (#64) が読み直す
+        if (!_closeWhenIdle
+            && Contents is not null
             && string.Equals(Contents.FilePath, session.ArchivePath, StringComparison.OrdinalIgnoreCase))
         {
             await OpenArchiveAsync(session.ArchivePath, CurrentFolder?.FullPath);
@@ -4336,13 +4394,37 @@ public partial class MainWindow : Window, IPasswordPrompts, IUserPrompts
 
     private async Task ApplyPendingThenCloseAsync(IReadOnlyList<EditSession> pending)
     {
+        bool applied;
+        try
+        {
+            // 処理の終わりに閉じ直してここへ来たときは、その続きが「閉じる途中」を見て戻り終えるのを待つ。
+            // そのあとで印を下ろし、ここから先にもう一度閉じられたかを見分けられるようにする (#572)
+            await Dispatcher.Yield();
+            _closeWhenIdle = false;
+            applied = await ApplyAllPendingAsync(pending);
+        }
+        finally
+        {
+            _closingAfterSave = false;
+        }
+
+        // 反映できなかったものは残す。閉じるのは取りやめ、状況を見せる。
+        // 書き戻しの途中にもう一度閉じられていたら、残っている編集をどうするかを尋ね直す (#572)
+        if (applied || _closeWhenIdle)
+        {
+            Close();
+        }
+    }
+
+    /// <summary>反映していない編集を、続けて書き戻す。</summary>
+    /// <returns>全部を書き戻せたら true。書き戻せないものがあれば、そこで止めて false。</returns>
+    private async Task<bool> ApplyAllPendingAsync(IReadOnlyList<EditSession> pending)
+    {
         foreach (var session in pending)
         {
             if (!await ApplyEditAsync(session))
             {
-                // 反映できなかったものは残す。閉じるのは取りやめ、状況を見せる
-                _closingAfterSave = false;
-                return;
+                return false;
             }
         }
 
@@ -4352,13 +4434,11 @@ public partial class MainWindow : Window, IPasswordPrompts, IUserPrompts
         {
             if (!await ApplyNestAsync(nest))
             {
-                _closingAfterSave = false;
-                return;
+                return false;
             }
         }
 
-        _closingAfterSave = false;
-        Close();
+        return true;
     }
 
     // ------------------------------------------------------------------ 自己解凍書庫の作成 (#29)
@@ -4488,6 +4568,17 @@ public partial class MainWindow : Window, IPasswordPrompts, IUserPrompts
         {
             _cancellation = null;
             SetBusy(false);
+
+            // 作っている間に閉じられていた場合は、ここで閉じる (#572)
+            if (_closeWhenIdle)
+            {
+                Close();
+            }
+        }
+
+        if (_closeWhenIdle)
+        {
+            return;
         }
 
         StatusMessage.Text = Strings.SfxDone(destination.Path, TryGetLength(destination.Path));
@@ -5953,6 +6044,17 @@ public partial class MainWindow : Window, IPasswordPrompts, IUserPrompts
         {
             _cancellation = null;
             SetBusy(false);
+
+            // たどっている間に閉じられていた場合は、ここで閉じる (#572)
+            if (_closeWhenIdle)
+            {
+                Close();
+            }
+        }
+
+        if (_closeWhenIdle)
+        {
+            return null;
         }
 
         // 指す先を読めなかったのは、パスワードが違うためかもしれない。次に開くときに尋ね直す (#438)
@@ -7060,11 +7162,26 @@ public partial class MainWindow : Window, IPasswordPrompts, IUserPrompts
     {
         if (_cancellation is null && !_materializingDrag && !_pendingInternalMove)
         {
-            // 反映していない編集が残っていれば先に尋ねる (#16)。
-            // 反映してから閉じる場合は、書き戻しが済んだ時点で閉じ直す。
-            if (!_closingAfterSave && !ConfirmPendingEdits())
+            // 続けて書き戻している途中 (#572)。ここで閉じると残りの編集が失われる。済んだ時点で閉じ直す
+            if (_closingAfterSave)
             {
                 e.Cancel = true;
+                return;
+            }
+
+            // 反映していない編集が残っていれば先に尋ねる (#16)。
+            // 反映してから閉じる場合は、書き戻しが済んだ時点で閉じ直す。
+            if (!ConfirmPendingEdits())
+            {
+                e.Cancel = true;
+
+                // 閉じるのをやめた (#572)。印を残すと、編集と書庫の見張りが止まったままになり、次の作業の終わりに閉じてしまう。
+                // 反映してから閉じるときは、ApplyPendingThenCloseAsync が下ろす
+                if (!_closingAfterSave)
+                {
+                    _closeWhenIdle = false;
+                }
+
                 return;
             }
 
@@ -7251,6 +7368,7 @@ public partial class MainWindow : Window, IPasswordPrompts, IUserPrompts
         _pendingInternalMove = false;
         _draggingOut = false;
         _askingAboutEdit = false;
+        _closeWhenIdle = false;
         SetBusy(false);
         StatusMessage.Text = Strings.RecoveredFromError;
     }

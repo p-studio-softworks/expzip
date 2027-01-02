@@ -283,6 +283,36 @@ Check 'もう一度保存すると尋ねる' ($box -and $box.Text -eq $question)
 if ($box) { Close-MessageBox $box 'はい(Y)' }
 Wait-Idle $app
 Check 'はいなら書庫に入る' (-not (Test-SameBytes $beforeWatched $watched))
+
+# 書庫の読み取りを止めて、書き戻しの途中を作る
+Section '書き戻しの途中で閉じる (#572)'
+$beforeWatched = [System.IO.File]::ReadAllBytes($watched)
+Save-Edited $tempWatched.FullName 'edited three times'
+$box = Find-MessageBox $app 10000
+Check '反映するかを尋ねる' ($box -and $box.Text -eq $question) $(if ($box) { $box.Text })
+$stall = Stop-FileReads $watched
+try {
+    if ($box) { Close-MessageBox $box 'はい(Y)' }
+    Check '書き戻しの途中' (-not (ById $app.Window 'CancelButton').Current.IsOffscreen) (Get-Status $app)
+    $app.Process.CloseMainWindow() | Out-Null
+    Start-Sleep -Milliseconds 800
+}
+finally { Resume-FileReads $stall }
+$box = Find-MessageBox $app 10000
+Check '残っている編集を、閉じる前に尋ねる' ($box -and $box.Text -match '反映してから終了しますか') $(if ($box) { $box.Text } else { Get-Status $app })
+Check '書庫は元のまま' (Test-SameBytes $beforeWatched $watched)
+if ($box) { Close-MessageBox $box 'キャンセル' }
+Check 'キャンセルなら閉じない' (-not $app.Process.HasExited)
+Save-Edited $tempWatched.FullName 'edited four times'
+$box = Find-MessageBox $app 10000
+Check '閉じるのをやめたあとの保存も尋ねる' ($box -and $box.Text -eq $question) $(if ($box) { $box.Text })
+if ($box) { Close-MessageBox $box 'いいえ(N)' }
+$app.Process.CloseMainWindow() | Out-Null
+$box = Find-MessageBox $app 10000
+Check 'もう一度閉じると尋ねる' ($box -and $box.Text -match '反映してから終了しますか') $(if ($box) { $box.Text })
+if ($box) { Close-MessageBox $box 'はい(Y)' }
+Check '反映してから閉じる' ($app.Process.WaitForExit(15000))
+Check '編集した中身が書庫に入る' (-not (Test-SameBytes $beforeWatched $watched))
 Stop-Expzip $app -Force
 
 Section '読み取りのみの形式から開いたファイルは見張らない (#19)'
