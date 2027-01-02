@@ -143,7 +143,7 @@ internal static class DragResultFlow
 
         static string List(IReadOnlyList<string> lines)
             => string.Join(Environment.NewLine, lines.Take(5).Select(static l => "  " + l))
-               + (lines.Count > 5 ? Environment.NewLine + Strings.More(lines.Count - 5) : string.Empty);
+               + (lines.Count > 5 ? Strings.More(lines.Count - 5) : string.Empty);
     }
 }
 

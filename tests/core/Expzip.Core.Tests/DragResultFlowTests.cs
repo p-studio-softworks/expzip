@@ -185,13 +185,13 @@ public sealed class DragResultFlowTests
     }
 
     [Fact]
-    public void リンクは五個まで挙げ一行空けて残りを数で言う()
+    public void リンクは五個まで挙げ次の行で残りを数で言う()
     {
         var names = Enumerable.Range(1, 6).Select(static i => $"l{i}").ToList();
         var listed = string.Join(Environment.NewLine, names.Take(5).Select(static n => "  " + n));
 
-        // 残りの数の文は改行から始まるので、ここでは空行が 1 つ入る
-        var expected = listed + Environment.NewLine + Strings.More(1);
+        // 残りの数の文は改行から始まるので、改行は足さない (#572)
+        var expected = listed + Strings.More(1);
         Assert.StartsWith(Environment.NewLine, Strings.More(1));
         Assert.Equal(
             Strings.DragLinksNotice("", expected),

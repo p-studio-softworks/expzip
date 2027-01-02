@@ -116,7 +116,7 @@ if ($explorer) {
     Invoke-DragSelected $app $explorer 'memo.txt'
     $listed = (1..5 | ForEach-Object { "  link$($_): $outside" }) -join "`n"
     Check-Notice $app 'ファイルは渡し、取り出さなかったリンクを 5 個まで挙げる' (
-        "次のリンクは取り出しませんでした。`n`n$listed`n`n  ほか 1 個`n`nリンクをリンクのまま取り出すには、「展開」を使用してください。") '1 個の項目を展開しました'
+        "次のリンクは取り出しませんでした。`n`n$listed`n  ほか 1 個`n`nリンクをリンクのまま取り出すには、「展開」を使用してください。") '1 個の項目を展開しました'
     Check 'ファイルだけが渡る' ((@(Get-ChildItem $folder | ForEach-Object { $_.Name }) -join ', ') -eq 'memo.txt') (@(Get-ChildItem $folder | ForEach-Object { $_.Name }) -join ', ')
     Close-ExplorerWindow $explorer
 }
