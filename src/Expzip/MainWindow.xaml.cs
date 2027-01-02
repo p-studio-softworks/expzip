@@ -1593,7 +1593,6 @@ public partial class MainWindow : Window, IPasswordPrompts, IUserPrompts
         {
             _undoHistory.Complete(archivePath, undo);
             _cancellation = null;
-            ProgressIndicator.IsIndeterminate = false;
             SetBusy(false);
 
             if (_closeWhenIdle)
@@ -2883,7 +2882,6 @@ public partial class MainWindow : Window, IPasswordPrompts, IUserPrompts
         finally
         {
             _undoHistory.Complete(archivePath, undo);
-            ProgressIndicator.IsIndeterminate = false;
             _cancellation = null;
             SetBusy(false);
 
@@ -7399,6 +7397,9 @@ public partial class MainWindow : Window, IPasswordPrompts, IUserPrompts
 
         ProgressIndicator.Visibility = busy ? Visibility.Visible : Visibility.Collapsed;
         ProgressIndicator.Value = 0;
+
+        // 量の分からない作業は、SetBusy(true) のあとで流れる表示にする。次の作業に残さないよう、ここで必ず戻す (#572)
+        ProgressIndicator.IsIndeterminate = false;
 
         CancelButton.Visibility = busy ? Visibility.Visible : Visibility.Collapsed;
         CancelButton.IsEnabled = busy;

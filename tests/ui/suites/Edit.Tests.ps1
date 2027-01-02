@@ -298,4 +298,36 @@ Check 'b.txt がいちばん上へ移る' ($names -contains 'b.txt') ($names -jo
 Check '移す元の docs/sub/ が残る' ($names -contains 'docs/sub/') ($names -join ', ')
 Stop-Expzip $app
 
+# 作り直しに時間がかかる書庫への追加では、進み具合を、割合ではなく流れる表示にする
+Section 'パスワード付きの書庫に追加したあとの進み具合の表示 (#572)'
+$locked = New-TestZip (Join-Path $script:Work 'bar-locked.zip') ([ordered]@{ 'a.txt' = 'a' })
+Set-ZipPassword $locked
+$plain = New-TestZip (Join-Path $script:Work 'bar-plain.zip') ([ordered]@{ 'p.txt' = 'p' })
+$extra = Join-Path $script:Work 'extra.txt'
+[System.IO.File]::WriteAllText($extra, 'extra')
+$app = Start-Expzip @($locked)
+$center = Get-WindowCenter $app
+Invoke-Drop @($extra) $center.X $center.Y | Out-Null
+Answer-Password $app
+Wait-Idle $app
+Check '追加できる' ((Get-ZipNames $locked) -contains 'extra.txt') ((Get-ZipNames $locked) -join ', ')
+# パスワード付きの書庫は、パスワードを確かめるときに画面側で読むので、別の書庫のタブで読み取りを止める
+Invoke-Drop @($plain) $center.X $center.Y | Out-Null
+Wait-Until { (Get-Tabs $app).Count -eq 2 } | Out-Null
+Wait-Idle $app
+Select-Row $app 'p.txt' | Out-Null
+$stall = Stop-FileReads $plain
+try {
+    Send-Keys $app '^+n'
+    Check '次の作業の途中' ((Get-Status $app) -eq 'フォルダーを作成しています…') (Get-Status $app)
+    # 流れる表示の間は、UI オートメーションに割合の値が出ない
+    $value = $null
+    $hasValue = (ById $app.Window 'ProgressIndicator').TryGetCurrentPattern(
+        [System.Windows.Automation.RangeValuePattern]::Pattern, [ref]$value)
+    Check '次の作業は割合の表示に戻る' $hasValue
+}
+finally { Resume-FileReads $stall }
+Wait-Idle $app
+Stop-Expzip $app
+
 Complete-Suite
