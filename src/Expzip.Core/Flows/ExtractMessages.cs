@@ -79,6 +79,11 @@ internal static class ExtractMessages
             {
                 message.AppendLine(Strings.FailureLine(name, reason));
             }
+
+            if (failures.Count > 5)
+            {
+                message.AppendLine("  " + Strings.More(failures.Count - 5).Trim());
+            }
         }
 
         return message.ToString().TrimEnd();

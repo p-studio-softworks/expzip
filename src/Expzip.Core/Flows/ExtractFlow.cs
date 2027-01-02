@@ -270,6 +270,11 @@ internal sealed class ExtractFlow(PasswordMemory passwords, IUserPrompts prompts
             {
                 message.AppendLine(Strings.FailureLine(name, reason));
             }
+
+            if (result.Failed.Count > 5)
+            {
+                message.AppendLine("  " + Strings.More(result.Failed.Count - 5).Trim());
+            }
         }
 
         return new ExtractSummary(status, message.ToString().TrimEnd(), icon);

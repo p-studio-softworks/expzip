@@ -62,10 +62,11 @@ public sealed class SameNameAddTests : IDisposable
     }
 
     [Fact]
-    public void 同じ名前は一回ずつ五個まで並べる()
+    public void 同じ名前は一回ずつ五個まで並べ残りは数で言う()
     {
         var sources = Enumerable.Range(1, 6).SelectMany(static i => new[] { $"A/f{i}.txt", $"B/f{i}.txt", $"C/f{i}.txt" });
-        var expected = string.Join(Environment.NewLine, Enumerable.Range(1, 5).Select(static i => $"  f{i}.txt"));
+        var expected = string.Join(Environment.NewLine, Enumerable.Range(1, 5).Select(static i => $"  f{i}.txt"))
+                       + Localization.Strings.More(1);
 
         Assert.Equal(Localization.Strings.AddSameNames(expected), Flows.SameNames.BeforeAdd(DiskPaths(string.Join('|', sources))));
     }

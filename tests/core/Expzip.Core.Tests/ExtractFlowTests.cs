@@ -366,6 +366,23 @@ public sealed class ExtractFlowTests : IDisposable
             StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData(5)]
+    [InlineData(6)]
+    public void 書けなかった項目は五個まで挙げ残りは数で言う(int count)
+    {
+        var result = Result(0) with { Failed = [.. Enumerable.Range(1, count).Select(static i => ($"f{i}.txt", $"理由 {i}"))] };
+        var listed = Lines([
+            Strings.NotWrittenFilesLine(count),
+            .. Enumerable.Range(1, 5).Select(static i => Strings.FailureLine($"f{i}.txt", $"理由 {i}")),
+        ]) + (count > 5 ? Strings.More(count - 5) : string.Empty);
+
+        Assert.EndsWith(listed, ExtractFlow.Summarize(result, @"D:\out", Empty).Message, StringComparison.Ordinal);
+
+        // ドラッグと、選んだ項目から作る新しい書庫で使う、取り出せなかったものの一覧も同じ形にする
+        Assert.Equal(listed, ExtractMessages.DescribeNotExtracted(result));
+    }
+
     // ---- テスト用のツール ----
 
     private static readonly IReadOnlySet<string> Empty = new HashSet<string>();

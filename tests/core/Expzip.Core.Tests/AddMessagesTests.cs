@@ -46,11 +46,12 @@ public sealed class AddMessagesTests
     [Theory]
     [InlineData(5)]
     [InlineData(6)]
-    public void 追加できなかった項目は五個まで並べ件数だけを全部で言う(int count)
+    public void 追加できなかった項目は五個まで並べ残りは数で言う(int count)
         => Assert.Equal(
             Lines([
                 Strings.AddedFilesLine(1), "", Strings.FailedFilesLine(count),
                 .. Enumerable.Range(1, 5).Select(static i => Strings.FailureLine($"f{i}.txt", $"理由 {i}")),
+                .. count > 5 ? [Strings.More(count - 5).TrimStart('\r', '\n')] : Array.Empty<string>(),
             ]),
             AddMessages.Summarize(Result(added: 1, failed: Failures(count))).Dialog);
 

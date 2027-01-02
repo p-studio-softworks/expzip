@@ -78,12 +78,13 @@ public sealed class MoveFlowTests : IDisposable
     [Theory]
     [InlineData(5)]
     [InlineData(6)]
-    public void 重なった名前は五個まで並べ残りの数は言わない(int count)
+    public void 重なった名前は五個まで並べ残りは数で言う(int count)
     {
         var names = Enumerable.Range(1, count).Select(static i => $"f{i}.txt").ToList();
         var target = Tree([.. names.Select(static n => "docs/" + n)]).Folders.Single();
 
-        var expected = string.Join(Environment.NewLine, names.Take(5).Select(static n => "  " + n));
+        var expected = string.Join(Environment.NewLine, names.Take(5).Select(static n => "  " + n))
+                       + (count > 5 ? Strings.More(count - 5) : string.Empty);
         Assert.Equal(
             Strings.MoveConflict(expected),
             MoveFlow.Plan([.. names.Select(static n => Item(n))], target).Conflict);

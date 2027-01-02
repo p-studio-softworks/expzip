@@ -26,10 +26,11 @@ internal static class SameNames
             .Where(static group => group.Count() > 1)
             .Select(static group => group.First())];
 
-    /// <summary>ダイアログに並べる名前。5 個まで並べ、残りの数は言わない。</summary>
+    /// <summary>ダイアログに並べる名前。5 個まで並べ、残りは数で言う。</summary>
     /// <param name="names">並べる名前。</param>
-    public static string List(IEnumerable<string> names)
-        => string.Join(Environment.NewLine, names.Take(5).Select(static name => "  " + name));
+    public static string List(IReadOnlyList<string> names)
+        => string.Join(Environment.NewLine, names.Take(5).Select(static name => "  " + name))
+           + (names.Count > 5 ? Strings.More(names.Count - 5) : string.Empty);
 
     /// <summary>
     /// 開いている書庫へ追加する前の断り。選んだファイルとフォルダーの、書庫に入れる名前に同じものがあれば、その文。

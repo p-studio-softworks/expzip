@@ -52,6 +52,11 @@ internal static class AddMessages
             {
                 message.AppendLine(Strings.FailureLine(name, reason));
             }
+
+            if (result.Failed.Count > 5)
+            {
+                message.AppendLine(Strings.More(result.Failed.Count - 5).TrimStart('\r', '\n'));
+            }
         }
 
         if (outside is not null)
